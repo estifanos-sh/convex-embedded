@@ -16,7 +16,7 @@ use crate::types::{Paired, RemoteIdMap};
 pub type Unit = (String, Marks, Vec<(String, Option<Reference>)>);
 
 impl Order<'_, '_> {
-    /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/queries.yaml, Together
     pub fn land(&mut self, rows: &[(&str, &str, &[Unit])]) -> Paired {
         let mut paired = Vec::new();
         for (table, row, units) in rows {
@@ -35,7 +35,7 @@ impl Order<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/queries.yaml, Together; docs/spec/storage/ids.md, First
     pub fn sourced(&mut self, reference: &Reference) -> Paired {
         let mut paired = Vec::new();
         for (table, row) in self.facts.sourced(&reference.digest) {
@@ -52,12 +52,12 @@ impl Order<'_, '_> {
         self.filed(&paired)
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/queries.yaml, Together; docs/spec/storage/ids.md, First
     fn filed(&mut self, pairs: &[RemoteIdMap]) -> Paired {
         self.facts.paired(pairs)
     }
 
-    /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/queries.yaml, Together
     fn landing(
         &mut self,
         (table, row, unit): (&str, &str, &str),
@@ -151,7 +151,7 @@ impl Order<'_, '_> {
         self.room.land(&number, &landed, marks.clone());
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Overlaid
+    /// docs/spec/queries.yaml, Together; docs/spec/sync/peers.yaml, Overlaid
     fn inserted(&self, reference: &Reference, (table, name): (&str, &str)) -> Option<String> {
         let (frame, held) = self.room.cited_frame(&reference.digest)?;
         let table = self.facts.ordinal(Kind::Table, table, false)?;

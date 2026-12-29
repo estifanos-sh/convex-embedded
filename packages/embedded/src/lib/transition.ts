@@ -1,32 +1,32 @@
 import { reportListenerError } from "./error";
-import type { Transition as Law } from "../../../../docs/spec/queries/watches.yaml";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 
-/** {@link Law} */
+/** {@link Together} */
 export class Transition {
   private state: TransitionState = { kind: "open", staged: [], heard: new Set(), closing: [] };
 
-  /** {@link Law} */
+  /** {@link Together} */
   constructor(readonly landed?: number) {}
 
-  /** {@link Law} */
+  /** {@link Together} */
   stage(land: () => void): void {
     if (this.state.kind === "open") this.state.staged.push(land);
     else Transition.run(land);
   }
 
-  /** {@link Law} */
+  /** {@link Together} */
   defer(hear: () => void): void {
     if (this.state.kind === "open") this.state.heard.add(hear);
     else Transition.run(hear);
   }
 
-  /** {@link Law} */
+  /** {@link Together} */
   after(close: () => void): void {
     if (this.state.kind === "closed") Transition.run(close);
     else this.state.closing.push(close);
   }
 
-  /** {@link Law} */
+  /** {@link Together} */
   end(behind: Promise<void> | undefined): void {
     if (behind === undefined) this.hear();
     else void behind.then(() => this.hear());

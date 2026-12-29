@@ -481,7 +481,7 @@ where S.Input: Decodable, S.Failure == ClientError {
     case held(SubscriptionHandle)
   }
 
-  /// docs/spec/queries/watches.yaml, Transition
+  /// docs/spec/queries.yaml, Together
   private enum Flow {
     case due(Subscribers.Demand)
     case owed(S.Input, Subscribers.Demand)
@@ -543,7 +543,7 @@ where S.Input: Decodable, S.Failure == ClientError {
     if owed { DispatchQueue.main.async { self.release() } }
   }
 
-  /// docs/spec/queries/watches.yaml, Transition
+  /// docs/spec/queries.yaml, Together
   private func release() {
     let owed = lifetime.marked(id) { () -> (S.Input, S)? in
       guard let live, case .owed(let value, let demand) = live.flow, demand > 0 else { return nil }

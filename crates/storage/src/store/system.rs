@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Systems
+//! docs/spec/queries.yaml, System
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use value::{Object, Value};
 use super::{FileMetadata, FileState, ScheduledJob, ScheduledState, StorageError, Txn};
 use crate::types::{ColValue, Order, OverlayRow, Range, Walk};
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 #[derive(Debug, Clone, Copy)]
 pub enum System {
     Files,
@@ -26,7 +26,6 @@ impl System {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -36,10 +35,10 @@ impl System {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 pub trait Staged {
     fn placed(&self) -> Option<&Placed>;
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     fn row(&self, at: usize) -> Option<OverlayRow>;
     fn canceled(&self, job: &str) -> Option<i64>;
     fn hidden(&self, file: &str) -> bool;
@@ -47,7 +46,7 @@ pub trait Staged {
     fn local(&self) -> bool;
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 #[derive(Default)]
 pub struct Placed {
     created: BTreeMap<Vec<Vec<u8>>, usize>,
@@ -56,10 +55,7 @@ pub struct Placed {
 }
 
 impl Placed {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "docs/spec/runtime/dispatch.yaml, Systems"
-    )]
+    #[expect(clippy::cast_precision_loss, reason = "docs/spec/queries.yaml, System")]
     pub fn push(&mut self, id: &str, created: i64) {
         let keys = [true, false].map(|timed| {
             let columns = columns(timed, created as f64, id);
@@ -83,7 +79,7 @@ impl Placed {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 pub(super) fn columns(created: bool, time: f64, id: &str) -> Vec<ColValue> {
     let (time, id) = (ColValue::Real(time), ColValue::Text(id.to_owned()));
     if created {
@@ -93,7 +89,7 @@ pub(super) fn columns(created: bool, time: f64, id: &str) -> Vec<ColValue> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 pub(super) struct Record {
     pub(super) time: Option<i64>,
     pub(super) id: String,
@@ -101,7 +97,7 @@ pub(super) struct Record {
     pub(super) row: Option<OverlayRow>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 pub(super) struct Position {
     pub(super) time: Option<i64>,
     pub(super) id: Option<String>,
@@ -109,10 +105,10 @@ pub(super) struct Position {
 }
 
 impl Position {
-    /// docs/spec/runtime/dispatch.yaml, Systems; docs/spec/storage/reads.md, System
+    /// docs/spec/queries.yaml, System
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "docs/spec/runtime/dispatch.yaml, Systems"
+        reason = "docs/spec/queries.yaml, System"
     )]
     pub(super) fn seek(
         range: &Range,
@@ -173,7 +169,7 @@ impl Position {
 }
 
 impl Txn<'_> {
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(super) fn system_records(
         &self,
         system: System,
@@ -208,12 +204,9 @@ impl Txn<'_> {
 }
 
 impl ScheduledJob {
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "docs/spec/runtime/dispatch.yaml, Systems"
-    )]
+    #[expect(clippy::cast_precision_loss, reason = "docs/spec/queries.yaml, System")]
     pub fn row(&self, canceled: Option<i64>) -> OverlayRow {
         rendered();
         let (state, updated) = match canceled {
@@ -242,12 +235,9 @@ impl ScheduledJob {
 }
 
 impl FileMetadata {
-    /// docs/spec/runtime/dispatch.yaml, Systems; docs/spec/files/hosted.yaml, Dated
+    /// docs/spec/queries.yaml, System; docs/spec/files/hosted.yaml, Dated
     #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "docs/spec/runtime/dispatch.yaml, Systems"
-    )]
+    #[expect(clippy::cast_precision_loss, reason = "docs/spec/queries.yaml, System")]
     pub fn row(&self) -> Option<OverlayRow> {
         let created = self.created_time?;
         rendered();
@@ -266,7 +256,7 @@ impl FileMetadata {
 }
 
 impl OverlayRow {
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     #[must_use]
     pub fn document(mut self) -> Object {
         self.fields
@@ -276,7 +266,7 @@ impl OverlayRow {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 #[must_use]
 pub fn function_path(name: &str) -> [&str; 4] {
     let (module, export) = name.split_once(':').unwrap_or((name, "default"));

@@ -10,7 +10,7 @@ sending the call again as it was (`docs/spec/sync/remote.yaml`, Stepped). The de
 the record's admission (`docs/spec/mutations/admission.yaml`: Bound, Counter, Clock, Resend, Asked; the
 call's cut after a reclaimed record, `docs/spec/sync/reclaim.yaml, Settled`) and its run (Verdict;
 `docs/spec/mutations/settlement.yaml`, Outcomes, Oversized); the device takes the answer
-(`docs/spec/sync/push.yaml`: Settles, Untyped, Refused, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,
+(`docs/spec/sync/push.yaml`: Untyped, Refused, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,
 Forgotten; `docs/spec/storage/outbox.md`, Reconcile; `docs/spec/sync/reclaim.yaml`, Rotate,
 Reclaimed, Taken).
 
@@ -272,7 +272,7 @@ def Ran.answer : Ran → Answer
   | .threw => .failed .rejected
   | .oversized | .limit => .failed .limitExceeded
 
-/-- docs/spec/sync/push.yaml, Settles; mutations/admission.yaml, Unbound, Asked;
+/-- docs/spec/patterns.yaml, Settled; mutations/admission.yaml, Unbound, Asked;
 sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed, Taken: an answer that does not admit an
 asked record pushes it whole from then on; a record the deployment did not
 settle goes again, and every later one with it (`resend`), a record whose counter holds another's

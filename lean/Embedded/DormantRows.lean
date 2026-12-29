@@ -1,9 +1,9 @@
 /-!
 # A run and a row only dormant pages list
 
-A dormant page keeps its rows with nothing watching them (`docs/spec/sync/pages.yaml`, Held,
-CatchUp), so a row the deployment deleted stays in the store. A query does not trust such a row
-online (`docs/spec/queries/watches.yaml`, Upgraded). This model is one row, the dormant pages that
+A dormant page keeps its rows with nothing watching them (`docs/spec/sync/pages.yaml`, Held),
+so a row the deployment deleted stays in the store. A query does not trust such a row online
+(`docs/spec/queries.yaml`, Proved). This model is one row, the dormant pages that
 list it, one mutation whose run reads it, and one push queued before it whose answer a page answer
 waits behind.
 

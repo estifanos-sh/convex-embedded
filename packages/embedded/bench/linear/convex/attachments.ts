@@ -3,7 +3,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { AUDIENCE } from "../../../../../demos/notes/lib/signin";
 import { replicated } from "./_embedded/attachments";
-import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
+import type { Disclosed } from "../../../../../docs/spec/queries.yaml";
 
 /** Row `n` of `run`, naming `file` when it is given. */
 export const attach = replicated.mutation({
@@ -44,7 +44,7 @@ export const renumber = replicated.mutation({
 
 /**
  * The rows of `run`, by `n`, each whole with what `_storage` holds of its file, so a device holds
- * the rows and the files they name ({@link Unreturned}).
+ * the rows and the files they name ({@link Disclosed}).
  */
 export const list = replicated.query({
   args: { run: v.string() },
@@ -78,7 +78,7 @@ export const bare = replicated.query({
       .collect(),
 });
 
-/** Each row of `run` whole, with a URL for its file's bytes, by `n` ({@link Unreturned}). */
+/** Each row of `run` whole, with a URL for its file's bytes, by `n` ({@link Disclosed}). */
 export const urls = replicated.query({
   args: { run: v.string() },
   handler: async (ctx, { run }) => {
@@ -97,7 +97,7 @@ export const urls = replicated.query({
 });
 
 /** What `getUrl` is asked of the file each row of `run` names and no caller is told: `named` answers
- * the files' ids, and otherwise nothing at all ({@link Unreturned}). */
+ * the files' ids, and otherwise nothing at all ({@link Disclosed}). */
 export const peeked = replicated.query({
   args: { run: v.string(), named: v.boolean() },
   handler: async (ctx, { run, named }) => {

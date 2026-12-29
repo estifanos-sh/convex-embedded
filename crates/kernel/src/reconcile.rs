@@ -477,7 +477,7 @@ impl Open {
         }
     }
 
-    /// docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/storage/end.md, Watches; docs/spec/queries.yaml, Together
     pub(crate) fn recover(&mut self, turn: &mut Turn<'_>) {
         if self.carry.recovered.is_empty() || turn.life.is_open() && self.routing() {
             return;

@@ -1174,7 +1174,7 @@ export class Replay {
     });
   }
 
-  /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/principles.yaml, Cost: a hosted page of
+  /** docs/spec/queries.yaml, Disclosed; docs/spec/principles.yaml, Cost: a hosted page of
    * `rows` notes read through `notes:listed`, which returns them, and `notes:summed`, which reads
    * them and returns none: the digests and refs each read derives, a read. */
   async derived(

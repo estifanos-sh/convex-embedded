@@ -1879,7 +1879,7 @@ export const leafed = replicated.query({
 
 /** `linked`'s list, each refused file's row returned in its URL's place, or quoted by an error, by a
  * branch the deployment's run never takes: it opens no file and so refuses none
- * (docs/spec/queries/watches.yaml, Unreturned). */
+ * (docs/spec/queries.yaml, Offline). */
 export const swapped = replicated.query({
   args: { vault: v.id("vaults"), thrown: v.boolean() },
   handler: async (ctx, { vault, thrown }) => {

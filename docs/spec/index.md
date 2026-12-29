@@ -35,10 +35,11 @@ The nine patterns that, with the principles, give most of the rules that follow:
 
 What a query, a watch and a paginated read answer online and offline.
 
-| File                                               | What it states                                               |
-| -------------------------------------------------- | ------------------------------------------------------------ |
-| [queries/watches.yaml](queries/watches.yaml)       | what a watched query or a query call answers                 |
-| [queries/pagination.yaml](queries/pagination.yaml) | how a paginated query's pages are watched, pinned and joined |
+| File                                               | What it states                                      |
+| -------------------------------------------------- | --------------------------------------------------- |
+| [queries.yaml](queries.yaml)                       | what a device shows of a query, online and offline  |
+| [queries/watches.yaml](queries/watches.yaml)       | when a watch keeps, refuses and publishes an answer |
+| [queries/pagination.yaml](queries/pagination.yaml) | what a paginated read refuses and what it spends    |
 
 **[mutations](mutations)**
 
@@ -146,7 +147,6 @@ The device's store and the component's tables: layout, durability, maintenance, 
 | [storage/lsm.yaml](storage/lsm.yaml)                           | the log-structured engine, its formats, reads and fold and merge steps      |
 | [storage/segments.md](storage/segments.md)                     | what the engine merges, the files it holds, and how reads see it            |
 | [storage/maintenance.md](storage/maintenance.md)               | folding the log and merging segments, counted and never timed               |
-| [storage/reads.md](storage/reads.md)                           | store reads outside a collaborative field                                   |
 | [storage/ids.md](storage/ids.md)                               | a device has one id system, Convex's                                        |
 | [storage/cipher.md](storage/cipher.md)                         | how the store's bytes are sealed at rest                                    |
 | [storage/arenas.md](storage/arenas.md)                         | cleaning the file arenas, where a file's bytes lie outside the engine       |

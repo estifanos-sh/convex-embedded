@@ -65,17 +65,6 @@ Signed:
     the other's rows and unsent writes in place.
   from: [sync/auth/partitions.Clear, runtime/tabs.Tokens, principles.Convex, principles.Reach]
 
-Queried:
-  rule: >-
-    A query call runs in the core: a replicated or local query answers from the store, a replicated
-    one, while the session is online, once the deployment's copy of what it reads has landed
-    (queries/watches.yaml, Online); a collaborative field it reads that the device holds only as a
-    manifest is waited for while the deployment is reachable and refused `EMBEDDED_UNHELD` offline,
-    as is a file a held row names whose bytes have not arrived (fields/disclosure.yaml, Manifest); a
-    plain Convex query waits for the deployment's answer and is `EMBEDDED_OFFLINE` on a client with
-    no `url`. The handler's own errors are rethrown as Convex's client rethrows them.
-  from: [Surface, queries/watches.Online, fields/disclosure.Manifest, files/reads.Uninstalled]
-
 Mutated:
   rule: >-
     A replicated or local mutation resolves once it has committed to the store, online or offline,
@@ -125,21 +114,20 @@ Watched:
     updates of the mutations still in flight laid over the results and run again in order whenever a
     result lands, each reading only the results it asks for, so an answer costs what the updates
     touch. A result lands at its transition's end, every query the transition reached taking its own
-    before any listener hears and the updates running once for all (queries/watches.yaml,
-    Transition); a result handed with no transition, the store's end, supersedes what a transition
+    before any listener hears and the updates running once for all (queries.yaml, Together); a result handed with no transition, the store's end, supersedes what a transition
     still landing staged. An update reads a query's error as loading. `watchQuery`, `onUpdate`
     (which hears a result already landed once, as Convex's, and never a query still loading) and
     `prewarmQuery` (held until its first answer, errors/unsupported.yaml, Prewarm) read through the
     set and open the client. The device keeps no query journal, a page's end being pinned by the
-    core while its query is subscribed (queries/pagination.yaml, Journal), and no log lines of a
+    core while its query is subscribed, and no log lines of a
     query's run. The paginated watch of `usePaginatedQuery_experimental` is not built
     (queries/pagination.yaml, Experimental).
   from:
     [
-      queries/watches.Transition,
-      queries/watches.Fan,
-      queries/pagination.Journal,
       errors/unsupported.Prewarm,
+      queries.Together,
+      queries.Reruns,
+      queries.Paged,
       principles.Convex,
       principles.Cost,
     ]
@@ -155,7 +143,7 @@ Detached:
     application's next call or the page's next wake reopens it. As the client closes, delivery ends
     and the subscription is left to the runner's close, which ends it with the store; its query
     stays dormant on the device either way (sync/pages.yaml, Held).
-  from: [Watched, Revived, sync/pages.Held, queries/watches.Online]
+  from: [Watched, Revived, sync/pages.Held, queries.Loads]
 
 Revived:
   rule: >-
@@ -367,33 +355,7 @@ Scanned:
     after its last row read and is `SplitRequired`; one past three quarters of a limit, or of 8,192
     rows (Convex's array limit), is `SplitRecommended`; its split cursor stands after the middle row
     read, once it read more than two.
-  from: [queries/pagination.Answered, queries/pagination.Pin, principles.Convex]
-
-Patched:
-  rule: >-
-    A host lands a publication's edits (queries/watches.yaml, Shared) over the answer its subscriber
-    was handed last, each edit a value set or a key removed at a path, or an array or string window
-    replaced: every container no edit reaches is shared, the splices of one array, addressed left to
-    right each in the positions the ones before leave, build that array once, and a new key is placed
-    in UTF-8 order among the keys (queries/watches.yaml, Ordered), array indexes first as engines
-    enumerate them. A container is written in place only while no recipient that keeps the value was
-    handed the answer it belongs to, and once one answer is landed over a publication none is landed
-    over it again; else it is copied. A subscriber that reads the edits alone, as a worker's leader
-    does, keeps no value. A subscriber holds a value to land over, none before its first answer or
-    after an error or loading, or tells the core it holds none, and an edit that misses its path keeps
-    the last answer and asks the core again (queries/watches.yaml, Unheld).
-  from: [queries/watches.Shared, queries/watches.Ordered, queries/watches.Unheld, principles.Cost]
-
-Delivered:
-  rule: >-
-    The core keeps which commit reaches which watch, shares one watch among a query's subscribers,
-    runs it and releases its answers in commit order (queries/watches.yaml, Publish); the host decodes
-    each released answer once for every subscriber it reaches and swaps its file URLs once, and hands
-    each subscriber every answer in the order released: an answer naming files reaches it once their
-    local URLs are minted, every later answer and the settlements behind it waiting. Each change the
-    host itself makes to the store is reported to the core, which reruns the watches it reaches, and
-    is published to the runtime's own change listeners.
-  from: [queries/watches.Publish, queries/watches.Urls, queries/watches.Fan, Patched]
+  from: [queries.Paged, principles.Convex]
 
 Minted:
   rule: >-
@@ -452,9 +414,9 @@ Subscribed:
     lets go; only an opened one's unsubscriber closes it, and an asked one is closed by the answer
     that ends its wait. The page keeps only the answer it was handed last, which the next one's edits
     apply to, and lands each transition's answers together, each watch hearing only its last
-    (queries/watches.yaml, Transition), behind any mutation no turn is known to have taken
+    (queries.yaml, Together), behind any mutation no turn is known to have taken
     (queries/watches.yaml, Taken).
-  from: [queries/watches.Transition, queries/watches.Taken, Patched, principles.Events]
+  from: [queries/watches.Taken, queries.Together, queries.Delivered, principles.Events]
 
 Relayed:
   rule: >-
@@ -476,8 +438,8 @@ Relayed:
       runtime/tabs.Judge,
       runtime/tabs.Request,
       runtime/tabs.Receipt,
-      queries/watches.Transition,
       sync/hosted.Logs,
+      queries.Together,
     ]
 
 Instance:

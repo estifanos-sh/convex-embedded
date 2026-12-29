@@ -73,7 +73,7 @@ const NOTICES = 32;
  * return shows the deployment's answer, which holds no refusal (docs/spec/mutations/revisions.yaml,
  * Listed, Refused). It reads a row's newest revision by `newest`, never a page of its `list`: only
  * the device's run reaches the row, so no deployment answer would end that page
- * (docs/spec/queries/pagination.yaml, Unpinned).
+ * (docs/spec/queries.yaml, Paged).
  */
 export const refused = replicated.query({
   args: { space: v.id("spaces") },

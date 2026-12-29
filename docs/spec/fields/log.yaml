@@ -2,16 +2,6 @@
 # that writes it, the application's row holds the rendered value, and a device holds its own records
 # over what it was answered.
 
-Covered:
-  rule: >-
-    A push folds its record in its own transaction (Hold), so no record the deployment applied
-    waits: a chunk answer whose snapshot holds a push shows that push's record folded, and names the
-    newest record folded of each writer its read names (sync/pages.yaml, Abreast). A device forgets
-    each own record such chunks show folded as it lands them, and judges by them a record whose push
-    answer arrives after them, committed at or below their snapshot, so a record is never both in
-    the chunks it shows and pending over them, which a count's difference would show twice.
-  from: [Hold, sync/pages.Abreast]
-
 Rendered:
   rule: >-
     A row's collaborative value is rendered in the application's row, by the transaction that folds
@@ -610,8 +600,7 @@ Unlanded:
   rule: >-
     A write of a field whose chunks the device has not landed is not refused: it commits at once,
     online or offline, on a seed of the row's value (Sown), and offline its record stays local and
-    unsent. A read of a field whose value the row does not hold is refused offline
-    (fields/disclosure.yaml, Manifest).
+    unsent. A read of a field whose value the row does not hold is refused offline (patterns.yaml, Absent).
   from: [principles.Convex, principles.Events]
 
 Blind:
@@ -634,7 +623,7 @@ Sown:
     Born), so the application writes back the ids it read, and its record goes at once keyed on that
     seed, as Convex's client sends a mutation waiting on no query (principles.Convex). A text of a
     row a page the device holds returns waits instead for that page to bring its chunks
-    (sync/pages.yaml, Brought), and a record that waits on chunks no page brings never runs at head
+    (queries.yaml, Together), and a record that waits on chunks no page brings never runs at head
     (Unshown).
   from: [Unlanded, fields/merge.Born, principles.Convex]
 
@@ -849,6 +838,5 @@ Keeps:
     an ahead span met followed by the delete of what the span consumed, sync/peers.yaml, Ahead), its
     correction after a record's own ops and nothing of a retracted one, each with its writer and
     index. A restore reads them (mutations/revisions.yaml, Patch; `lean/Embedded/Told.lean`,
-    `restore_keeps`). No read hands them to a device, whose held fields land as its pages bring them
-    (sync/pages.yaml, Brought).
+    `restore_keeps`). No read hands them to a device, whose held fields land as its pages bring them.
   from: [fields/merge.Holds, fields/merge.Floor, principles.OnePath]

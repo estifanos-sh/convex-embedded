@@ -215,7 +215,7 @@ several may name one, the one created last ending its range.
 A landed row whose unit names, as a cell's source, a room frame the device does not hold is
 indexed `[Sourced][identity][frame digest][table][hosted id]` → empty: the landing writes it,
 and the frame's arrival reads it, lands the row again and deletes it in the commit that takes the
-frame (docs/spec/sync/pages.yaml, Echo).
+frame (docs/spec/queries.yaml, Together).
 
 ## Marks
 
@@ -344,7 +344,7 @@ row's:
   drops them all, with each `[RoomRowed][identity][2][table][row][room]` → nothing, the rows of
   them whose last render showed a cell the deployment has not answered (docs/spec/sync/peers.yaml,
   Released) or left a write standing at a collaborative field, which alone tell a run that its tables hold a
-  co-member's unreleased write (docs/spec/queries/watches.yaml, Rebuilt), then lets go of the units and print of each row the room held a cell on that no
+  co-member's unreleased write (docs/spec/queries.yaml, Proved), then lets go of the units and print of each row the room held a cell on that no
   other room's link still names, so another room's hold of a row is the link alone, and a landing reads the rooms a row stands in by the row, its document or none,
   and a row no room claims and none stands on lands in no room (docs/spec/sync/peers.yaml,
   Switched).
@@ -492,7 +492,7 @@ A document is stored under a hosted id only while that id has a mapping: a page'
 answer's landing files the mapping before the row, every other write rewrites a stored row or
 stores one under a minted id, and no write deletes a hosted id's mapping without filing another for
 it. So a page landing a row with no mapping under its hosted id inserts it, reading for no pending
-edit (docs/spec/sync/pages.yaml, Echo) and no value its held fields replace
+edit (docs/spec/queries.yaml, Together) and no value its held fields replace
 (docs/spec/fields/base.yaml, Unwritten).
 
 ## Vectors
@@ -690,8 +690,7 @@ The remote replication state, per identity:
   attempt: the page, the page before it, and the store instance that staged it, none while it
   waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
   page, the scope entry it was opened for, its query and arguments, its position among the
-  entry's pages, its own retained result and its copy's journal (queries/pagination.yaml,
-  Journal);
+  entry's pages, its own retained result and its copy's journal;
 - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
   every held page has answered at or after `at` without it;

@@ -36,7 +36,7 @@ room row, its text, its marks and its items' nested containers alike, folds by t
 under the room's one principal, the held rule for every kind (`docs/spec/sync/peers.yaml,
 Folded`; owner, 2026-12-10).
 
-A device reads a field's chunks whole or past its version (`docs/spec/sync/pages.yaml, Brought`);
+A device reads a field's chunks whole or past its version;
 `collect_same` proves that moving the field's floor keeps every version at or past it.
 -/
 

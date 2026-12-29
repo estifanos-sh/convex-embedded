@@ -57,7 +57,7 @@ pub(crate) enum Copy {
 }
 
 impl Copy {
-    /// docs/spec/sync/pages.yaml, Newer
+    /// docs/spec/queries.yaml, Shown
     pub(crate) fn behind(&self, at: value::Version) -> bool {
         match self {
             Self::Row { at: held, .. } => held.is_none_or(|held| held < at),

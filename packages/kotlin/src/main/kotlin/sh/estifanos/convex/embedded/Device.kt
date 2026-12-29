@@ -94,9 +94,9 @@ internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
 /// docs/spec/runtime/kotlin.yaml, Placed
 internal class Deployment(val url: String, val clientId: String)
 
-/// docs/spec/queries/watches.yaml, Fan, Shared, Transition
+/// docs/spec/queries.yaml, Delivered, Together
 internal interface Follower {
-  /// docs/spec/queries/watches.yaml, Shared, Unheld, Transition; docs/spec/runtime/kotlin.yaml, Main
+  /// docs/spec/queries.yaml, Delivered, Together
   fun publish(publication: Publication, unheld: () -> Unit): (() -> (() -> Unit)?)?
 }
 
@@ -351,7 +351,8 @@ internal class Device private constructor(
       landed = if (kind == CallKind.Mutation) landed else null,
     )
 
-  /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/mutations/settlement.yaml, Answered; docs/spec/fields/base.yaml, Device
+  /// docs/spec/queries.yaml, Together; docs/spec/queries/watches.yaml, Taken;
+  /// docs/spec/mutations/settlement.yaml, Answered; docs/spec/fields/base.yaml, Device
   private fun land(turn: Turn, stood: Long?) {
     val lands = turn.landing.isNotEmpty() || stood != null || turn.took > 0
     if (!lands && turn.callSettled.isEmpty() && turn.laid.isEmpty()) return
@@ -361,7 +362,7 @@ internal class Device private constructor(
     }
   }
 
-  /// docs/spec/runtime/kotlin.yaml, Main
+  /// docs/spec/queries.yaml, Together
   private fun perform(effect: CoreEffect, turn: Turn) {
     when (effect) {
       is CoreEffect.Settle -> {
@@ -730,12 +731,12 @@ internal class Device private constructor(
   }
 }
 
-/// docs/spec/runtime/kotlin.yaml, Main; docs/spec/storage/end.md, Unknown
+/// docs/spec/queries.yaml, Together; docs/spec/storage/end.md, Unknown
 private enum class Asker { Host, Read, Write }
 
 private class Awaited(val answered: CompletableDeferred<CoreAnswer>, val asker: Asker)
 
-/// docs/spec/runtime/kotlin.yaml, Main
+/// docs/spec/queries.yaml, Together
 private class Turn {
   val landing = ArrayList<Hand>()
   val callSettled = ArrayList<() -> Unit>()
@@ -745,7 +746,7 @@ private class Turn {
   var took = 0
 }
 
-/** docs/spec/queries/watches.yaml, Urls, Transition */
+/** docs/spec/queries/watches.yaml, Urls; docs/spec/queries.yaml, Together */
 internal class Hand(
   val subscriber: Long,
   private val deposit: () -> (() -> Unit)?,
@@ -761,7 +762,7 @@ internal class Hand(
   }
 }
 
-/** docs/spec/queries/watches.yaml, Taken, Transition; docs/spec/runtime/kotlin.yaml, Transitioned */
+/** docs/spec/queries/watches.yaml, Taken; docs/spec/queries.yaml, Together */
 internal class Taken {
   private val hold = Native.holdOpen()
   /// docs/spec/runtime/kotlin.yaml, Subscribed, Closed
@@ -769,14 +770,14 @@ internal class Taken {
   /// docs/spec/mutations/optimistic.yaml, Native
   val optimism = Optimism(lifetime)
   private val resumes = ArrayList<() -> Unit>()
-  /// docs/spec/runtime/kotlin.yaml, Transitioned
+  /// docs/spec/queries.yaml, Together
   val transitions = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   private var state = State.Idle
 
-  /// docs/spec/runtime/kotlin.yaml, Transitioned
+  /// docs/spec/queries.yaml, Together
   private enum class State { Idle, Handed }
 
-  /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/settlement.yaml, Answered
+  /// docs/spec/queries.yaml, Together; docs/spec/mutations/settlement.yaml, Answered
   fun turn(settled: List<() -> Unit> = emptyList(), laid: List<Optimism.Settled> = emptyList(), deposit: () -> Unit) {
     Dispatchers.Main.dispatch(
       EmptyCoroutineContext,

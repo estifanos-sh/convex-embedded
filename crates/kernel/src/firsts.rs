@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Found, Watched; docs/spec/queries/watches.yaml, Call
+//! docs/spec/runtime/kernel.yaml, Found, Watched; docs/spec/queries.yaml, Loads
 
 use binding::{CallRequest, CoreInput, Stand};
 
@@ -11,7 +11,7 @@ use crate::turn::Turn;
 use crate::watches::Over;
 
 impl Open {
-    /// docs/spec/runtime/kernel.yaml, Found; docs/spec/queries/watches.yaml, Call
+    /// docs/spec/runtime/kernel.yaml, Found; docs/spec/queries.yaml, Loads
     pub(crate) fn first_answer(&mut self, turn: &mut Turn<'_>, call: CallId, request: CallRequest) {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("first watch");
@@ -79,7 +79,6 @@ impl Open {
                     let Parts {
                         done, reads, value, ..
                     } = settled.ran.into_parts();
-                    // docs/spec/queries/watches.yaml, Learned
                     let reads = reads
                         .map(|reads| *reads)
                         .or_else(|| (due.over != Over::Learn).then(Reads::empty))?;

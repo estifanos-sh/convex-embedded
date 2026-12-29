@@ -54,7 +54,7 @@ Rules:
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
 - `server/read.ts`, `reader.ts`, `scan.ts`, `files.ts`, `abreast.ts`, `pull.ts`, `query.ts`, `range.ts`, `position.ts`, `hosted.ts`:
-  `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
+  `docs/spec/queries.yaml`, `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`.
 - `server/replay.ts`, `batch.ts`, `write.ts`, `writer.ts`, `component/writes.ts`, `component/push.ts`,
   `component/fieldwrite.ts`, `component/inquiry.ts`, `inserts.ts` and `component/protocol.ts`: `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (Seated), `docs/spec/mutations/admission.yaml`,
@@ -82,7 +82,7 @@ Rules:
 - `client.ts`, `connection.ts`, `runner.ts`: `docs/spec/sync/auth/` (partitions, switch,
   admit), `docs/spec/storage/close.md`, `docs/spec/sync/status.yaml`.
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
-  `docs/spec/queries/watches.yaml`, `docs/spec/queries/pagination.yaml`.
+  `docs/spec/queries.yaml`, `docs/spec/queries/watches.yaml`, `docs/spec/queries/pagination.yaml`.
 - `change.ts`: `docs/spec/mutations/settlement.yaml`, `docs/spec/fields/kinds.yaml`.
 - `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.yaml`. `crates/kernel/src/schedule.rs`:
   `docs/spec/sync/auth/partitions.yaml` (Fenced).
@@ -135,11 +135,11 @@ Rules:
 - `crates/lsm/`: `docs/spec/storage/maintenance.md`, `segments.md`, `arenas.md`, `durability.md`.
 - `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `docs/spec/runtime/handlers.yaml`. In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
-  `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/rank.yaml`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
+  `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/rank.yaml`; `meter.rs`, `nest.rs`:
   `docs/spec/runtime/limits/`, `docs/spec/runtime/meta.yaml`; `ids.rs`: `docs/spec/storage/ids.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
   `watches.rs`: `docs/spec/sync/auth/partitions.yaml` (the partition fence), `docs/spec/mutations/online.yaml`, `docs/spec/mutations/scheduler.yaml`. `watches.rs` and `watches/`: `docs/spec/queries/watches.yaml`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared
-  among, the edits its publications carry, their order before settlements): `docs/spec/queries/watches.yaml` (Fan,
-  Publish). `hosted.rs` (the deployment's actions on the session): `docs/spec/sync/hosted.yaml`.
+  among, the edits its publications carry, their order before settlements): `docs/spec/queries.yaml` (Reruns),
+  `docs/spec/queries/watches.yaml` (Publish). `hosted.rs` (the deployment's actions on the session): `docs/spec/sync/hosted.yaml`.
 
 ### Shared foundations and builds
 
@@ -162,7 +162,7 @@ Rules:
 | Why did a record merge, Head, or settle `none`?                   | `docs/spec/fields/merge.yaml`, `docs/spec/mutations/admission.yaml` |
 | What does a concurrent edit render as?                            | `docs/spec/fields/conflicts.yaml`          |
 | Which error code or refusal do I return?                          | `docs/spec/errors/`, `docs/spec/runtime/limits/` |
-| Why is a watch `undefined`, or a field `EMBEDDED_UNHELD`?  | `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml` |
+| Why is a watch `undefined`, or a field `EMBEDDED_UNHELD`?  | `docs/spec/queries.yaml`, `docs/spec/fields/disclosure.yaml` |
 | When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml` |
 | What happens to a refused write?                                  | `docs/spec/mutations/revisions.yaml`       |
 | What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.yaml` |

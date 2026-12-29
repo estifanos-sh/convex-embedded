@@ -13,7 +13,7 @@ Plain:
     (sync/hosted.yaml, Resolved), a replicated query's when pages bring the write back, and a call
     that fails or is refused at its answer. So until the device's own run or the deployment's
     answer lands, a watch the update sets shows the app's update, and from then on the answer.
-  from: [principles.Convex, sync/hosted.Resolved, queries/watches.Transition]
+  from: [queries.Together, principles.Convex, sync/hosted.Resolved]
 
 Native:
   rule: >-
@@ -34,4 +34,4 @@ Native:
     Swift task, a cancelled Kotlin coroutine) leaves the update laid: the call still runs, as an
     exclusive call does after `abandon` (runtime/calls.yaml, Call), and its update is dropped in the
     turn that settles it. Every drop or re-lay that hands a subscriber anything is one transition.
-  from: [Plain, queries/watches.Taken, queries/watches.Transition, runtime/calls.Call]
+  from: [Plain, queries/watches.Taken, runtime/calls.Call, queries.Together]

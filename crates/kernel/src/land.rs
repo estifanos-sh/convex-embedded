@@ -67,7 +67,8 @@ fn read(
     Ok(Read { images, seq, hosts })
 }
 
-/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries/watches.yaml, Rerun; docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries.yaml, Reruns;
+/// docs/spec/sync/peers.yaml, Ranked
 fn reranked(
     change: &mut binding::WatchChange,
     ranked: Vec<(String, String)>,
@@ -267,7 +268,7 @@ impl Open {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries.yaml, Together
     pub(crate) fn landed(
         &mut self,
         turn: &mut Turn<'_>,

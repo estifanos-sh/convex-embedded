@@ -1,5 +1,5 @@
 /-!
-docs/spec/queries/watches.yaml, Upgraded: which rows a run read and did not return let the device's
+docs/spec/queries.yaml, Proved: which rows a run read and did not return let the device's
 run answer online.
 
 The deployment's answer carries nothing of such a row, so what the store holds of it is as new as

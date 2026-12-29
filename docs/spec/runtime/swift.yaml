@@ -113,12 +113,12 @@ Published:
     listening, or the `SubscriptionHandle` is cancelled, after which its subscriber hears nothing
     more and the query is no longer held for it. Online its first value is the deployment's copy
     and nothing is published until it lands; offline values come from the store
-    (queries/watches.yaml, Online). Values and failures are published on the main thread, every
+    (queries.yaml, Loads). Values and failures are published on the main thread, every
     subscription's value of one turn in one block, which ends with the turn's transition
     (Handed), so a sink needs no `receive(on:)` of its own; a subscription whose watch fails to open
     ends with that failure in a block of its own, which ends with a transition and hands nothing
     once the subscription was cancelled or `close` began after it was made (Closed).
-  from: [queries/watches.Online, queries/watches.Transition, Thrown, Closed]
+  from: [Thrown, Closed, queries.Loads, queries.Together]
 
 Connection:
   rule: >-
@@ -203,8 +203,7 @@ Queued:
 
 Handed:
   rule: >-
-    A turn's answers reach their subscribers in one block on the main thread (queries/watches.yaml,
-    Transition), unless a mutation the client made is still untaken (queries/watches.yaml, Taken),
+    A turn's answers reach their subscribers in one block on the main thread (queries.yaml, Together), unless a mutation the client made is still untaken (queries/watches.yaml, Taken),
     when the client holds them until it is; a block still queued once `close` began hands nothing,
     read off a flag set on the host's queue with the state's move. A block that handed any
     subscriber a value or a failure ends by publishing `watchTransitions` once, in that block, after
@@ -220,7 +219,7 @@ Handed:
     (fields/base.yaml, Device). The turn's settlements are told once its block is queued, so a
     caller resumed on the main actor runs after it and a main thread blocked on one does not hold
     it.
-  from: [queries/watches.Transition, queries/watches.Taken, fields/base.Device, Queued]
+  from: [queries/watches.Taken, fields/base.Device, Queued, queries.Together]
 
 Abandoned:
   rule: >-
@@ -332,31 +331,30 @@ Decoded:
     A typed subscription and a returning call decode the tree as `JSONDecoder` with its default
     strategies would decode its JSON, off the main thread. A node keeps what each type decoded it to
     while it stays held, so a later decode of that type, after an edit elsewhere, reuses it
-    (queries/watches.yaml, Shared). The decoder is three words, its coding path parent links whose
+    (queries.yaml, Delivered). The decoder is three words, its coding path parent links whose
     keys are built only when asked for, so passing it as a `Decoder` boxes nothing, and its loops
     allocate no closure's box per item.
-  from: [Tree, queries/watches.Shared, principles.Cost]
+  from: [Tree, queries.Delivered, principles.Cost]
 
 Copied:
   rule: >-
-    A publication's edits land over the node a subscriber holds (queries/watches.yaml, Shared): a
+    A publication's edits land over the node a subscriber holds (queries.yaml, Delivered): a
     container is copied, keyed by identity and held until the landing ends, the first time an edit
     touches it and written in place after; an array spliced is built once, left to right, across
     every splice addressed to it, each in the positions the ones before it leave, a shared buffer
     copied to twice its capacity; a string edited is held as UTF-16, the core's addressing, and made
     a `String` once as the landing ends. The landing counts its work: containers made, references
     placed, and UTF-16 units converted beyond the ones it addresses.
-  from: [queries/watches.Shared, principles.Cost]
+  from: [queries.Delivered, principles.Cost]
 
 Followed:
   rule: >-
     A watch the core shares among the subscriptions of one query hands each publication to every
     subscriber once it is read and landed once for all of them, each subscriber holding the same
-    node getting the same landed node (queries/watches.yaml, Fan, Shared), and none while it loads;
-    a subscriber that cannot land the edits tells the core it holds no answer (queries/watches.yaml,
-    Unheld). The subscriber decodes the tree on the host's queue, and the result is handed on the
+    node getting the same landed node (queries.yaml, Reruns, Delivered), and none while it loads;
+    a subscriber that cannot land the edits tells the core it holds no answer (queries.yaml, Delivered). The subscriber decodes the tree on the host's queue, and the result is handed on the
     main thread with the rest of its turn's answers.
-  from: [queries/watches.Fan, queries/watches.Shared, queries/watches.Unheld, Handed]
+  from: [Handed, queries.Reruns, queries.Delivered]
 
 Codec:
   rule: >-
@@ -440,7 +438,7 @@ Linked:
 Counted:
   rule: >-
     The applied bench's gate rows count, with no clock, the work a landing does
-    (queries/watches.yaml, Shared): the references a landing of edits places in the containers it
+    (queries.yaml, Delivered): the references a landing of edits places in the containers it
     writes, one `set` per hundred rows at its row's title, one inserted row per hundred addressed in
     the positions the ones before leave, one hundred one-character edits at a string's middle; the
     decodes subscribers of two types over one held tree make, each type decoding it once; and the

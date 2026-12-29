@@ -186,7 +186,7 @@ class Body(
     /**
      * Each level's answer the rows were last read at. The rows are read again once the transition
      * that moved any has reached every subscription, so every level is read at the same change
-     * (docs/spec/runtime/kotlin.yaml, Transitioned); a state flow keeps an equal answer, so a new one
+     * (docs/spec/queries.yaml, Together); a state flow keeps an equal answer, so a new one
      * is a moved read.
      */
     private var readAt: Map<BlockId?, PagesState<BlockRow>>? = null

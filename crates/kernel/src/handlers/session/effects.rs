@@ -210,7 +210,7 @@ impl Session<'_, '_> {
         Ok(metadata)
     }
 
-    /// docs/spec/files/reads.yaml, Uninstalled; docs/spec/queries/watches.yaml, Named
+    /// docs/spec/files/reads.yaml, Uninstalled; docs/spec/patterns.yaml, Absent
     pub(crate) fn unfiled(&mut self, local: &str, storage_id: &str) -> Result<(), Fault> {
         if self.deleted(local) || gone(self.env.store, value::RowId::decode(local))? {
             return Ok(());

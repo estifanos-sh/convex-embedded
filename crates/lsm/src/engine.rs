@@ -116,11 +116,8 @@ pub struct Engine {
     staging: RefCell<Layer>,
     /// docs/spec/storage/segments.md, Arc
     current: RefCell<Published>,
-    /// docs/spec/storage/reads.md, Counts
     steps: Cell<u64>,
-    /// docs/spec/storage/reads.md, Counts
     operations: Cell<u64>,
-    /// docs/spec/storage/reads.md, Counts
     deletions: Cell<u64>,
     clears: Cell<u64>,
     marked: Cell<u64>,
@@ -132,22 +129,16 @@ pub struct Engine {
     idled: Cell<u64>,
 }
 
-/// docs/spec/storage/reads.md, Counts
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     pub operations: u64,
     pub steps: u64,
     pub hits: u64,
     pub misses: u64,
-    /// docs/spec/storage/reads.md, Counts
     pub decoded: u64,
-    /// docs/spec/storage/reads.md, Counts
     pub deletions: u64,
-    /// docs/spec/storage/reads.md, Counts
     pub clears: u64,
-    /// docs/spec/storage/reads.md, Counts
     pub marked: u64,
-    /// docs/spec/storage/reads.md, Counts
     pub planned: u64,
     pub beside: u64,
     pub published: u64,
@@ -538,7 +529,6 @@ impl Engine {
         Ok(self.pin()?.commits)
     }
 
-    /// docs/spec/storage/reads.md, Counts
     pub fn counters(&self) -> Counters {
         let (hits, misses, decoded) = self.cache.counts();
         Counters {
@@ -568,7 +558,6 @@ impl Engine {
         &self.cipher
     }
 
-    /// docs/spec/storage/reads.md, Counts
     pub fn steps(&self) -> u64 {
         self.steps.get()
     }

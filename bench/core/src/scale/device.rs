@@ -165,7 +165,7 @@ pub(super) struct Driven {
     /// The length of `published` at the end of each release that published any, a `landed` effect
     /// or the reply's end closing it, and whether the core's watches then read the deployment's
     /// copy, kept only for a gate that reads them
-    /// (docs/spec/queries/watches.yaml, Landed, Transition).
+    /// (docs/spec/queries.yaml, Together).
     pub(super) turns: Option<Vec<(usize, bool)>>,
     /// The length of `published` as the core emptied its store, the first time since it was last
     /// taken, noted only where `turns` are kept.
@@ -202,7 +202,7 @@ pub(super) struct Settlement {
     pub(super) call: u32,
     /// The harness's turn that carried the settle, and the sync-thread fences taken before it
     /// (docs/spec/runtime/host.yaml, Synced).
-    /// How many publications the core had made before it (docs/spec/queries/watches.yaml, Landed).
+    /// How many publications the core had made before it (docs/spec/queries.yaml, Together).
     pub(super) published: usize,
 }
 

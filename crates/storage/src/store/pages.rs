@@ -34,7 +34,7 @@ use crate::types::{
     DeleteIn, IdMap, RemoteFile, RowChangeOp, Unreturned, WriteBatch,
 };
 
-/// docs/spec/mutations/online.yaml, Woken; docs/spec/sync/pages.yaml, Hidden
+/// docs/spec/mutations/online.yaml, Woken
 pub(in crate::store) enum Lister {
     Watched,
     Dormant(QueryKey),
@@ -64,7 +64,7 @@ pub(in crate::store) fn lister(
     Ok(first.map_or(Lister::Unlisted, Lister::Dormant))
 }
 
-/// docs/spec/sync/pages.yaml, Hidden; docs/spec/mutations/online.yaml, Roused
+/// docs/spec/mutations/online.yaml, Roused
 pub(in crate::store) fn asked(
     keys: &mut Keys<'_>,
     partition: Partition,
@@ -160,7 +160,7 @@ pub(in crate::store) fn row_key(table: &str, id: &str) -> Option<value::RowKey> 
         })
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 pub(in crate::store) fn made(
     keys: &mut Keys<'_>,
     partition: Partition,
@@ -174,7 +174,6 @@ pub(in crate::store) fn made(
     Ok(inserted)
 }
 
-/// docs/spec/sync/pages.yaml, Stand
 fn respell(value: &mut Value, stands: &BTreeMap<&str, &str>) {
     match value {
         Value::String(text) => {
@@ -376,7 +375,8 @@ impl Row<'_, '_> {
 }
 
 impl Pages<'_> {
-    /// docs/spec/sync/pages.yaml, Held; docs/spec/storage/durability.md, Savepoint; docs/spec/queries/watches.yaml, Shown
+    /// docs/spec/sync/pages.yaml, Held; docs/spec/storage/durability.md, Savepoint;
+    /// docs/spec/queries.yaml, Together
     pub fn land(
         &self,
         replies: &[Reply<'_>],
@@ -432,7 +432,7 @@ impl Pages<'_> {
         self.store.snapshot(|txn| txn.page_read(query))
     }
 
-    /// docs/spec/mutations/online.yaml, Woken; docs/spec/queries/watches.yaml, Upgraded
+    /// docs/spec/mutations/online.yaml, Woken; docs/spec/queries.yaml, Proved
     pub fn dormant(
         &self,
         rows: &[DocId],
@@ -441,7 +441,6 @@ impl Pages<'_> {
         self.store.snapshot(|txn| txn.page_dormant(rows, live))
     }
 
-    /// docs/spec/queries/pagination.yaml, Journal
     pub fn journal(&self, query: QueryKey) -> Result<Option<Box<str>>, StorageError> {
         self.store.snapshot(|txn| {
             txn.paged(&mut |keys, partition| {
@@ -464,7 +463,7 @@ impl Pages<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub fn made(&self, doc: DocId) -> Result<bool, StorageError> {
         self.store
             .snapshot(|txn| txn.paged(&mut |keys, partition| made(keys, partition, doc)))
@@ -491,7 +490,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/mutations/online.yaml, Woken, Roused; docs/spec/queries/watches.yaml, Upgraded
+    /// docs/spec/mutations/online.yaml, Woken, Roused; docs/spec/queries.yaml, Proved
     fn page_dormant(
         &self,
         rows: &[DocId],
@@ -529,7 +528,7 @@ impl Txn<'_> {
         Ok(dormant)
     }
 
-    /// docs/spec/storage/durability.md, Savepoint; docs/spec/queries/watches.yaml, `StoreRefused`
+    /// docs/spec/storage/durability.md, Savepoint; docs/spec/patterns.yaml, Contained
     fn page_land(
         &self,
         reply: &Reply<'_>,
@@ -602,7 +601,8 @@ impl Txn<'_> {
         ))
     }
 
-    /// docs/spec/sync/pages.yaml, Held, Stand, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/pages.yaml, Held; docs/spec/queries.yaml, Together; docs/spec/storage/ids.md,
+    /// First
     fn page_result(
         &self,
         reply: &Reply<'_>,
@@ -611,7 +611,7 @@ impl Txn<'_> {
         session: &Answered<'_>,
         now: i64,
     ) -> Result<(Answer, Written), StorageError> {
-        // docs/spec/queries/watches.yaml, StoreRefused
+        // docs/spec/patterns.yaml, Contained
         let mut shape = match crate::json::value(text) {
             Ok(shape) => shape,
             Err(error) => {
@@ -740,7 +740,8 @@ impl Txn<'_> {
         Ok((rows, order))
     }
 
-    /// docs/spec/sync/pages.yaml, Echo, Adopt; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/pages.yaml, Adopt; docs/spec/queries.yaml, Together;
+    /// docs/spec/storage/ids.md, First
     fn page_rows_land(
         &self,
         query: QueryKey,
@@ -897,7 +898,8 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Echo, Applied; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/pages.yaml, Applied; docs/spec/queries.yaml, Together;
+    /// docs/spec/storage/ids.md, First
     fn page_row_land(
         &self,
         row: &mut Row<'_, '_>,

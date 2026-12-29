@@ -81,7 +81,7 @@ def step (r : Rule) (w : World) : Op → Option World
   | .learn => if w.landed then some { w with learned := true } else none
   | .remove => if w.landed then some { w with lives := false } else none
   | .mint .device => some { w with cursor := some (bound r w .device) }
-  -- An app holds device-scoped cursors alone (`docs/spec/runtime/dispatch.yaml`, Served, Copied),
+  -- An app holds device-scoped cursors alone (`docs/spec/queries.yaml`, Loads),
   -- so the model lets the device read a deployment's only once it has the hosted id.
   | .mint .deployment =>
     if w.learned then some { w with cursor := some (bound r w .deployment) } else none

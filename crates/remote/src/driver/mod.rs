@@ -98,7 +98,6 @@ pub enum Command {
     },
     /// docs/spec/patterns.yaml, Held
     Unwatch { query: value::QueryKey },
-    /// docs/spec/sync/pages.yaml, Restated
     Restate {
         query: value::QueryKey,
         named: Arc<reads::Named>,
@@ -308,7 +307,7 @@ pub enum Effect {
 /// docs/spec/sync/remote.yaml, Turn
 #[derive(Debug)]
 pub enum Output {
-    /// docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/queries.yaml, Together
     Landed(storage::page::Landed),
     Answered {
         call: u64,
@@ -386,7 +385,6 @@ pub struct Driver {
     session: Session,
     pushes: Pushes,
     reads: reads::Reads,
-    /// docs/spec/sync/pages.yaml, Brought
     paged: held::Paged,
     uploads: Uploads,
     downloads: Downloads,
@@ -1453,7 +1451,7 @@ impl Driver {
         Ok(Next::Turn)
     }
 
-    /// docs/spec/sync/pages.yaml, Watch, Restated; docs/spec/patterns.yaml, Held;
+    /// docs/spec/sync/pages.yaml, Watch; docs/spec/patterns.yaml, Held;
     /// docs/spec/sync/peers.yaml, Scope
     fn read(&mut self, command: &Command) -> RemoteResult<()> {
         let Session { base, store, .. } = &mut self.session;
@@ -1654,7 +1652,6 @@ impl Driver {
         if clear {
             self.settle_and_dispatch(tick)?;
         }
-        // docs/spec/sync/pages.yaml, Hidden
         if !self.pushes.hidden.is_empty() {
             let Session { base, store, .. } = &mut self.session;
             let scoped = |query| reads::scoped(store, query);

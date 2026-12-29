@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
+//! docs/spec/runtime/kernel.yaml, Released; docs/spec/queries.yaml, Together
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -141,7 +141,7 @@ pub(crate) struct Call {
     first: Option<u32>,
 }
 
-/// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
+/// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries.yaml, Together
 enum Gate {
     Waits(BTreeMap<Option<Client>, Writer<'static>>),
     /// docs/spec/storage/close.md, Drained
@@ -308,7 +308,7 @@ impl Outbox {
         self.record(call).caller = Some(Caller::Live(client));
     }
 
-    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries.yaml, Together
     fn hand(&mut self, effect: &CoreEffect, client: Option<Client>, answers: bool) {
         let settles = match effect {
             CoreEffect::Settle { call, .. } => Some(CallId::Made(*call)),
@@ -372,7 +372,7 @@ impl Outbox {
         oldest.keys().next().copied()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Released, Broken; docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/runtime/kernel.yaml, Released, Broken; docs/spec/queries.yaml, Together
     pub(crate) fn flush(&mut self, step: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         let Gate::Waits(waiting) = &self.gate else {
             return Ok(());
@@ -1066,7 +1066,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Shared
+    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries.yaml, Delivered
     #[expect(
         clippy::too_many_lines,
         reason = "docs/spec/runtime/kernel.yaml, Released"
@@ -1221,7 +1221,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Unheld
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn joined(&mut self, subscriber: u32) {
         if let Some((watch, at, answer)) = self.fan.held(subscriber) {
             let effect = CoreEffect::Publish {
@@ -1240,7 +1240,8 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined; docs/spec/principles.yaml, Deterministic
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries.yaml, Loads;
+    /// docs/spec/principles.yaml, Deterministic
     pub(crate) fn rescoped(&mut self, subscriber: u32) {
         if let Some((watch, at)) = self.fan.forget(subscriber) {
             let effect = CoreEffect::Publish {

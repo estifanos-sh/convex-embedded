@@ -290,10 +290,10 @@ class FailedBench {
         barrier()
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Main
+    /// docs/spec/queries.yaml, Together
     private suspend fun barrier() = suspendCancellableCoroutine<Unit> { done -> main.post { done.resume(Unit) } }
 
-    /// docs/spec/runtime/kotlin.yaml, Main
+    /// docs/spec/queries.yaml, Together
     private inner class Gate(
         private val enqueues: Int = 1,
         private val opening: () -> Unit = {},

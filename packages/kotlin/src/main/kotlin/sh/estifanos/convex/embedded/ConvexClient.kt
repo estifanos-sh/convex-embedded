@@ -178,7 +178,7 @@ open class ConvexClient(
         if (client is MobileConvexClient) emitAll(client.peers())
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Transitioned
+    /// docs/spec/queries.yaml, Together
     val transitionFlow: Flow<Unit> = flow {
         val client = ffiClient
         if (client is MobileConvexClient) emitAll(client.transitions())
@@ -190,7 +190,7 @@ open class ConvexClient(
         if (client is MobileConvexClient) emitAll(client.keys())
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Online, Transition
+    /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries.yaml, Loads, Together
     inline fun <reified T> subscribe(
         name: String, args: Map<String, Any?>? = null
     ): Flow<Result<T>> = subscription(ffiClient, name, args, jsonApi.serializersModule.serializer<T>())

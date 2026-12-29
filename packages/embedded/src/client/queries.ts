@@ -17,10 +17,9 @@ import { Value as RuntimeValue } from "./value";
 import { type Args, QueryWatch } from "./query-watch";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 import type { Placed } from "../../../../docs/spec/patterns.yaml";
-import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Mutated, Watched } from "../../../../docs/spec/runtime/client.yaml";
-import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 
 /** {@link Watched} */
@@ -56,7 +55,7 @@ export class Queries {
   private readonly updates: Update[] = [];
   /** {@link Watched} */
   private overlay = new Map<string, Result>();
-  /** {@link Watched} {@link TransitionLaw} */
+  /** {@link Watched} {@link Together} */
   private readonly landing = new Map<Transition, Set<string>>();
 
   constructor(private readonly source: QuerySource) {}
@@ -117,7 +116,7 @@ export class Queries {
     return (transition) => this.lift(entry, transition);
   }
 
-  /** {@link Plain} {@link TransitionLaw} */
+  /** {@link Plain} {@link Together} */
   private lift(entry: Update, transition: Transition | undefined): void {
     if (entry.lift.kind === "due") return;
     if (transition === undefined) {
@@ -134,7 +133,7 @@ export class Queries {
     this.reach(transition, []);
   }
 
-  /** {@link Watched} {@link TransitionLaw} */
+  /** {@link Watched} {@link Together} */
   private landed(key: string, transition: Transition | undefined): void {
     if (transition === undefined) {
       for (const keys of this.landing.values()) keys.delete(key);
@@ -143,7 +142,7 @@ export class Queries {
     this.reach(transition, [key]);
   }
 
-  /** {@link TransitionLaw} */
+  /** {@link Together} */
   private reach(transition: Transition, keys: readonly string[]): void {
     const reached = this.landing.get(transition);
     if (reached !== undefined) {
@@ -219,7 +218,7 @@ class QueryHandle implements Watch<unknown> {
     return undefined;
   }
 
-  /** {@link Watched} {@link Journal} */
+  /** {@link Watched} */
   journal(): undefined {
     return undefined;
   }

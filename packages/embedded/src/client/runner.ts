@@ -7,20 +7,15 @@ import type { FunctionReference } from "./functions";
 import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
+import type { Delivered, Loads, Together } from "../../../../docs/spec/queries.yaml";
 import type { Placed, Readable } from "../../../../docs/spec/patterns.yaml";
 import type { Judge, Receipt, Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
-import type {
-  Online,
-  Taken,
-  Transition as TransitionLaw,
-} from "../../../../docs/spec/queries/watches.yaml";
+import type { Taken } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Acted,
   Closed,
-  Delivered,
   Flushed,
   Mutated,
-  Patched,
   Port,
   Reports,
   Signed,
@@ -40,15 +35,15 @@ export interface RunOptions {
   allowInternal?: boolean;
   /** {@link Port} {@link Signed} */
   provider?: number;
-  /** {@link Online} */
+  /** {@link Loads} */
   hosted?: boolean;
   /** {@link Port} */
   signal?: AbortSignal;
-  /** {@link TransitionLaw} */
+  /** {@link Together} */
   landing?: (transition: Transition) => void;
-  /** {@link TransitionLaw} */
+  /** {@link Together} */
   settled?: (outcome: Outcome, transition?: Transition) => void;
-  /** {@link Patched} */
+  /** {@link Delivered} */
   patched?: boolean;
 }
 
@@ -123,7 +118,7 @@ export interface Runner {
   /** {@link Reports} {@link Observed} */
   report(report: Report, on: boolean): Promise<void>;
   readonly trace: Trace;
-  /** {@link Delivered} */
+  /** {@link Together} */
   readonly changes: Source<Commit>;
   /** {@link Readable} */
   readonly connection?: Source<ConnectionFrame>;

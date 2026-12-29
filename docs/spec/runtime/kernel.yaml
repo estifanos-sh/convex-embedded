@@ -114,7 +114,7 @@ Released:
   rule: >-
     The outbox is the one queue of what the core hands its host, in the order it released it, and
     alone builds a `settle` and a `publish`, so no answer overtakes what was released before it
-    (queries/watches.yaml, Landed); it is not the store's outbox of unsent writes. A provider's
+    (queries.yaml, Together); it is not the store's outbox of unsent writes. A provider's
     signed-in or signed-out report is queued in the gate behind the answers released to its client
     and the first answers already found for it. A
     client is the provider its host numbered, 0 for one that stands as none, and the settlements of calls no
@@ -127,10 +127,10 @@ Released:
     every held settlement and waiting release at once (storage/close.md, Drained).
   from:
     [
-      queries/watches.Landed,
       queries/watches.Publish,
       storage/close.Drained,
       Stored,
+      queries.Together,
       principles.OnePath,
       principles.Events,
     ]
@@ -142,7 +142,7 @@ Found:
     waits of its client, a run again before then replaces it, and one that loads withdraws it; the
     core lets go of it once it answered. The store's close answers every such call still owed with
     its refusal, and a reopen carries them to be asked again of the reopened instance.
-  from: [queries/watches.Call, queries/watches.Shared, Released]
+  from: [Released, queries.Loads, queries.Delivered]
 
 Subscribed:
   rule: >-
@@ -154,7 +154,7 @@ Subscribed:
     (runtime/kernel.yaml, Admitted). A store reopened under the core opens the same shared watches
     under the same ids, each keeping the answer its subscribers hold, which its next publication
     edits.
-  from: [queries/watches.Fan, Admitted, storage/end.Watches]
+  from: [Admitted, storage/end.Watches, queries.Reruns]
 
 Diffed:
   rule: >-
@@ -168,7 +168,7 @@ Diffed:
     their encodings are; a file URL is set whole. An answer that is not one value's encoding, holds
     a run of records in an array or replaces its root is published whole and keeps no shape. A
     position fits the wire's `u32`, an answer being bounded by Convex's value size.
-  from: [queries/watches.Shared, queries/watches.Urls, runtime/calls.Edits, principles.Cost]
+  from: [queries/watches.Urls, runtime/calls.Edits, queries.Delivered, principles.Cost]
 
 Gated:
   rule: >-
@@ -305,7 +305,7 @@ Dispatched:
     identity moves and resets wait for it, a pack serving or none (storage/migration.md, Units). The engine's settled calls are
     answered in order behind the watches their commits reached, and jobs the scheduler wrote reach
     the watches as the same table change a commit of a job makes.
-  from: [runtime/handlers.Owned, Released, queries/watches.Fan]
+  from: [runtime/handlers.Owned, Released, queries.Reruns]
 
 Rooted:
   rule: >-
@@ -376,12 +376,11 @@ Recorded:
   rule: >-
     A run reports what it read, which a watch matches commits against, and ends returning, throwing
     the handler's own failure or refused in the lexicon's words; a run that caught a refusal of a
-    collaborative field the device does not hold is marked unreached (fields/disclosure.yaml,
-    Manifest). A mutation refused `EMBEDDED_UNHELD` on a sealed argument whose keys are still to
+    collaborative field the device does not hold is marked unreached (patterns.yaml, Absent). A mutation refused `EMBEDDED_UNHELD` on a sealed argument whose keys are still to
     answer committed and recorded nothing, and runs again once the answer moves (fields/sealed.yaml,
     Unkeyed); one refused on an unreached field is the deployment's (fields/disclosure.yaml,
     Unlanded). A commit reports the rows it changed, its system tables' rows by id, as the watches
-    hear them (queries/watches.yaml, Rerun), and seals each sealed field of a row its pushed run
+    hear them (queries.yaml, Reruns), and seals each sealed field of a row its pushed run
     moved to another audience again to the destination (sync/peers.yaml, Departed). A run that pushes
     a record holds to its replay's predicted spend (runtime/limits/transactions.yaml, Replay), and a
     replay its store already settled is answered from it (runtime/tabs.yaml, Receipt). A mutation's
@@ -396,13 +395,13 @@ Recorded:
     store ended under answers its call what it returned.
   from:
     [
-      fields/disclosure.Manifest,
       fields/disclosure.Unlanded,
-      queries/watches.Rerun,
       sync/peers.Departed,
       runtime/limits/transactions.Replay,
       runtime/tabs.Receipt,
       storage/end.Failed,
+      patterns.Absent,
+      queries.Reruns,
       principles.Deterministic,
     ]
 
@@ -432,7 +431,7 @@ Mapped:
     file's id by an upload's end; one naming a row that never will is refused
     `EMBEDDED_DEPENDENCY_FAILED`. So too a replicated watch's read naming a row an unsettled write
     inserts is sent only in the turn that write settles, applied or refused, or a push wakes its
-    page, the device's run answering the watch until then (queries/watches.yaml, Online). Mappings
+    page, the device's run answering the watch until then (queries.yaml, Created). Mappings
     only appear, so an id mapped between two reads is read again at once (sync/hosted.yaml,
     Action). A watch or action whose ids the store fails to read is kept, and they are read again
     (storage/end.md, Failed).
@@ -633,7 +632,7 @@ Reopened:
     observes are observed still, the first of each whole, for no host is told of a
     reopen; the watches' commit sequence carries on, so no answer stands below one the host took,
     and each watch its last answer, which it holds while its first run on the reopened store loads
-    (queries/watches.yaml, Holds), and the ends it pinned (queries/pagination.yaml, Pin), so that
+    (queries/watches.yaml, Holds), and the ends it pinned, so that
     run lists what the answer listed, save over an emptied store, which
     holds none of the rows those answers read; the outbox carries the settlements the ended watches held
     (storage/end.md, Watches). A reopen that carries calls closes the old instance in one unit, so no
@@ -816,12 +815,11 @@ Watched:
     loads (fields/sealed.yaml, Served).
   from:
     [
-      queries/watches.Rerun,
       queries/watches.Holds,
-      queries/watches.Paged,
-      queries/watches.Unreturned,
       sync/peers.Committed,
       fields/sealed.Served,
+      queries.Reruns,
+      queries.Offline,
     ]
 
 Acked:

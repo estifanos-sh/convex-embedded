@@ -153,7 +153,7 @@ fn span(range: &Range, after: Option<&[ColValue]>, order: Order) -> Option<(Edge
     Some((low, high))
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 type Laid<'r> = (Cow<'r, str>, f64, Cow<'r, Object>);
 
 trait Overlaid {
@@ -179,7 +179,7 @@ impl Overlaid for Ran<'_> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 struct Records<'r>(&'r dyn Staged);
 
 impl Overlaid for Records<'_> {
@@ -430,7 +430,7 @@ impl<'p> Walk<'p> {
         Ok(Next::Go)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     fn record(
         &mut self,
         columns: Vec<ColValue>,
@@ -473,7 +473,7 @@ impl Txn<'_> {
             plan.order == Order::Desc,
         )?;
         scan.budget = lsm::STEP;
-        // docs/spec/queries/pagination.yaml, Reached
+        // docs/spec/queries.yaml, Paged
         scan.until.clone_from(&plan.end);
         let reads = Reads::new(plan);
         let mut held = plan.run.as_ref().map(|_| self.store().run.lock());
@@ -543,7 +543,7 @@ impl Txn<'_> {
         Self::plan_answer(walk, &kept)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(super) fn system_read(
         &self,
         system: System,

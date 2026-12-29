@@ -206,8 +206,7 @@ interface Subscribed {
   /** What its last run read, and the version it read at. */
   read?: { readonly reads: readonly Read[]; readonly at: number };
   /** Its query journal, as Convex's: where its page's end is pinned, from its last run's answer,
-   * none where that run paged nothing, or the one its `Add` carried (docs/spec/queries/pagination.yaml,
-   * Journal). */
+   * none where that run paged nothing, or the one its `Add` carried. */
   journal?: string | undefined;
 }
 
@@ -1296,7 +1295,7 @@ class Socket {
   }
 
   /** The answers that decide a record: an applied verdict, or a refusal its device archives
-   * (docs/spec/sync/push.yaml, Settles; docs/spec/sync/reclaim.yaml, Reclaimed). */
+   * (docs/spec/patterns.yaml, Settled; docs/spec/sync/reclaim.yaml, Reclaimed). */
   static readonly #decided = new Set([
     "merge",
     "head",

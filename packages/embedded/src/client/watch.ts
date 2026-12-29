@@ -11,28 +11,21 @@ import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { functionName } from "./service";
 import { Patch, type WatchPatch } from "./patch";
-import type {
-  Fan,
-  Publish,
-  Shared,
-  Transition as TransitionLaw,
-  Unheld,
-  Urls,
-} from "../../../../docs/spec/queries/watches.yaml";
-import type { Delivered, Patched } from "../../../../docs/spec/runtime/client.yaml";
+import type { Delivered, Together } from "../../../../docs/spec/queries.yaml";
+import type { Publish, Urls } from "../../../../docs/spec/queries/watches.yaml";
 import type { Transition } from "../lib/transition";
 
-/** {@link TransitionLaw} */
+/** {@link Together} */
 export interface WatchUpdateInfo {
   patch?: undefined;
   transition?: Transition;
 }
-/** {@link Patched} {@link Shared} */
+/** {@link Delivered} */
 export interface PatchedUpdateInfo {
   patch: WatchPatch;
   transition?: Transition;
 }
-/** {@link Patched} */
+/** {@link Delivered} */
 export type OnUpdateCallback = (value: unknown, info: WatchUpdateInfo | PatchedUpdateInfo) => void;
 export type OnUpdateErrorCallback = (
   error: unknown,
@@ -46,14 +39,14 @@ type Shown =
   | { kind: "error"; error: unknown }
   | { kind: "unlanded" };
 
-/** {@link Patched} {@link Shared} */
+/** {@link Delivered} */
 type Base =
   | { kind: "owned"; owned: WeakSet<object> }
   | { kind: "shared" }
   | { kind: "landed"; owned: WeakSet<object> }
   | { kind: "spent" };
 
-/** {@link Delivered} {@link Urls} */
+/** {@link Together} {@link Urls} */
 class Publication {
   private undelivered: number;
 
@@ -64,18 +57,18 @@ class Publication {
     recipients: number,
     public held?: { value: unknown },
     public base: Base = { kind: "shared" },
-    /** {@link Patched} */
+    /** {@link Delivered} */
     private readonly forwarded = false,
   ) {
     this.undelivered = recipients;
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   get handed(): boolean {
     return this.undelivered === 0;
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   delivered(kept: boolean): void {
     this.undelivered -= 1;
     if (kept && this.base.kind === "owned") this.base = { kind: "shared" };
@@ -84,7 +77,7 @@ class Publication {
       this.shown = { kind: "value", value: undefined };
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   land(): boolean {
     switch (this.base.kind) {
       case "owned":
@@ -99,7 +92,7 @@ class Publication {
     }
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   take(): WeakSet<object> {
     const owned =
       this.handed && this.base.kind === "landed" ? this.base.owned : new WeakSet<object>();
@@ -108,10 +101,10 @@ class Publication {
   }
 }
 
-/** {@link Patched} {@link Unheld} */
+/** {@link Delivered} */
 type Hold = { kind: "empty" } | { kind: "value" } | { kind: "unheld" } | { kind: "closed" };
 
-/** {@link Delivered} */
+/** {@link Together} */
 class Subscriber implements WatchHandler {
   id: number | undefined;
   hold: Hold = { kind: "empty" };
@@ -121,7 +114,7 @@ class Subscriber implements WatchHandler {
     private readonly watch: Watch,
     readonly callback: OnUpdateCallback,
     readonly onError: OnUpdateErrorCallback | undefined,
-    /** {@link Patched} */
+    /** {@link Delivered} */
     readonly patched: boolean,
   ) {}
 
@@ -134,12 +127,12 @@ class Subscriber implements WatchHandler {
   }
 }
 
-/** {@link Delivered} {@link Fan} */
+/** {@link Together} */
 export class Watch {
-  /** {@link Delivered} */
+  /** {@link Together} */
   readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
   private subscribers = 0;
-  /** {@link Delivered} */
+  /** {@link Together} */
   private current:
     | {
         released: Released;
@@ -148,7 +141,7 @@ export class Watch {
         handed: number;
       }
     | undefined;
-  /** {@link Delivered} */
+  /** {@link Together} */
   private queue: Promise<void> | undefined;
 
   constructor(
@@ -186,7 +179,7 @@ export class Watch {
     };
   }
 
-  /** {@link Delivered} */
+  /** {@link Together} */
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
     this.changes.write({ change, source });
@@ -194,14 +187,14 @@ export class Watch {
     void this.core.store.watch.commit(change.wire()).catch(() => undefined);
   }
 
-  /** {@link Delivered} {@link Publish} */
+  /** {@link Together} {@link Publish} */
   publish(subscriber: Subscriber, released: Released): Promise<void> | undefined {
     const publication = this.decoded(released, subscriber.last);
     subscriber.last = publication;
     return this.hand(subscriber, publication, released.owed);
   }
 
-  /** {@link Delivered} {@link Urls} */
+  /** {@link Together} {@link Urls} */
   hand(
     subscriber: Subscriber,
     publication: Publication | Promise<Publication>,
@@ -221,7 +214,7 @@ export class Watch {
     return queued;
   }
 
-  /** {@link Delivered} {@link Shared} {@link Unheld} */
+  /** {@link Together} */
   private decoded(
     released: Released,
     base: Publication | Promise<Publication> | undefined,
@@ -246,7 +239,7 @@ export class Watch {
     return publication;
   }
 
-  /** {@link Patched} {@link Shared} */
+  /** {@link Delivered} */
   private decode(
     { answer, edits, patched, puts, transition }: Released,
     base: Publication | undefined,

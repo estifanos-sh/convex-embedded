@@ -40,7 +40,6 @@ impl Txn<'_> {
         self.id_rewrite(mapping)
     }
 
-    /// docs/spec/sync/pages.yaml, Rewritten
     fn id_renames(&self, mapping: &IdMap, holder: Option<&str>) {
         let renamed = (mapping.mapping.hosted()).filter(|hosted| *hosted != mapping.local_id);
         if renamed.is_none() && holder.is_none() {

@@ -122,11 +122,9 @@ pub(crate) struct Brought {
     pub(crate) name: Box<str>,
     pub(crate) read: ::value::Shared,
     pub(crate) named: Option<(Option<Version>, bool)>,
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) subscription: crate::Subscribed,
 }
 
-/// docs/spec/sync/pages.yaml, Brought
 #[derive(Default)]
 pub(crate) struct Paged {
     rows: BTreeMap<String, BTreeMap<String, BTreeMap<Name, Placed>>>,
@@ -634,7 +632,6 @@ impl Watch {
             Some((taken, delta, [unfit, outweighed])) => {
                 brought.retain(|name| !unfit.contains(name));
                 unlanded.extend(unfit);
-                // docs/spec/sync/pages.yaml, Restated
                 for name in outweighed {
                     if let Some(row) = self.rows.get(&name) {
                         seats.outweigh(row);
@@ -646,7 +643,6 @@ impl Watch {
         };
         let answered = std::mem::take(&mut paged.pages);
         self.apply(session, held, paged, changes, delta);
-        // docs/spec/sync/pages.yaml, Brought
         unlanded.extend(answered.into_keys().filter(|name| {
             let text = name.text();
             held.holds(&text) && !held.current(&text) && !limit.contains(name)
@@ -656,7 +652,6 @@ impl Watch {
                 seats.strand(row);
             }
         }
-        // docs/spec/sync/pages.yaml, Restated
         for name in brought {
             if let Some(row) = self.rows.get(&name)
                 && let Some(field) = paged.field(row, name)
@@ -813,7 +808,6 @@ impl Watch {
                     for (name, text) in plan.chunks.iter().rev() {
                         let answer = chunks(text.read.bytes(), held.writer)?;
                         let named = text.named.unwrap_or_default();
-                        // docs/spec/sync/pages.yaml, Restated
                         if held.outweighs(
                             &holds.fields,
                             &name.text(),

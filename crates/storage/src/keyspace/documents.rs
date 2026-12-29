@@ -213,7 +213,7 @@ pub(crate) struct Scan {
     pub(crate) path: Path,
     pub(crate) range: Range,
     pub(crate) after: Option<Vec<ColValue>>,
-    /// docs/spec/queries/pagination.yaml, Reached
+    /// docs/spec/queries.yaml, Paged
     pub(crate) until: Option<Vec<ColValue>>,
     pub(crate) descending: bool,
     pub(crate) limit: usize,

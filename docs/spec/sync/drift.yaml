@@ -71,7 +71,7 @@ Diverged:
     writer, so it meets this once. A device that read and wrote nothing a restore took holds no
     history of it: a row the restore took or moved is a row its pages read as the deployment's copy
     once watched, and a page not watched stands as the store holds it, as after any write it has not
-    read (sync/pages.yaml, CatchUp), so a restore empties such a store only when an operator rotates
+    read (queries.yaml, Proved), so a restore empties such a store only when an operator rotates
     the epoch (Rotated).
   from:
     [
@@ -79,7 +79,7 @@ Diverged:
       mutations/admission.Counter,
       mutations/admission.Bound,
       mutations/delete.Gone,
-      sync/pages.CatchUp,
+      queries.Proved,
       principles.Deterministic,
       principles.NoLoss,
     ]

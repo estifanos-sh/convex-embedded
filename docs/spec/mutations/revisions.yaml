@@ -222,11 +222,11 @@ Replicas:
   rule: >-
     A deployment revision replicates like a row, whoever wrote it: a page reading revisions
     (`list`, `get`, `newest`, `scoped`) holds each it returns whole and withholds the rest
-    (sync/pages.yaml, Unreturned), and re-runs on every change to them. A device's own applied
+    (queries.yaml, Disclosed), and re-runs on every change to them. A device's own applied
     write of a revision is released as any row its write wrote is (sync/pages.yaml, Applied): it
     stays while a held query lists it, and one no held page returned, whose hosted id the device
     never learned, leaves the device then, its write resolved.
-  from: [principles.Reach, sync/pages.Watch, sync/pages.Unreturned, sync/pages.Applied]
+  from: [queries.Disclosed, principles.Reach, sync/pages.Watch, sync/pages.Applied]
 
 Listed:
   rule: >-
@@ -240,8 +240,7 @@ Listed:
     read, so a query that walks rows it does not return never shows a refused write's revision. One
     shows it that returns whole the rows it walks and the revisions it lists, or that finds the
     refusal among the device's notices (Refused) and reads its row by the id it names (Own).
-  from:
-    [Denial, Kept, sync/pages.Unreturned, queries/watches.Overlay, mutations/settlement.Answered]
+  from: [Denial, Kept, mutations/settlement.Answered, queries.Disclosed, patterns.Settled]
 
 Own:
   rule: >-
@@ -254,7 +253,7 @@ Own:
     copy of the deployment's landing does not replace the run. Closing the screen that held the
     row's other queries, or reopening the store, so leaves the revision listed by every query that
     lists it. Only a run that met a row no page the store keeps returns whole, or whose held result
-    is kept from it (queries/watches.yaml, Unreturned), answers the deployment's copy, which cannot
+    is kept from it (queries.yaml, Offline), answers the deployment's copy, which cannot
     list it. The trade: such a run reads those rows as their pages last carried them, which no feed
     keeps current while the pages are dormant, until a query naming them is subscribed again.
   from:
@@ -262,8 +261,8 @@ Own:
       Listed,
       Denial,
       Kept,
-      queries/watches.Upgraded,
       sync/pages.Held,
+      queries.Proved,
       principles.NoLoss,
       principles.Deterministic,
     ]
@@ -494,7 +493,7 @@ Bound:
     takes a cursor bound by either: a row since removed may have left the deployment no lineage, so
     only a cursor minted before its hosted id was known is refused there, restarting a paginated
     hook and refusing a mutation's replay (`lean/Embedded/RowNames.lean`).
-  from: [Replicas, queries/pagination.Cursors, fields/lineage.Filed]
+  from: [Replicas, fields/lineage.Filed, queries.Paged]
 
 Parent:
   rule: >-

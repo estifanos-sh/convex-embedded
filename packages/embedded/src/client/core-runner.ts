@@ -26,6 +26,7 @@ import type {
   RunOptions,
   UploadOptions,
 } from "./runner";
+import type { Loads, Together } from "../../../../docs/spec/queries.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type {
@@ -37,10 +38,6 @@ import type {
   Signed,
   Traced,
 } from "../../../../docs/spec/runtime/client.yaml";
-import type {
-  Online,
-  Transition as TransitionLaw,
-} from "../../../../docs/spec/queries/watches.yaml";
 import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 import type { Decoded } from "./decoded";
 import type { HostedSource } from "../lib/error";
@@ -56,7 +53,7 @@ interface RunnerOptions extends Omit<CoreOptions, "functions"> {
   pack: Placed;
 }
 
-/** {@link Port} {@link Online} */
+/** {@link Port} {@link Loads} */
 type Arrival =
   | { kind: "unarrived" }
   | { kind: "asked"; provider: Promise<number> }
@@ -305,7 +302,7 @@ export class CoreRunner implements Runner {
     );
   }
 
-  /** {@link Minted} {@link TransitionLaw} */
+  /** {@link Minted} {@link Together} */
   private async answered(
     request: () => CallRequest,
     options: RunMutationOptions,

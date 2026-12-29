@@ -22,6 +22,7 @@ import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import type { Transition } from "../lib/transition";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type {
   Carried as CarriedLaw,
@@ -43,7 +44,6 @@ import type {
   Signed,
   Traced,
 } from "../../../../docs/spec/runtime/client.yaml";
-import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 import type { Replays } from "../../../../docs/spec/runtime/calls.yaml";
 
 /** {@link Superseded} {@link Runner} */
@@ -71,9 +71,9 @@ export interface RunnerState {
   remote: RemoteInit | undefined;
   /** {@link Relayed} */
   watches: Map<number, RunnerWatch>;
-  /** {@link Relayed} {@link TransitionLaw} */
+  /** {@link Relayed} {@link Together} */
   landing: Map<Transition, WatchAnswer[]>;
-  /** {@link Relayed} {@link TransitionLaw} */
+  /** {@link Relayed} {@link Together} */
   framing: Map<Transition, WorkerResponse[]>;
   /** {@link Reports} */
   observers: Record<Report, Observer>;
@@ -278,7 +278,7 @@ export class Leader {
     }
   }
 
-  /** {@link Relayed} {@link TransitionLaw} */
+  /** {@link Relayed} {@link Together} */
   private run(runner: RunnerState, request: WorkerRequest): void {
     if (request.acknowledged !== undefined) this.took(runner, request.acknowledged);
     let posted = false;
@@ -568,7 +568,7 @@ export class Leader {
     });
   }
 
-  /** {@link Relayed} {@link TransitionLaw} */
+  /** {@link Relayed} {@link Together} */
   private land(runner: RunnerState, answer: WatchAnswer, transition: Transition | undefined): void {
     if (transition === undefined) return runner.post({ answers: [answer], op: "watches" });
     const { landed } = transition;
@@ -589,7 +589,7 @@ export class Leader {
     });
   }
 
-  /** {@link Relayed} {@link TransitionLaw} */
+  /** {@link Relayed} {@link Together} */
   private send(runner: RunnerState, transition: Transition, response: WorkerResponse): void {
     const framing = runner.framing.get(transition);
     if (framing !== undefined) {
@@ -680,7 +680,7 @@ function carry(request: WorkerRequest, sent: boolean): Omit<Carried, "owner"> {
   }
 }
 
-/** {@link Relayed} {@link TransitionLaw} */
+/** {@link Relayed} {@link Together} */
 const SETTLED: ReadonlySet<RunnerPath> = new Set<RunnerPath>(["query", "mutation", "action"]);
 
 /** {@link Relayed} */

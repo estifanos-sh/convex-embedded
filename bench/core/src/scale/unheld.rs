@@ -82,7 +82,7 @@ fn case(pack: &str, (program, dir): (&str, &Path), case: Case) -> Result<String,
     let watched = [blocks, asked];
     world.watch(&watched[..1])?;
     // The page view's other reads: a run over a row no held query returns answers the
-    // deployment's copy alone (docs/spec/queries/watches.yaml, `Upgraded`).
+    // deployment's copy alone (docs/spec/queries.yaml, Proved).
     for (watch, name, args) in [
         (3, "pages:get", object([("id", text(&page))])),
         (

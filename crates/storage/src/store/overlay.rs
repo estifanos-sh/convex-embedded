@@ -278,7 +278,7 @@ impl Txn<'_> {
                 .iter()
                 .any(|(_, shown)| !matches!(shown, Shown::Landed))
             || projection.is_some_and(|projection| !projection.units.is_empty());
-        // docs/spec/queries/watches.yaml, Rebuilt; docs/spec/sync/peers.yaml, Released
+        // docs/spec/queries.yaml, Proved; docs/spec/sync/peers.yaml, Released
         let shown = layered || matches!(landing, Lodged::Unlanded) || render.standing;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {

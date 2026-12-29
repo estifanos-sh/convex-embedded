@@ -43,10 +43,10 @@ Performed:
 
 Governed:
   rule: >-
-    A watch answers as (queries/watches.yaml, Online) states, and the scope's workers are judged as
+    A watch answers as (queries.yaml, Loads) states, and the scope's workers are judged as
     (runtime/tabs.yaml, Judge) states. The replication session takes its tokens from the provider
     (sync/auth/claims.yaml, Holder) names.
-  from: [queries/watches.Online, runtime/tabs.Judge, sync/auth/claims.Holder]
+  from: [runtime/tabs.Judge, sync/auth/claims.Holder, queries.Loads]
 
 Reads:
   rule: >-
@@ -462,8 +462,8 @@ Landed:
   rule: >-
     `landed`: Every answer released after it until the next stands at the store's landing `at`:
     released only where no watch owes a run, so a client that applied them holds each of its answers
-    as its query reads at `at` (queries/watches.yaml, Landed).
-  from: [queries/watches.Landed]
+    as its query reads at `at` (queries.yaml, Together).
+  from: [queries.Together]
 
 Publish:
   rule: >-

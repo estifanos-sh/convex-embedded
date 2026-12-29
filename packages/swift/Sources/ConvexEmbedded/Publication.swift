@@ -1,6 +1,6 @@
 import Foundation
 
-/// docs/spec/queries/watches.yaml, Shared; docs/spec/runtime/swift.yaml, Followed
+/// docs/spec/queries.yaml, Delivered; docs/spec/runtime/swift.yaml, Followed
 final class Publication {
   let answer: Wire.CoreAnswer?
   let edits: [Wire.WatchEdit]?

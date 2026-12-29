@@ -1,4 +1,5 @@
-//! docs/spec/queries/watches.yaml, Publish, Stood; docs/spec/files/reads.yaml, Uninstalled
+//! docs/spec/queries/watches.yaml, Publish; docs/spec/queries.yaml, Shown;
+//! docs/spec/files/reads.yaml, Uninstalled
 
 use std::collections::BTreeSet;
 

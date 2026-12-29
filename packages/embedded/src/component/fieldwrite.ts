@@ -492,7 +492,7 @@ export class FieldWrite {
     return described;
   }
 
-  /** docs/spec/fields/merge.yaml, Verdicts */
+  /** docs/spec/patterns.yaml, Settled */
   static #refused(this: void, cause: string): ConvexError<{ code: string; message: string }> {
     return hostedError("EMBEDDED_REJECTED", `a held field refused (${cause})`);
   }

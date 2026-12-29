@@ -628,7 +628,7 @@ wrote) does not repair it: the gap is an earlier record in another field, and cl
 writer's prefix across the row's fields would carry unbounded history. So the device keeps its own
 record pending, as authored, until the feed lands it (`own_closed`): the landed cut stays closed
 and its own records stand on top whole; the committed version and every row it names arrive
-through the feed, in the row's cut (`docs/spec/fields/merge.yaml, Answered`). -/
+through the feed, in the row's cut. -/
 
 theorem carried_prefix : ¬ OneState gap (fun _ => 2) (fun _ => 0) := prefix_needed
 
@@ -1564,8 +1564,8 @@ end Reopen
 
 A field's row waits while a tail answer spans pages (`more`) or while another field of the row is
 read on to the round's bound. A device's own record `r`
-is held as it authored it; its answer row in the log replaces that version with the deployment's
-(`docs/spec/fields/merge.yaml, Answered`), here `true`. The document shows the version the row
+is held as it authored it; its answer row in the log replaces that version with the deployment's,
+here `true`. The document shows the version the row
 last rendered; a write made meanwhile is positioned at the document and names the version's items
 in the fold, so it holds only while the two agree. A page is whether it carries `r`'s answer row
 and whether the row renders with it.

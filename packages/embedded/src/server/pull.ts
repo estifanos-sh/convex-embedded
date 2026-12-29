@@ -21,12 +21,12 @@ import type { EmbeddedComponent } from "./define";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
 import { record } from "../lib/record";
+import type { Paged, Together } from "../../../../docs/spec/queries.yaml";
 import type { Said, Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Envelope, Serves } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
-import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
+import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
@@ -39,7 +39,7 @@ const [identity, contract, lookup, status, markers, directory, homes] =
   pullRequestValidator().members;
 
 /**
- * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo},
+ * {@link Watch}, {@link Paged}, {@link Diverged}, {@link Together},
  * {@link Looked}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
  * {@link Envelope}
  */

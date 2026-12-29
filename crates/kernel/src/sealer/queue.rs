@@ -85,7 +85,7 @@ impl Queue {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/patterns.yaml, Settled
     pub(crate) fn settled(&mut self, seq: i64, keys: Option<&mut Keys>) -> Vec<Carrier> {
         let rows = self.pushes.remove(&seq).unwrap_or_default();
         for row in &rows {

@@ -49,17 +49,15 @@ Watch:
     the same read (Caller), and the cost never grows with what a device holds that the change did
     not touch. A page's one query is its open, and each of its runs is
     the page's query's own run, whole, in the read's
-    transaction, in addition to the one crossing a read makes where its answer needs the component
-    (Sealed). So a page's watch is its open (its query's read, kind `open`, Transport), whose
+    transaction, in addition to the one crossing a read makes where its answer needs the component. So a page's watch is its open (its query's read, kind `open`, Transport), whose
     arguments are its query's own and name nothing of the device: no answer changes them, so a
     device subscribes a page once, with its open, and Convex runs it again only when a document or
     range its run read changes, never adding or removing a subscription for a change or an answer
     and identical requests share one subscription key (Caller).
-    A rerun answers the span its subscription's journal pins (queries/pagination.yaml, Journal). A
-    page is answered only by its open: a page refused or owed runs again as its own open with its
-    own Convex arguments (Owed). Each answer is the run's whole result at its snapshot,
+    A rerun answers the span its subscription's journal pins. A page is answered only by its open: a page refused or owed runs again as its own open with its
+    own Convex arguments. Each answer is the run's whole result at its snapshot,
     as a Convex query's is (Stateless): every row in page order, whole as an open's (Lean), its
-    withheld rows told by no more than its result's mark (Unreturned). The device names each row's
+    withheld rows told by no more than its result's mark (queries.yaml, Disclosed). The device names each row's
     fingerprint and lands the answer against its store, writing only the rows whose fingerprints
     differ (Unchanged). An answer lands once its transition is past the device's own pushes' fence:
     Convex holds every result of a transition valid at the version it reaches and transitions only
@@ -68,23 +66,12 @@ Watch:
   from:
     [
       Stateless,
-      queries/pagination.Journal,
+      queries.Paged,
       principles.Convex,
       principles.Deterministic,
       principles.Events,
       principles.Cost,
     ]
-
-Rewritten:
-  rule: >-
-    Whatever writes a row but a page's landing of it drops what is kept of it for every page: a
-    commit, a write beginning to stand over it, a room frame standing over it, and a page leaving
-    it. A mapping that names a row otherwise than by its hosted id drops the kept rows showing
-    either id, and one that takes a hosted id from another local id those showing that one; a file's
-    such mapping, a rollback and an identity switch drop every row kept. A row a write stands over
-    is never kept, for its landing is what releases an applied write (Applied;
-    `lean/Embedded/Unchanged.lean`, `standing_unmarked_never_releases`, `unmarked_keeps_another`).
-  from: [Applied, sync/peers.Switched, principles.Deterministic]
 
 Caller:
   rule: >-
@@ -113,67 +100,6 @@ Caller:
         `getUserIdentity` observes it
       url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
 
-Sealed:
-  rule: >-
-    A page's cursors (`continueCursor`, `splitCursor`, the `cursor` and `endCursor` a page asks) are
-    Convex's own, sealed by its `paginate` as on Convex, and the journal is Convex's too: the device
-    holds and echoes each opaque, and the read mints no cursor or bound of its own. A page's read
-    calls the component for itself at most once, past its run, and only where its answer brings a held field's chunks (Abreast) or holds a stored file's URL, what its run returned deciding and never an option or a
-    size of its own. Any other page is plain: it reads the application's rows and the pairs of ids their
-    lineages name, none of which a reset clears (sync/reset.md, Kept), so it answers whatever the
-    stamp says, as plain Convex does (`lean/Embedded/Plain.lean`, `whole`, `through`). A device-only query's cursors are the device's: they
-    never leave the device and name only rows it holds, and Convex's cursor is opaque to the
-    application by its format, which the device's keeps (queries/pagination.yaml, Cursors).
-  from: [Stateless, Caller, principles.Reach, principles.Convex]
-  source:
-    - name: Convex keybroker
-      what: >-
-        a query's cursor is sealed by a `DeterministicEncryptor`, AES-128-GCM-SIV under a zero
-        nonce (`cursor_encryptor`)
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/keybroker/src/broker.rs
-
-Stand:
-  rule: >-
-    A deployment cursor reaches the device beside its stand: the key past the read's equality
-    prefix of the last row the run handed the read up to it that its answer carries, a row the
-    device then holds, else none, so a stand names nothing the answer does not. The device
-    positions the cursor at its stand; without one, where its own run of the page ended, the
-    place a device cursor of the page holds, else at the page's start; a page answering another
-    page's copy, where that copy's rows end (queries/pagination.yaml, Taken); a `splitCursor`
-    without one has no place. It compares two deployment cursors by their text, and sends one
-    back as the cursor or end it names; a page whose start or end has no place holds no row of
-    the read on the device, so its run there answers no row, and its
-    watch answers the copy it holds, never that run's empty page, and offline keeps the
-    deployment's last answer (queries/watches.yaml, Holds). A withheld row is not one the answer carries,
-    so no stand names it (Unreturned), and a page ending on one takes its stand from the row before;
-    the device's cursor of that page names the withheld rows it ends on past its stand (an item's
-    own `_id`, whatever rows its fields carry, else that of the one field of it holding a row), and stands at the last of them the
-    store holds once one is held (queries/watches.yaml, Upgraded), as the page's end and the next
-    page's start alike, so the row the page lists is never the next page's too. It stands at that
-    row's key as the deployment last sent it, while that key is past the stand, inside the read's
-    equality prefix and bounds, and before the nearest, in the read's order, of the ends of the
-    pages starting at that cursor text, of every list of the query: the ends they pinned, and a
-    split half's explicit end. The page ending there and the pages starting there read the same
-    ends, so they stand at one place; when a page starting at that text pins or moves its end, or a
-    half opens or closes, every page whose bound reads those ends runs again: the pages ending
-    there on withheld rows, and the other pages starting there whose start names withheld rows,
-    of every list. A page stays among those ending at a text while its pinned end or its explicit
-    end is that text. A page whose end names no withheld row reads no next end and runs again on
-    none of these. A row this device's write moved leaves the
-    cursor where the deployment sent the row, and one another device moved past that end leaves it
-    at its stand; either way the row is listed where it now stands, as a Convex cursor is a
-    position a moved row does not move.
-  from:
-    [
-      Sealed,
-      Unreturned,
-      queries/watches.Upgraded,
-      queries/watches.Holds,
-      queries/pagination.Split,
-      principles.Reach,
-      principles.Deterministic,
-    ]
-
 Fingerprint:
   rule: >-
     A row's fingerprint is the `member` digest of everything an answer says of it: its table, hosted
@@ -185,8 +111,8 @@ Fingerprint:
 Lean:
   rule: >-
     A page's answer carries the result as the query returns it, as text (Text), and beside it only
-    what the device cannot read there: the marks of withheld rows (Unreturned), the cursors to
-    respell (Stand), the files it discloses, the texts its run brought (Abreast), and for each place
+    what the device cannot read there: the marks of withheld rows (queries.yaml, Disclosed),
+    the cursors to respell, the files it discloses, the texts its run brought (Abreast), and for each place
     a returned row stands its pointer, table, the keys of it the result holds where that is a
     projection, its fields' manifests, each naming its `fieldRef` only where the row's
     table, id and field do not, its room units where its table names a room or the read's scope
@@ -195,40 +121,6 @@ Lean:
     goes down once for each place the result holds it, a page whose run reads more rows than one
     Convex array holds answers as plain Convex answers its query, and an answer costs its result.
   from: [Fingerprint, sync/peers.Housed, principles.Cost]
-
-Unreturned:
-  rule: >-
-    A device holds what its queries return, as a Convex client does. A row the run read or was
-    handed is returned when the result holds, at any depth, an object whose `_id` is the row's and
-    that holds every key of the row, system fields included, at the row's value, other keys allowed;
-    a revision is returned the same way by its `revId` and what the run was handed. No value or text
-    is matched and no object's identity used: a projection, a derived value, a redacted stub and a
-    row with a key deleted are not returned, a row one of whose fields the result does not hold is
-    not whole, and neither is one holding a collaborative field the run never read
-    (fields/disclosure.yaml, Returned; patterns.yaml, Held), whatever value the result holds in its place. The test
-    runs once, on the deployment, over the top-level run's own rows. A nested call of an application
-    query hands back its value alone, Convex's one return having no room for more beside a value it
-    accepts, so it marks `scan` whatever it read, and neither a row nor a file it alone returned
-    replicates. Every other row is withheld: the answer carries nothing of it, neither its table nor
-    its id, no change, fingerprint, member, body, lineage, manifest or file. Its result's part
-    carries one mark of how the run came by them (`withheld`): `scan` where a range, a page, a
-    search or a revision `list`, `newest` or `scoped` handed the run one, or a `.unique()` threw
-    over more than one, though its handler catches the throw, `unique` where a `.unique()` or a
-    revision `get` found one alone, `both` where each did, and none otherwise. A row a query's own
-    `.filter` dropped was handed to no run and sets none. A row read by its id sets no mark, for the
-    device's own run names that id (queries/watches.yaml, Unreturned). So an answer tells its caller
-    at most two bits about withheld rows, whatever it asked, with no third mark, and a read names
-    nothing of what a run withheld. A range keyed by a value the caller chose is an existence test
-    for that key, and a `.unique()` one of existence and multiplicity: none, one or many. A change
-    to withheld rows reaches the device only where it flips a mark. The deployment keeps what the
-    run read in Convex's subscription of the read, which runs it again when such a row changes.
-  from: [Fingerprint, principles.Reach, principles.Convex]
-  source:
-    - name: Convex sync protocol
-      what: >-
-        a query's subscriber receives its function's return value and nothing of the documents its
-        read set covers (`StateModification::QueryUpdated`)
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync_types/src/types.rs
 
 Unchanged:
   rule: >-
@@ -239,40 +131,7 @@ Unchanged:
     page's record still cost the page, as does each member's room lookup on the first landing after
     a reconnect or restate. A reopened store keeps none, and runs each row of a page's first answer
     once, writing those that differ (`lean/Embedded/Unchanged.lean`, `skips`, `settles`).
-  from: [Watch, Rewritten, principles.Cost]
-
-Untaken:
-  rule: >-
-    The pages of one entry answered together (the watches' answers one turn takes up, an open's
-    pages, a re-run's page and the pieces its split left) are one write: each page's rows, record
-    and part land, or the store takes nothing of any of them. The writes queued together land in
-    one store transaction, each under a savepoint of its own (storage/durability.md, Savepoint),
-    so a write the store refuses is taken back alone and the others land beside it in one commit. A write the
-    store takes nothing of, an answer of it read before a delete this replica has settled since,
-    leaves each of its pages as the store holds it: the page the answer replaced is held again
-    whole, a page the answer opened is let go of, an entry left with no page opening again, and
-    each is re-run, whose whole answer carries every row the store lacks; until it lands, the
-    page's part is not live
-    (queries/pagination.yaml, Complete). So no part names a row its page's write never landed, and
-    no record holds a part the store does not; a page the store refuses takes its write with it
-    (queries/watches.yaml, StoreRefused). A write another replaces in the queue before it is
-    applied is one the store took nothing of. No answer is taken up while a page write is queued,
-    so the page an answer replaces is always the page as the store holds it.
-    Ids are never reused, so a row the deployment told this replica it deleted, named live by a
-    page, is an answer read before that delete, and a write of the row still pending stands over it
-    (mutations/replay.yaml, Based).
-  from: [Unchanged, Watch, principles.Deterministic]
-
-Attempt:
-  rule: >-
-    A page write whose receipt names a page other than the one the store holds lands its page, its
-    receipt and the clearing of any attempt standing in the one record the store keeps a page under
-    in one commit, recording nothing before it, since a write that never commits leaves the store
-    as it held the page before; a write the store does not take, refused or gone stale, is recorded
-    as an attempt to be pulled again in that record, beside its receipt and its held page, and a
-    reopened store resolves only the attempts no write applied, so its first run never costs the
-    pages the last session wrote.
-  from: [Unchanged, principles.Cost, principles.NoLoss]
+  from: [Watch, queries.Together, principles.Cost]
 
 Abreast:
   rule: >-
@@ -283,9 +142,9 @@ Abreast:
     row they landed with, the version in the row's entry and its value's digest, only where their
     answer counted every writer now named. Past its run such a read takes each such field of each
     row the run returned unmodified, one the row does
-    not hold as its kind's empty value and none its result left out (Unreturned), whose pair is not
+    not hold as its kind's empty value and none its result left out (queries.yaml, Disclosed), whose pair is not
     the pair named, in the order the read names them and then the rows' own, and reads its chunk
-    state in the read's snapshot, in the one crossing Sealed names: beside the row it brings the
+    state in the read's snapshot, in the one crossing the read makes: beside the row it brings the
     text's chunk list, the chunks changed since the version named, every chunk where none is named
     or the re-seed named is not the one the text stands at, and the index and last folded record
     of each writer named, and it reads no fold of the text's past; of a text never started it
@@ -300,61 +159,18 @@ Abreast:
     brought a text before it, `limit` where it brought none. So a read never fails for a text
     (`lean/Embedded/Abreast.lean`, `fold_serves`, `seed_passes`, `counted_through`,
     `passed_took`, `limit_only`, `skip_free`, `removed_lands`).
-  from: [Sealed, Reduced, principles.Convex, principles.Cost, principles.Reach]
-
-Brought:
-  rule: >-
-    A device takes a text its page's run brought (Abreast) in the store pass that lands that
-    turn's transition (sync/remote.yaml, Transited), and only where it fits what the device holds
-    of the text: the device stands at the version the chunks stand at, every chunk came, or the
-    chunks are those changed since a version at or before the one the device stands at, no
-    re-seed between. Of the answers one turn holds for a text the last that fits lands, and a
-    `left` beside an answer that brings its chunks says nothing; one whose row waits at a bound
-    stays untaken, the newest that brings chunks alone, or the newest where none does
-    (fields/merge.yaml, Holds). A text none of whose answers fits, one answered `left` and
-    `passed`, and a held text whose row a landed page named past the pair the device holds,
-    nothing brought of it and no `limit` answered, each strand the pages that return its row
-    (Restated). A text answered `limit` and brought by no answer stays ahead of its chunks
-    (fields/base.yaml, Trailed) until a run that returns its row has room for it. Nothing else
-    brings a held field's chunks: the device asks no read of its own for them
-    (`lean/Embedded/Abreast.lean`, `take_whole`, `fold_serves`, `omitted_strands`).
-  from: [Abreast, principles.OnePath, principles.Events]
-
-Restated:
-  rule: >-
-    A held page is subscribed again, its answer kept and its watches answering on, once what the
-    device holds of the page's texts is neither what its subscription named nor a later state of
-    the same texts under the writers it named: a writer or member it did not name, a text held or
-    held no more, a re-seed, or a pair named of a text the device holds no pair of. It is
-    subscribed again too, in the turn that takes the answer up, once an answer, landed or not,
-    brought a text more bytes of documents written at or before the version the text's last
-    brought answer stood at than of documents written since:
-    every later answer of that subscription would bring those again, so what a subscription
-    brings stays within three times what it brings new, where a session's would grow with its
-    square (`restated_linear`, `session_square`). The new
-    subscription names the texts in the order an answer last brought them, longest ago first, so
-    a text a crossing passed is asked before the texts it brought (`passed_asks`). Until it answers, is
-    replaced in turn or its page leaves, the device takes up no page answer, so no row lands
-    beside chunks an older subscription named (`lean/Embedded/Abreast.lean`, `Wait`,
-    `hold_ends`, `one_end_strands`); a closed socket ends no such wait, the next asking the
-    subscription again, and a push's answer waits on none (`alone_strands`). A transition that
-    arrives while the page is unanswered is held whole and lands with the answering one, so no write
-    is released before every live page has answered (`lean/Embedded/Restated.lean`,
-    `released_live`; Applied). A stranded page (Brought) whose names changed at all is subscribed
-    again, and it stands behind (queries/watches.yaml, Late) until that subscription, or one it
-    already holds unanswered, answers.
-  from: [Abreast, Watch, Rewritten, principles.Events, principles.Cost]
+  from: [Reduced, queries.Paged, principles.Convex, principles.Cost, principles.Reach]
 
 Stateless:
   rule: >-
     No page result is stored. An open and its rerun are each a query, answering what its run returns
     under the caller and writing nothing, and reading no component state but what its one crossing
-    reads (Sealed), so a page is the device's alone; every open makes the one component call Sealed
-    names, or none where its page is plain, and its index ranges beside that call are Convex's own
+    reads, so a page is the device's alone; every open makes at most one component call, none where
+    its page is plain, and its index ranges beside that call are Convex's own
     run of its query's. What pins a page's span is Convex's journal, which the
-    device holds (queries/pagination.yaml, Journal); the device names its pages and subscribes each
+    device holds; the device names its pages and subscribes each
     again with its journal, and a deployment restored from a backup is caught up by every watch its
-    restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run
+    restore runs again, as a reopened store is (queries.yaml, Proved). So a page discloses exactly what its run
     returns to the caller who ran it, an answer held while the caller's identity changes is dropped
     (sync/auth/switch.yaml, Ends), and a read reads no identity of its own. An open and a re-run
     name no replica, so the same open or re-run from devices Convex answers alike (Caller) is one
@@ -366,23 +182,10 @@ Withheld:
     An open its read refuses typed (an Embedded code: `limitExceeded`, an argument or definition
     refusal) holds nothing. Its query reports the refusal once, and it is
     asked again only on a reconnect; while its open stands, Convex runs it again when
-    what it read changes, and the query reports only a reason other than its last (Owed), except
+    what it read changes, and the query reports only a reason other than its last, except
     that a new session reports its first refusal again, as Convex's deployment sends a failing query's
     error again to a client that connected anew.
-  from: [Stateless, Owed, patterns.Contained, principles.Events, principles.Typed]
-
-Owed:
-  rule: >-
-    A page its run refused, or one the device is owed, runs again as its own open with its own
-    Convex arguments, the `paginationOpts` its page asked (its cursor, `numItems` and `endCursor`),
-    and its journal where an answer gave one, so its rerun reads that page of the query and never
-    the rest of it. A page refused while the deployment's state is reset (sync/reset.md, Refused)
-    so answers within one watch round after the reset ends, whatever the query's length. A watch's
-    refusal of a page its session already holds refused writes nothing and has answered at its
-    transition, reporting only a reason other than the one its query last reported, as Convex's run
-    failing anew replaces its query's error; a page a store reopened holds refused writes and
-    reports it once in the session, and has answered at that transition too.
-  from: [Watch, Stateless, principles.Convex, principles.Events, principles.Cost]
+  from: [Stateless, patterns.Contained, queries.Paged, principles.Events, principles.Typed]
 
 Order:
   rule: >-
@@ -391,7 +194,7 @@ Order:
     its queries, beside them and beside every such read already on the wire, whose answer it never
     waits for: a later page whose cursor is a deployment cursor opens with it, as Convex's client
     does, once no pending page of its query may yet end there; one whose cursor is a device cursor
-    names a row the deployment cannot seek (Sealed), so it waits until a page of its query ending
+    names a row the deployment cannot seek, so it waits until a page of its query ending
     at that row lands and hands the deployment cursor it opens with. A read whose arguments name a
     row an unsettled write of this store inserts goes instead in the turn that write settles, or the
     turn a push wakes its page (runtime/kernel.yaml, Mapped). A later page's open names the
@@ -399,15 +202,15 @@ Order:
     never runs the next page's open again. So a
     query asked while another opens costs its own round trips alone, and a list loaded a page at a
     time costs one round trip a page.
-  from: [Stateless, Sealed, principles.Events]
+  from: [Stateless, queries.Paged, principles.Events]
 
 Subscribed:
   rule: >-
     A read that fails stays subscribed: its query holds the error Convex's client would surface, and
     the deployment's next result for it, on a change to what the failed run read or on the reconnect
     that asks it again, is its next answer. The device sends nothing until then, so a failure loops
-    no read. A failure answering the same reason reports nothing new (Owed).
-  from: [Owed, patterns.Contained, principles.Convex, principles.Events]
+    no read. A failure answering the same reason reports nothing new.
+  from: [patterns.Contained, queries.Paged, principles.Convex, principles.Events]
 
 Held:
   rule: >-
@@ -420,7 +223,7 @@ Held:
     forgets one (principles.Events, principles.OnePath): the store holds every query the account
     opened on the device, each row once. So whether a write merges never turns on how soon the app
     unsubscribes the query that showed the row (principles.Deterministic), and a query
-    unsubscribed and subscribed again offline reads what the store holds (CatchUp).
+    unsubscribed and subscribed again offline reads what the store holds (queries.yaml, Offline).
   from: [Stateless, principles.Deterministic, principles.Events, principles.OnePath]
 
 Release:
@@ -430,10 +233,10 @@ Release:
     and leaves only by a release, never because a page dropped it. Each hold ends on its own event:
     a held query's removal ends the insert's hold even while a write is pending, which alone keeps
     the row until it settles. A row a page's run read and did not return
-    is no member of it (Unreturned), and a page whose run is refused holds none, as its
+    is no member of it (queries.yaml, Disclosed), and a page whose run is refused holds none, as its
     query lists none while it fails (Subscribed): each row it held stays only while another held
     query lists it or its birth holds it. A settled record of a collaborative field
-    (fields/merge.yaml, Verdicts) on a row this device inserted that no page has carried stays too,
+    (patterns.yaml, Settled) on a row this device inserted that no page has carried stays too,
     one a row and field at the newest of their commits, so the row never reads empty or older than
     the device's writes; a retracted or corrected write on such a row shows until a page at or past
     the record's newest commit carries the row (`lean/Embedded/Retire.lean`, `inserted_shows_retracted`).
@@ -452,7 +255,7 @@ Applied:
   rule: >-
     An applied write's rows, collaborative-only writes included, are released once every held page
     a scope of this session names has answered at or after its commit, both the deployment's
-    nanosecond timestamps compared exactly, a page subscribed again (Restated) through the answer
+    nanosecond timestamps compared exactly, a page subscribed again through the answer
     it keeps, so no write stops standing over a page that has not answered it and a device whose
     every write brings its page a new text still releases (`lean/Embedded/Abreast.lean`,
     `release_waits`, `release_starves`), the row taking the
@@ -461,24 +264,14 @@ Applied:
     releases it as the deployment holds it, never as that record wrote it; every such row in the
     turn that answer lands, since no later event
     is owed to release the rest (principles.Events); until then the write answers over a held result read before its
-    commit, as a pending one does. A page no scope names yet (CatchUp) waits on nothing, and keeps
+    commit, as a pending one does. A page no scope names yet waits on nothing, and keeps
     the rows it lists. A page refused while the deployment's state is reset (sync/reset.md,
     Unanswered) has not answered: its copy of a row stands over no write, which lands on the row as
     it releases, save a delete, whose row stays as the page holds it until it answers, a page never
     listing a row the store lacks.
     No image this device or a peer wrote stands for the deployment's answer to a settlement, a
     release or a barrier.
-  from: [Release, CatchUp, principles.Events, principles.Deterministic]
-
-Hidden:
-  rule: >-
-    An applied write that deleted a row is not released (Applied) while a page no one watches lists
-    the row and no watched page does, a push answer naming no row the run deleted: one such page of
-    each such row is woken (mutations/online.yaml, Roused), all of one write's at once, and a row's
-    next once that one no longer lists it, so a released delete never hides a row a stored page
-    still lists. A row a refused page lists (Applied) wakes none, the release keeping it
-    (`lean/Embedded/Deleted.lean`, `today_hides`, `released`, `progress`).
-  from: [Applied, mutations/online.Roused, principles.Deterministic, principles.Events]
+  from: [Release, queries.Proved, principles.Events, principles.Deterministic]
 
 Rejected:
   rule: >-
@@ -488,7 +281,7 @@ Rejected:
     files it under (storage/ids.md, First), so a row an earlier record of the same push
     inserted, still filed under its minted id once that record settled, goes back to the
     deployment's answer too. Of a row an applied record wrote that its answer did not carry
-    (mutations/settlement.yaml, Written), where that answer held the row or the record inserted it,
+    (patterns.yaml, Held), where that answer held the row or the record inserted it,
     the deployment's last answer is that answer advanced by the plain fields the record's run wrote
     (sync/peers.yaml, Effects), the fields it set taking their values and those it unset leaving,
     every other field as last answered, until a page answers the row: a refusal never shows the row as it stood before that record, nor a value
@@ -506,93 +299,11 @@ Rejected:
   from:
     [Release, principles.NoLoss, principles.Deterministic, sync/peers.Effects, sync/peers.Placed]
 
-Newer:
-  rule: >-
-    A stored row is replaced only by a version read at a later snapshot, so a page staged after a
-    settlement never overwrites the settled row; a settled row no page has answered since its
-    device gave it its creation time (sync/push.yaml, Answered) is replaced by the first page
-    answering it at or after its commit, the deployment's creation time with it, and a settlement
-    standing over a page that answered its insert first takes that page's row.
-  from: [principles.Deterministic]
-
-Echo:
-  rule: >-
-    A page write lands in the turn its answer is taken up whatever push of the replica is on the
-    wire, as Convex's client lands a transition whatever mutations are in flight: the device's
-    pending writes stand over every row it lands, which becomes only their base
-    (queries/watches.yaml, OwnWrites; mutations/replay.yaml, Based). The deployment may answer a
-    page read past a record's commit before the call carrying it is answered, and a row another
-    session member inserted may land before or after its frame places it: each lands under the
-    lineage it carries (fields/lineage.yaml, Inline), the id its inserting device minted, so it
-    lands on the row the device files under that id, its own insert's or a placed one, never beside
-    it, and its landing files the row's mapping to its hosted id in the same commit
-    (storage/ids.md, First). A page write so waits on no answer but its own, and pages land in the
-    order they were read and none in part. A hosted answer naming a hosted id no mapping names
-    waits until a page, a room's landing or a settlement files that mapping
-    (runtime/dispatch.yaml, Localized). A record's settlement maps its ids, after which its rows
-    hold none. Until then a row
-    landed under a minted id is named on the wire by its hosted id (fields/lineage.yaml, FieldRef).
-    A job a record scheduled is never a row a page holds:
-    a query reads `_scheduled_functions` only through `ctx.db.system`, whose rows no page carries,
-    so the device names the job by the id it minted until the record's settlement maps it
-    (mutations/scheduler.yaml, Mapped). Nor does a push wait on a page: a record a field's landing
-    holds back (fields/log.yaml, Unlanded) waits on the field's feed, never on a page's, save a record
-    of a row the device inserted, which waits for none (fields/log.yaml, Newborn). A record
-    writing only rows the device files under their hosted ids holds none; one storing a file goes
-    only once its upload filed the file under its hosted id (storage/ids.md, Files).
-  from:
-    [
-      Newer,
-      Applied,
-      Attempt,
-      Stateless,
-      fields/lineage.Carried,
-      fields/lineage.Inline,
-      queries/watches.OwnWrites,
-      mutations/replay.Based,
-      mutations/scheduler.Mapped,
-      principles.Convex,
-      principles.Deterministic,
-    ]
-  source:
-    - name: Convex sync worker
-      what: >-
-        polls a session's mutation completion ahead of its query transitions (`select_biased!`), and
-        states beside it that nothing yet guarantees no transition past a pending mutation reaches
-        the client first
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
-    - name: Convex client
-      what: >-
-        keeps a mutation's optimistic update over every transition until one reaches the timestamp
-        its response named, so a transition arriving before the response shows both
-      url: https://github.com/get-convex/convex-js/blob/main/src/browser/sync/request_manager.ts
-
 Adopt:
   rule: >-
     A page member with no id mapping on the device is a row to adopt under a new mapping, never a
     desync.
   from: [principles.Deterministic]
-
-CatchUp:
-  rule: >-
-    A held page not watched (offline, reopened, unsubscribed, or left by every client that held it)
-    is caught up by its watch once watched again, and its fields by their feeds from the stored seq,
-    or a snapshot. A page is watched, and its fields followed, only once a scope written this
-    session names its query, as Convex runs only the queries its client holds: a store reopened
-    holds every page it held, but a launch watches the pages of the queries the app subscribes and
-    nothing else, and a page whose query it has not subscribed stands as the store holds it, the
-    device's truth for it as offline, until it does; a reopened store reads such a page's record
-    alone, its fingerprints once its query is subscribed, and a page not watched lets go of its
-    fingerprints, and reads them back, only with none of its writes queued (Untaken). Watched again,
-    its stored copy is no longer the deployment's: connected, its query loads until the page's
-    watch's answer lands (queries/watches.yaml, Online, Reconnected). A page is awake only once this
-    session's answer for it has been applied, its currency current, never when its query is
-    subscribed again: until then it counts as dormant, and its answer landing runs again every
-    result held withheld, whether or not its bytes changed, those results alone and kept as a set of
-    their watches, so a landing costs what it touches (queries/watches.yaml, Upgraded;
-    principles.Events). Woken, its fields' owed writes are listed again, as a page that goes
-    dormant lists them.
-  from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
 
 Cost:
   rule: >-
@@ -606,14 +317,14 @@ Cost:
 Priced:
   rule: >-
     A page's read costs the index ranges its handler's own run costs, and where it makes its
-    crossing (Sealed), beside them what Convex charges it (Reduced): the `_modules` read of every
+    crossing, beside them what Convex charges it (Reduced): the `_modules` read of every
     module the crossed component entry's static imports reach, itself among them, and the three its
     initialization reads (runtime/bundler.yaml, Counted), so 4 for an entry importing nothing, then
     the entry's one read of the stamp's row, which answers both the stamp it refuses another
-    contract by and the keys it hands (Sealed). The crossed entry imports only what it reads, so an
+    contract by and the keys it hands. The crossed entry imports only what it reads, so an
     import that grows its graph is a cost the read shows, and the scale bench holds a page's read to
     its handler's run beside that price.
-  from: [Reduced, Sealed, runtime/bundler.Counted, principles.Cost]
+  from: [Reduced, runtime/bundler.Counted, queries.Paged, principles.Cost]
   source:
     - name: Convex module loading
       what: >-
@@ -632,7 +343,7 @@ Text:
 Reduced:
   rule: >-
     A page's read is one call (Transport) making at most one crossing of its own, its call into the
-    component that reads its keys and stamp, and none where its page is plain (Sealed); one more
+    component that reads its keys and stamp, and none where its page is plain; one more
     only where its arguments name an id a device minted, which reads one row an id (storage/ids.md,
     Behind), and one more only where its result holds the URL of a stored file, which asks which are
     sealed (files/hosted.yaml, Rows; fields/sealed.yaml, Stated), and where one is and its caller is
@@ -655,16 +366,16 @@ Reduced:
   from:
     [
       Transport,
-      Sealed,
       Caller,
       Cost,
       Lean,
-      Unreturned,
       queries/watches.Arguments,
       runtime/limits/transactions.Line,
       files/hosted.Rows,
       fields/sealed.Named,
       fields/sealed.Stated,
+      queries.Paged,
+      queries.Disclosed,
       principles.Cost,
     ]
   source:

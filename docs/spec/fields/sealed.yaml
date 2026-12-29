@@ -171,7 +171,7 @@ Served:
     device's own for that file, plain or opened, online as offline. A refused opening throws, and a
     handler may catch it as any error of Convex's. The refusal that ends the run is its answer at
     once. Past a caught one the run answers where it would stand were the file not sealed
-    (queries/watches.yaml, Online, Unreturned), and the copy answers elsewhere, `null` in the place of
+    (queries.yaml, Loads, Offline), and the copy answers elsewhere, `null` in the place of
     each refused file's URL; an error thrown past a caught one gives way to a held copy offline too,
     since the deployment opens nothing and so never took the branch a refusal opens.
   from:
@@ -183,9 +183,9 @@ Served:
       files/reads.Uninstalled,
       Named,
       files/hosted.Rows,
-      queries/watches.Unreturned,
       runtime/kernel.Awaited,
       storage/lifecycle.Stepped,
+      queries.Offline,
       principles.Deterministic,
     ]
 
@@ -453,7 +453,7 @@ Unkeyed:
     answer again, opened. Until the device key's slot answered, a read loads too, and the slot's
     answer delivers it; a store opened with no deployment names no slot (runtime/kernel.yaml,
     Slotted), so such a read loads until the store opens with its deployment.
-  from: [Call, Delivered, errors/codes.Unheld, principles.Events]
+  from: [Call, Delivered, patterns.Absent, principles.Events]
 
 Laid:
   rule: >-
@@ -475,7 +475,7 @@ Laid:
     a mark, nor while the installed pack seals an argument it holds in plain to an audience the
     device has not verified keyless: it waits for that, or its device refuses it at its barrier
     instead (mutations/online.yaml, Barrier).
-  from: [Call, Unkeyed, Audience, errors/codes.Unheld, runtime/value.Names, principles.Reach]
+  from: [Call, Unkeyed, Audience, runtime/value.Names, patterns.Absent, principles.Reach]
 
 Typed:
   rule: >-
@@ -528,8 +528,7 @@ Looked:
     every row it asked, since that call's own lookup reads them all, and asks again by a lookup of
     its own the rows of a call that names some of them; one the deployment refuses otherwise
     refuses its rows `EMBEDDED_UNHELD`; one a socket's close left unanswered is asked again in the
-    next session; and no answer of a lookup holds the connection in error (sync/link.yaml,
-    Ticked).
+    next session; and no answer of a lookup holds the connection in error.
   from:
     [
       Unkeyed,
@@ -537,10 +536,10 @@ Looked:
       Call,
       Audience,
       mutations/online.Unheld,
-      errors/codes.Unheld,
       errors/codes.Inadmissible,
       runtime/limits/transactions.Declared,
-      sync/link.Ticked,
+      patterns.Absent,
+      queries.Reruns,
       principles.Reach,
       principles.Cost,
       principles.Events,
@@ -671,7 +670,7 @@ Delivered:
     is Unkeyed's, since a record that opens it could still arrive (sync/keys.yaml, Sender): once
     Unkeyed's wait ends it is delivered in place as its envelope, the `Sealed<T>` every handler
     sees, so the application reads `T | Sealed<T>` at that field and one value it cannot open
-    refuses neither its document nor the answer (errors/codes.yaml, Unheld).
+    refuses neither its document nor the answer (patterns.yaml, Absent).
   from: [Envelope, sync/keys.Sender, principles.Deterministic, principles.Typed]
 
 Redacted:

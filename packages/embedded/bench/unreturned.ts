@@ -1,6 +1,6 @@
 /**
  * `unreturned.mjs <socket.mjs> <store directory>`: the `unreturned` gate
- * (docs/spec/sync/pages.yaml, Unreturned; principles.Deterministic). A device on the Node addon
+ * (docs/spec/queries.yaml, Disclosed; principles.Deterministic). A device on the Node addon
  * speaks to the bench application's deployment in process (`bench/oracle/socket.ts`) through a
  * relay that holds every frame down, so what its watch shows under a pending write is what the
  * device's own run answered. One `gate` line a case.

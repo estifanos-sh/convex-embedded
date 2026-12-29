@@ -114,8 +114,7 @@ Cut:
     rows of the transaction first, a device's records after them by counter; the deployment's
     rendered set read through one bound a row is a meet; a device's view
     is its landed set, every field of the row rendered at one bound,
-    with its own records, as authored, on top, a push's answer landing nothing
-    (Answered) (`lean/Embedded/Snapshot.lean`,
+    with its own records, as authored, on top, a push's answer landing nothing (`lean/Embedded/Snapshot.lean`,
     `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
     `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). In a push, a
     record's run writing a held field it does not name makes the record mixed (fields/hosted.yaml,
@@ -192,20 +191,7 @@ Replaced:
     replaced row's scalars and a range its ends now invert, which covers nothing, are its device's
     alone; the fold of what is committed is one value, and a device with no such row holds what it
     would hold had it held its rows afresh.
-  from: [Dependents, Answered, Fold]
-
-Answered:
-  rule: >-
-    A push answer carries each row's stamp and each refusal, never a row: the device holds its own
-    record as it authored it, pending, until the feed lands it in the row's cut, where the
-    committed ops and frontier, where they differ from those it authored (a Head, ids resolved
-    again at the deployment's fold of the row's frontier, or a frontier closed over its writer's
-    last row), replace it (Replaced), and every row they name has landed before it, so the device
-    never holds a row of another writer the feed has not landed, which a field of the row could
-    hold without that writer's earlier record in another (Cut; `lean/Embedded/Snapshot.lean`,
-    `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
-    reaches that field by the feed alone (fields/log.yaml, Faithful).
-  from: [Head, Cut, fields/ids.Mismatch]
+  from: [Dependents, Fold, patterns.Held]
 
 Unheld:
   rule: >-
@@ -405,21 +391,6 @@ Turn:
     keeps the argument it sent beside the merge (mutations/revisions.yaml, Displaced).
   from: [principles.Convex, principles.NoLoss]
 
-Verdicts:
-  rule: >-
-    A push's answer carries no verdict and no correction of a collaborative field, so it tells its
-    caller nothing its handler did not return (`lean/Embedded/Retire.lean`, `a_bit_would_leak`).
-    The device keeps a settled record of a field its push folded with the answer's commit, its ops
-    over the row as the deployment last answered it, never as the device's run wrote it, and lets
-    it go as the write's rows are released (sync/pages.yaml, Applied), never folding its ops into
-    that row, so a write the run kept stays shown on a row a watched page lists (`kept_shown`); a
-    page that answered and left the record's text unlanded (sync/pages.yaml, Restated) does not
-    release it. A row only unwatched pages list then shows what they last answered, without the
-    write, offline too. On a row no page has carried the record stays (sync/pages.yaml, Release).
-    The answer names only a resend's reminted rows (mutations/admission.yaml, Reminted), whatever
-    the run did with the field.
-  from: [Turn, principles.Reach, principles.NoLoss, principles.Cost]
-
 Versioned:
   rule: >-
     A held field's version is the control's fold counter and 64 bits, the fold's own randomness or
@@ -466,8 +437,7 @@ Holds:
     and those it replaced put back where they stood, every key a later re-key moved going through
     the maps the fold reads; a keyed container's docs are the ones it replaced. The device's own
     later records then fold over it, so a record keyed against an incarnation a landing after that
-    version made finds it. A held field's chunks land only as a page brings them (sync/pages.yaml,
-    Brought), in the turn that lands the page's rows, never by a push's answer (fields/log.yaml,
+    version made finds it. A held field's chunks land only as a page brings them, in the turn that lands the page's rows, never by a push's answer (fields/log.yaml,
     Hold), and every held field of a row takes up what one transition brought together, so the
     row's held fields stand at one state. While the row waits at a bound below that transition, what
     was brought of its held fields stays untaken, the newest of

@@ -78,7 +78,7 @@ impl Search {
 }
 
 impl Source for Search {
-    /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries.yaml, Paged
     fn sign(&self, _: &Head, out: &mut String) {
         out.push_str(",\"search\":");
         storage::json::write_text(&self.index, out);
@@ -95,7 +95,7 @@ impl Source for Search {
         out.push_str("]}");
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Searched; docs/spec/search/consistency.yaml, Watch
+    /// docs/spec/runtime/dispatch.yaml, Searched; docs/spec/queries.yaml, Reruns
     fn fetch(&mut self, session: &mut Session<'_, '_>, head: &mut Head) -> Result<(), Fault> {
         let limit = head.limit.unwrap_or(usize::MAX);
         let want = head
@@ -185,7 +185,7 @@ impl Source for Search {
 }
 
 impl Search {
-    /// docs/spec/queries/pagination.yaml, Paginated
+    /// docs/spec/queries.yaml, Paged
     pub(super) fn page(
         &mut self,
         session: &mut Session<'_, '_>,
@@ -335,7 +335,7 @@ fn scanned_too_many() -> Fault {
 /// docs/spec/search/rank.yaml, Cursor
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "docs/spec/runtime/dispatch.yaml, Cursored"
+    reason = "docs/spec/queries.yaml, Paged"
 )]
 fn stand(key: &Position) -> Option<storage::SearchHit> {
     match key.as_slice() {

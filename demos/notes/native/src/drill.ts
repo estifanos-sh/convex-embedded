@@ -370,7 +370,7 @@ export class Drill {
         .join(" ");
       if (line === reached) return;
       reached = line;
-      // docs/spec/queries/watches.yaml, Transition
+      // docs/spec/queries.yaml, Together
       device.log(`drill held ${line} watch ${counted(watched.getCurrentValue())}`);
       void this.client.query(api.pages.blocks, args).then(
         (blocks) => device.log(`drill store ${counted(blocks)} at ${line}`),

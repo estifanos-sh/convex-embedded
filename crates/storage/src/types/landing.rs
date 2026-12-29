@@ -71,7 +71,6 @@ pub struct Text<'a> {
     pub read: &'a Raw,
 }
 
-/// docs/spec/sync/pages.yaml, Stand
 #[derive(Debug)]
 pub struct Stand<'a> {
     pub cursor: Cow<'a, str>,

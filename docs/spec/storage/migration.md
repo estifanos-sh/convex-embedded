@@ -36,7 +36,7 @@ Preparation finds the schema active, stands it in place (Widened) or prepares a 
 in, run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check
 every row against the document validator whole, and cut over in a FULL commit, once the store
 synced and compacted its outbox whole (storage/outbox.md, Restored). The copy carries a
-held page's memberships and not its record (sync/pages.yaml, Attempt): the candidate keeps of each
+held page's memberships and not its record: the candidate keeps of each
 record only the ordinal its memberships are filed under, so the page opened again on the cut-over
 store finds the rows it held.
 

@@ -1,7 +1,7 @@
 /-!
 The two marks a query's answer carries of the rows its run read and did not return
-(docs/spec/sync/pages.yaml, Unreturned) and what a device shows by them
-(docs/spec/queries/watches.yaml, Unreturned, Landed).
+(docs/spec/queries.yaml, Disclosed) and what a device shows by them
+(docs/spec/queries.yaml, Offline, Together).
 
 A handler is a tree of reads: what each read handed it decides the next. The deployment runs it over
 every row; the device runs it over the rows it holds, each row of the copy among them. `agrees`: where
@@ -367,7 +367,7 @@ theorem counted :
     stored mine [⟨saved, .replaced, true⟩] [] = [⟨saved, .replaced, true⟩] := by decide
 
 /-! What a run leaves its watch, and when a client's turn is released
-(docs/spec/queries/watches.yaml, Landed). -/
+(docs/spec/queries.yaml, Together). -/
 
 inductive Ran where
   | answered

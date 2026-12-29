@@ -113,7 +113,7 @@ export const signed = replicated.query({
 /**
  * The `unreturned` gate's access check (`bench/unreturned.ts`): up to 3 rows of `group`, past the
  * membership row `member-group` its run reads and returns nothing of
- * (docs/spec/sync/pages.yaml, Unreturned).
+ * (docs/spec/queries.yaml, Disclosed).
  */
 export const guarded = replicated.query({
   args: { group: v.string() },

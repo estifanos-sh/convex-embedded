@@ -11,7 +11,7 @@
 //! nothing, caught or not (docs/spec/runtime/limits/transactions.yaml, Predicted). A system table
 //! is paged and collected, in a query and over a mutation's staged jobs, files, cancels and
 //! deletes; a walk left open reads what stood at its first read, a table Convex does not have reads
-//! empty, and a mutation renders each job it pages once (docs/spec/runtime/dispatch.yaml, Systems).
+//! empty, and a mutation renders each job it pages once (docs/spec/queries.yaml, System).
 //! One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};

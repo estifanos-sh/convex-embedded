@@ -286,7 +286,6 @@ protocol TypedSubscriber: AnyObject {
 
 /// docs/spec/runtime/swift.yaml, Followed
 private final class Watcher: Follower {
-  /// docs/spec/queries/watches.yaml, Unheld
   private enum Hold {
     case none
     case awaited

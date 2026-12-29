@@ -18,7 +18,6 @@ pub(crate) struct Cache {
     held: RefCell<Held>,
     hits: Cell<u64>,
     misses: Cell<u64>,
-    /// docs/spec/storage/reads.md, Counts
     decoded: Cell<u64>,
     pub(crate) probe: Probe,
 }
@@ -379,17 +378,14 @@ impl Cache {
         Some(unit)
     }
 
-    /// docs/spec/storage/reads.md, Counts
     pub(crate) fn missed(&self) {
         self.misses.set(self.misses.get() + 1);
     }
 
-    /// docs/spec/storage/reads.md, Counts
     pub(crate) fn decoded(&self, entries: usize) {
         self.decoded.set(self.decoded.get() + entries as u64);
     }
 
-    /// docs/spec/storage/reads.md, Counts
     pub(crate) fn counts(&self) -> (u64, u64, u64) {
         (self.hits.get(), self.misses.get(), self.decoded.get())
     }

@@ -1,4 +1,4 @@
-//! docs/spec/sync/pages.yaml, Transport, Stand, Withheld
+//! docs/spec/sync/pages.yaml, Transport, Withheld
 
 use std::borrow::Cow;
 use std::fmt;
@@ -352,7 +352,6 @@ impl<'de> Visitor<'de> for Brought {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Stand
 #[derive(Clone, Copy)]
 struct Stood;
 

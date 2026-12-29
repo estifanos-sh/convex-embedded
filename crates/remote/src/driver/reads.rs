@@ -1,4 +1,4 @@
-//! docs/spec/sync/pages.yaml, Watch, Restated, Order
+//! docs/spec/sync/pages.yaml, Watch, Order
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ impl Text {
     }
 }
 
-/// docs/spec/queries/watches.yaml, Named; docs/spec/sync/pages.yaml, Abreast
+/// docs/spec/patterns.yaml, Absent; docs/spec/sync/pages.yaml, Abreast
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Named {
     pub writer: Option<String>,
@@ -74,7 +74,6 @@ impl Named {
         self.texts.get(*self.sorted.get(at)? as usize)
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     #[must_use]
     pub fn serves(&self, now: &Self) -> bool {
         self.writer == now.writer
@@ -161,13 +160,10 @@ pub(crate) struct Seats {
     renamed: BTreeSet<QueryKey>,
     /// docs/spec/sync/pages.yaml, Abreast
     landings: u64,
-    /// docs/spec/sync/pages.yaml, Brought
     unlanded: BTreeSet<QueryKey>,
-    /// docs/spec/sync/pages.yaml, Restated
     outweighed: BTreeSet<QueryKey>,
     /// docs/spec/sync/remote.yaml, Transited
     unanswered: BTreeSet<QueryKey>,
-    /// docs/spec/queries/watches.yaml, Late
     stranded: BTreeSet<QueryKey>,
 }
 
@@ -313,7 +309,6 @@ impl Seats {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) fn brought(&mut self, row: &Seat, name: &str) {
         let told = self
             .texts
@@ -351,7 +346,6 @@ impl Seats {
         Some(Arc::new(Named::new(Some(writer), members, texts)))
     }
 
-    /// docs/spec/sync/pages.yaml, Brought
     pub(crate) fn strand(&mut self, row: &Seat) {
         for &query in self.rows.get(row).into_iter().flatten() {
             self.unlanded.insert(query);
@@ -360,7 +354,6 @@ impl Seats {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) fn outweigh(&mut self, row: &Seat) {
         for &query in self.rows.get(row).into_iter().flatten() {
             self.outweighed.insert(query);
@@ -383,7 +376,6 @@ impl Seats {
 pub(crate) struct Reads {
     queries: BTreeMap<QueryKey, Query>,
     by_wire: BTreeMap<QueryId, QueryKey>,
-    /// docs/spec/sync/pages.yaml, Restated
     held: Queue<(QueryId, Read)>,
     /// docs/spec/sync/driver.yaml, Heard
     pub(crate) seats: Seats,
@@ -397,7 +389,6 @@ struct Query {
     request: Arc<Request>,
     holder: Holder,
     state: Subscription,
-    /// docs/spec/sync/pages.yaml, Restated
     subscribed: crate::Subscribed,
     /// docs/spec/sync/peers.yaml, Answered
     landed: Option<u32>,
@@ -428,7 +419,6 @@ enum Subscription {
         wire: QueryId,
         named: Option<Arc<Named>>,
     },
-    /// docs/spec/sync/pages.yaml, Restated
     Restated {
         wire: QueryId,
         named: Option<Arc<Named>>,
@@ -559,7 +549,7 @@ fn failed(result: &FunctionResult) -> ReadAnswer<'static> {
     })
 }
 
-/// docs/spec/sync/pages.yaml, Order, Stand
+/// docs/spec/sync/pages.yaml, Order
 fn sealed(answer: &Answer) -> Option<String> {
     let Body::Result { shape, .. } = &answer.page.body else {
         return None;
@@ -575,7 +565,7 @@ fn sealed(answer: &Answer) -> Option<String> {
     }
 }
 
-/// docs/spec/queries/watches.yaml, `StoreRefused`
+/// docs/spec/patterns.yaml, Contained
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -589,7 +579,6 @@ fn undecoded(error: &RemoteError) -> ReadAnswer<'static> {
 }
 
 impl Query {
-    /// docs/spec/queries/pagination.yaml, Journal
     fn journal(&mut self, client: &SyncClient) {
         let (Some(wire), Some(paged)) = (self.state.wire(), &self.request.paged) else {
             return;
@@ -673,7 +662,6 @@ impl Reads {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Hidden
     pub(crate) fn uncover(
         &mut self,
         client: &mut SyncClient,
@@ -802,7 +790,6 @@ impl Reads {
         self.follow(client, released, &|_| None)
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) fn restate(
         &mut self,
         client: &mut SyncClient,
@@ -849,14 +836,13 @@ impl Reads {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     fn asked(&self, query: QueryKey) -> Option<(Option<&Named>, Option<Arc<Named>>)> {
         let held = self.queries.get(&query)?;
         (!matches!(held.state, Subscription::Behind { .. }))
             .then(|| (held.state.named(), self.seats.named(query)))
     }
 
-    /// docs/spec/sync/pages.yaml, Abreast, Restated
+    /// docs/spec/sync/pages.yaml, Abreast
     pub(crate) fn rename(
         &mut self,
         client: &mut SyncClient,
@@ -880,7 +866,6 @@ impl Reads {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) fn outweighed(
         &mut self,
         client: &mut SyncClient,
@@ -1132,7 +1117,6 @@ impl Reads {
         ))
     }
 
-    /// docs/spec/queries/watches.yaml, Late
     pub(crate) fn late(&mut self, out: &mut Vec<super::Output>) {
         if self.seats.stranded.is_empty() {
             return;
@@ -1163,7 +1147,6 @@ impl Reads {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Restated
     #[must_use]
     pub(crate) const fn holding(&self) -> bool {
         !self.held.is_empty()

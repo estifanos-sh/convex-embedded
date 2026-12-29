@@ -775,7 +775,7 @@ export class Growth {
     return { failed };
   }
 
-  /** docs/spec/sync/pages.yaml, Unreturned; principles.Cost ({@link Replay.derived}): a hosted read
+  /** docs/spec/queries.yaml, Disclosed; principles.Cost ({@link Replay.derived}): a hosted read
    * derives a row's digests and refs only for a row its answer returns, so a page whose
    * answer returns none of the rows its handler read derives none, at 100 and 1,000 rows; the
    * page that returns them all is the control. */
@@ -1810,7 +1810,7 @@ export class Growth {
     return reads;
   }
 
-  /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries/pagination.yaml, Asked: nested
+  /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries.yaml, Paged: nested
    * queries and reads handed arguments plain Convex takes answer as its controls do. */
   static async argued(
     this: void,
@@ -1831,12 +1831,12 @@ export class Growth {
     return { pairs: 0, failed: 0 };
   }
 
-  /** docs/spec/queries/pagination.yaml, Asked: an open whose `endCursor` ends past its
+  /** docs/spec/queries.yaml, Paged: an open whose `endCursor` ends past its
    * `numItems` answered every row to that cursor, as Convex answers it; and
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
    * ranges reach `PAGE_LIMITS` answered; and Guarded: a run's every crossing of the component
    * refused typed where it cannot start ({@link Replay.spent}); and
-   * docs/spec/queries/pagination.yaml, Journal: a query no subscription runs pins no end ({@link Replay.journaled}); and
+   * : a query no subscription runs pins no end ({@link Replay.journaled}); and
    * docs/spec/runtime/client.yaml, Scanned: a page read to its last row at its row limit is done ({@link Replay.exhausted}), and one its
    * byte limit cut reads no further than its last row ({@link Replay.cut}). */
   static async ended(

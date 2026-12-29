@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Readers
+//! docs/spec/queries.yaml, Reruns
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -24,7 +24,7 @@ struct Index {
 type ByTable<T> = BTreeMap<String, T>;
 type Set = BTreeSet<Reader>;
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy)]
 pub(super) enum Within<'a> {
     First,
@@ -32,14 +32,14 @@ pub(super) enum Within<'a> {
     Last,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy)]
 pub(super) struct Place<'a> {
     pub(super) slot: Slot,
     pub(super) at: Within<'a>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 pub(super) trait Placed {
     fn place(&self) -> Place<'_>;
 }
@@ -80,7 +80,7 @@ impl PartialEq for dyn Placed + '_ {
 
 impl Eq for dyn Placed + '_ {}
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 pub(super) struct Scan {
     slot: Slot,
     reader: Reader,
@@ -122,19 +122,19 @@ impl PartialEq for Scan {
 
 impl Eq for Scan {}
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 struct Scanned {
     table: u32,
     fields: ByTable<Counted>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 struct Counted {
     field: u32,
     scans: usize,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 struct Unordered<T>(T);
 
 impl<T> Ord for Unordered<T> {
@@ -157,7 +157,7 @@ impl<T> PartialEq for Unordered<T> {
 
 impl<T> Eq for Unordered<T> {}
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Entry<'a> {
     Table(&'a str),
@@ -169,7 +169,7 @@ enum Entry<'a> {
 }
 
 impl ReadSet {
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn filings<'a>(
         &'a self,
         moved: &'a BTreeMap<&str, Vec<u32>>,
@@ -209,17 +209,17 @@ impl ReadSet {
 
 #[derive(Default)]
 pub(crate) struct Readers {
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     numbers: BTreeMap<Arc<str>, usize>,
     tables: Vec<(Arc<str>, Filers)>,
     whole: ByTable<Filers>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     whole_fields: ByTable<ByTable<Filers>>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) records: Records,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     field_numbers: BTreeMap<String, u32>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     scanned: ByTable<Scanned>,
     windows: ByTable<ByTable<Index>>,
 }
@@ -229,14 +229,14 @@ impl Readers {
         self.refile(reader, reads, &ReadSet::empty());
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn rerun(&mut self, reader: Reader, old: &ReadSet, new: &mut ReadSet) {
         new.keep(old);
         self.refile(reader, old, new);
         self.records.share(new);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
         let moved: BTreeSet<&str> = (old.docs.keys().chain(new.docs.keys()))
             .map(String::as_str)
@@ -272,7 +272,7 @@ impl Readers {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn file(&mut self, reader: Reader, at: &Entry<'_>) {
         match *at {
             Entry::Table(table) => {
@@ -304,7 +304,7 @@ impl Readers {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn unfile(&mut self, reader: Reader, at: &Entry<'_>) {
         match *at {
             Entry::Table(table) => self.leave_table(reader, table),
@@ -329,7 +329,7 @@ impl Readers {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn number(&mut self, table: &str) -> usize {
         if let Some(number) = self.numbers.get(table) {
             return *number;
@@ -359,7 +359,7 @@ impl Readers {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn table(&self, table: &str) -> Option<&Filers> {
         self.numbers
             .get(table)
@@ -367,7 +367,7 @@ impl Readers {
             .map(|(_, readers)| readers)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn field(&mut self, field: &str) -> u32 {
         if let Some(number) = self.field_numbers.get(field) {
             return *number;
@@ -473,7 +473,7 @@ impl Readers {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn reach(&self, change: &WatchChange, into: &mut Set) {
         for table in &change.tables {
             extend(into, self.table(table));
@@ -548,7 +548,7 @@ impl Readers {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 struct Held<'d, 'm> {
     document: &'d Value,
     columns: Vec<(&'m str, ColValue)>,
@@ -562,7 +562,7 @@ impl<'d, 'm> Held<'d, 'm> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn meets(&mut self, matcher: &'m Match) -> bool {
         (0..matcher.range.columns()).all(|at| {
             let path = matcher.fields.get(at).map_or_default(String::as_str);
@@ -595,7 +595,7 @@ pub(super) fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
         .chain(reads.windows.iter().map(|read| read.table.as_str()))
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 fn named<'a>(reads: &'a ReadSet, table: &str) -> impl Iterator<Item = &'a str> {
     reads
         .disclosed
@@ -605,14 +605,14 @@ fn named<'a>(reads: &'a ReadSet, table: &str) -> impl Iterator<Item = &'a str> {
         .map(String::as_str)
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 enum Side<T> {
     Gone(T),
     Came(T),
     Both(T, T),
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 fn sides<T>(
     old: impl IntoIterator<Item = T>,
     new: impl IntoIterator<Item = T>,

@@ -297,7 +297,7 @@ impl Client {
         self.send(Input::Home(asked), now, watches.names());
     }
 
-    /// docs/spec/sync/peers.yaml, Status, Enrolled; docs/spec/sync/pages.yaml, Rewritten
+    /// docs/spec/sync/peers.yaml, Status, Enrolled
     pub(crate) fn placed(
         &mut self,
         now: Time,

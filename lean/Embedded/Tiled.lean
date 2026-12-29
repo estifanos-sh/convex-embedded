@@ -3,10 +3,10 @@
 
 Whether the pages of a held list still meet once the process that held them has ended: each page
 keeps, beside the copy it landed, the journal of the answer that landed it, and a fresh process
-subscribes the page with it (`docs/spec/queries/pagination.yaml`, Journal, Complete). The
+subscribes the page with it. The
 deployment's run ends where the journal it is sent ends, or with none at the page's `size`
 (`run`), and the page after it starts where that page ended when it was chained, which no rerun
-moves (Pin).
+moves.
 
 `step` is one total step over whether the page's record `keeps` the journal. The theorems hold the
 design built, which does: the pages meet across every write, relaunch and rerun (`stepped_same`,
@@ -18,7 +18,7 @@ landing (`refused_live`, `refused_replaced`), and a rerun opens each page once (
 
 namespace Embedded.Tiled
 
-/-- Where a page ends: at a row's key, or at the range's end (Pin). -/
+/-- Where a page ends: at a row's key, or at the range's end. -/
 inductive Stop where
   | key (k : Nat)
   | done

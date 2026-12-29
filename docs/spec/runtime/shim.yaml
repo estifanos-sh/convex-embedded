@@ -117,7 +117,7 @@ Asked:
     and answers later, and its `vectorSearch` a read of the store as last committed
     (search/consistency.yaml, Committed). The port also carries what the device adds: a nested
     call's start, end and rollback, a logged line, the collaborative fields each table declares and
-    their disclosure, whether a stream is a `.unique()`'s (queries/watches.yaml, Unreturned), a
+    their disclosure, whether a stream is a `.unique()`'s (queries.yaml, Disclosed), a
     restore's steps and the device's keys.
   from: [runtime/handlers.Owned, runtime/calls.Protocol, principles.Convex]
 

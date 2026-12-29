@@ -327,7 +327,6 @@ pub(crate) struct Pushes {
     pub(crate) followed: Vec<String>,
     /// docs/spec/runtime/kernel.yaml, Mapped
     pub(super) concluded: Option<CommitSeq>,
-    /// docs/spec/sync/pages.yaml, Hidden
     pub(super) hidden: BTreeMap<value::QueryKey, storage::page::Request>,
     /// docs/spec/patterns.yaml, Settled
     pub(super) gone: BTreeSet<String>,

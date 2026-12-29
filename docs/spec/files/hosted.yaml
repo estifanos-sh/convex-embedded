@@ -5,14 +5,13 @@ Rows:
   rule: >-
     A file reaches a device as a row of `_storage` its query read and returned, never by a row naming
     its id: the answer carries a file's metadata where the run was handed its document
-    (`db.system.get`, `getMetadata`) and the result holds that document whole (sync/pages.yaml,
-    Unreturned), and its metadata, URL and so its bytes where the run asked for its URL and the result
+    (`db.system.get`, `getMetadata`) and the result holds that document whole (queries.yaml, Disclosed), and its metadata, URL and so its bytes where the run asked for its URL and the result
     holds that URL as a string, at any depth. No string is matched but against a URL the same run was
     handed, so a URL a member wrote into a row discloses nothing. A file the run asked for and did not
     return, or returned in part, is in no part of the answer, its digests included, nor is one only
     `db.system.query` listed; an answer says of no file that it is gone or was never stored
     (`lean/Embedded/ReadFiles.lean`, `blind`, `gone_discloses`).
-  from: [principles.Reach, sync/pages.Unreturned]
+  from: [queries.Disclosed, principles.Reach]
 
 Dated:
   rule: >-

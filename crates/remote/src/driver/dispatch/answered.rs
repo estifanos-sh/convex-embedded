@@ -26,7 +26,6 @@ use crate::{
     tick::{ChangedRow, TickEvent},
 };
 
-/// docs/spec/sync/link.yaml, Ticked
 struct About {
     ended: Vec<(String, String)>,
     framed: Option<Principal>,
@@ -356,7 +355,7 @@ impl Pushes {
             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0))
     }
 
-    /// docs/spec/mutations/settlement.yaml, Atomic; docs/spec/sync/link.yaml, Ticked
+    /// docs/spec/mutations/settlement.yaml, Atomic
     fn settled(
         &mut self,
         session: &mut Session,
@@ -386,7 +385,7 @@ impl Pushes {
         Ok(())
     }
 
-    /// docs/spec/mutations/settlement.yaml, Atomic; docs/spec/sync/link.yaml, Ticked
+    /// docs/spec/mutations/settlement.yaml, Atomic
     fn commit(
         &mut self,
         session: &mut Session,
@@ -484,7 +483,7 @@ impl Pushes {
     }
 }
 
-/// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
+/// docs/spec/patterns.yaml, Settled
 fn report(
     session: &mut Session,
     tick: &mut RemoteTick,
@@ -492,7 +491,7 @@ fn report(
     end: End,
     hosted_ms: u64,
 ) {
-    // docs/spec/queries/watches.yaml, Stood
+    // docs/spec/queries.yaml, Shown
     if !settled.released.writes.is_empty() {
         session
             .out

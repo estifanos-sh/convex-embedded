@@ -1,4 +1,4 @@
-//! docs/spec/sync/link.yaml, Driven, Chains, Requests, Results
+//! docs/spec/sync/link.yaml, Driven, Chains, Requests; docs/spec/queries.yaml, Reruns
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::protocol::{WRITE_MODULE, reset_refusal};
 
-/// docs/spec/sync/link.yaml, Results
+/// docs/spec/queries.yaml, Reruns
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubscriberId(pub(crate) QueryId, pub(crate) u32);
 
@@ -25,7 +25,7 @@ impl SubscriberId {
     }
 }
 
-/// docs/spec/sync/link.yaml, Results
+/// docs/spec/queries.yaml, Reruns
 #[derive(Debug)]
 struct Held {
     stamp: u64,
@@ -33,7 +33,7 @@ struct Held {
     result: Option<Arc<FunctionResult>>,
 }
 
-/// docs/spec/sync/link.yaml, Results
+/// docs/spec/queries.yaml, Reruns
 #[derive(Debug, Default)]
 pub struct QueryResults {
     results: BTreeMap<QueryId, Held>,
@@ -129,7 +129,6 @@ enum Reader {
 struct LocalQuery {
     path: UdfPath,
     args: SerializedArgs,
-    /// docs/spec/queries/pagination.yaml, Journal
     journal: Option<String>,
     reader: Reader,
 }
@@ -282,7 +281,6 @@ impl SyncClient {
         subscriber
     }
 
-    /// docs/spec/queries/pagination.yaml, Journal
     pub(crate) fn read_serialized(
         &mut self,
         path: UdfPath,
@@ -994,7 +992,7 @@ impl SyncClient {
         Some(query.reader)
     }
 
-    /// docs/spec/sync/link.yaml, Results
+    /// docs/spec/queries.yaml, Reruns
     fn apply(&mut self, modification: StateModification) -> Result<(), String> {
         match modification {
             StateModification::QueryUpdated {

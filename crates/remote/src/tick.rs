@@ -15,7 +15,6 @@ pub struct RemoteWork {
 /// docs/spec/sync/status.yaml, Paused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Paused {
-    /// docs/spec/sync/link.yaml, Ticked
     Token,
     /// docs/spec/sync/auth/switch.yaml, Paused
     Identity,
@@ -93,7 +92,7 @@ pub(crate) fn bounded_cause(message: &str) -> String {
     format!("{}…", &message[..end])
 }
 
-/// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
+/// docs/spec/patterns.yaml, Settled
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationSettlement {
     pub mutation_id: String,
@@ -106,11 +105,8 @@ pub struct RemoteMutationSettlement {
     /// docs/spec/sync/link.yaml, Failed
     pub cause: Option<RemoteMutationCause>,
     pub retained_revisions: Vec<RetainedRevision>,
-    /// docs/spec/sync/link.yaml, Ticked
     pub hosted_ms: u64,
-    /// docs/spec/sync/link.yaml, Ticked
     pub rows: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub mapped: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Released
     pub framed: Option<crate::link::room::Principal>,
@@ -118,7 +114,6 @@ pub struct RemoteMutationSettlement {
     pub rooms: Vec<(String, Vec<u32>)>,
 }
 
-/// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangedRow {
     pub table: String,
@@ -129,7 +124,6 @@ pub struct ChangedRow {
 }
 
 impl ChangedRow {
-    /// docs/spec/sync/link.yaml, Ticked
     fn committed(commit: &storage::CommitResult) -> impl Iterator<Item = Self> + '_ {
         commit.changed.rows().map(|row| {
             let (table, id) = row.name();
@@ -160,46 +154,35 @@ impl Retained {
     }
 }
 
-/// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, PartialEq)]
 pub enum TickEvent {
-    /// docs/spec/sync/link.yaml, Ticked
     Row(ChangedRow),
-    /// docs/spec/queries/watches.yaml, `OwnWrites`, Unsettled
+    /// docs/spec/patterns.yaml, Settled; docs/spec/queries.yaml, Reruns
     Kept(storage::RowKey),
     /// docs/spec/sync/pages.yaml, Applied
     Landed(storage::RowKey),
     /// docs/spec/sync/peers.yaml, Switched, Frame
     Paged(storage::RowKey),
-    /// docs/spec/sync/link.yaml, Ticked
     Revision(RetainedRevision, Retained),
-    /// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
+    /// docs/spec/patterns.yaml, Settled
     Settlement(Box<RemoteMutationSettlement>),
-    /// docs/spec/sync/link.yaml, Ticked
     Diagnostic(RemoteMutationCause),
     /// docs/spec/sync/link.yaml, Failed
     PushError(String),
 }
 
-/// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteTick {
-    /// docs/spec/sync/link.yaml, Ticked
     pub events: Vec<TickEvent>,
-    /// docs/spec/sync/link.yaml, Ticked
     pub connected: Option<bool>,
     pub rows_applied: usize,
     pub pull_attempted: usize,
     pub push_accepted: usize,
     pub push_attempted: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub received: usize,
     pub reconnected: bool,
-    /// docs/spec/sync/link.yaml, Ticked
     pub pushed: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub push_failed: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub push_rebases: usize,
     /// docs/spec/mutations/online.yaml, Barrier
     pub placed: usize,
@@ -209,24 +192,17 @@ pub struct RemoteTick {
     pub paired: Vec<String>,
     pub sent: usize,
     pub store_jobs: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub push_hosted_ms_max: u64,
     /// docs/spec/sync/status.yaml, Hosted
     pub hosted: Vec<crate::push::Hosted>,
-    /// docs/spec/sync/link.yaml, Ticked
     pub stale: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub pull_changes_applied: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub pull_snapshots: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub pull_diagnostics: usize,
-    /// docs/spec/sync/link.yaml, Ticked
     pub pending: Option<RemoteWork>,
 }
 
 impl RemoteTick {
-    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
     }
@@ -243,7 +219,7 @@ impl RemoteTick {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Unsettled
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn ended(&mut self, table: &str, id: String) {
         self.events.push(TickEvent::Row(ChangedRow {
             table: table.to_owned(),
@@ -253,7 +229,6 @@ impl RemoteTick {
         }));
     }
 
-    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn committed(&mut self, commit: &storage::CommitResult) {
         self.events
             .extend(ChangedRow::committed(commit).map(TickEvent::Row));
@@ -276,13 +251,11 @@ impl RemoteTick {
             .push(TickEvent::Settlement(Box::new(settlement)));
     }
 
-    /// docs/spec/sync/link.yaml, Ticked
     pub fn diagnostic(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.pull_diagnostics += 1;
         self.events.push(TickEvent::Diagnostic(cause.into()));
     }
 
-    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn notice(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.events.push(TickEvent::Diagnostic(cause.into()));
     }
@@ -291,7 +264,6 @@ impl RemoteTick {
         self.events.push(TickEvent::PushError(cause));
     }
 
-    /// docs/spec/sync/link.yaml, Ticked
     pub fn then(&mut self, later: Self) {
         let diagnostics = later.pull_diagnostics;
         self.merge(later);
@@ -313,7 +285,6 @@ impl RemoteTick {
             || self.reconnected
     }
 
-    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn merge(&mut self, other: Self) {
         if self.events.is_empty() {
             self.events = other.events;

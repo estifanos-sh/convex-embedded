@@ -24,13 +24,14 @@ import {
 } from "convex/server";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 
+import type { Loads } from "../../../../docs/spec/queries.yaml";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Installation } from "./installation";
 import type { MutationDefinition } from "./write";
 import type { QueryDefinition } from "./query";
 import type { Opened, Plain, Sealed } from "../schema/sealed";
 import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Mutated, Queried } from "../../../../docs/spec/runtime/client.yaml";
+import type { Mutated } from "../../../../docs/spec/runtime/client.yaml";
 import type { Truth } from "../../../../docs/spec/mutations/replay.yaml";
 
 type TableName<DataModel extends GenericDataModel> = TableNamesInDataModel<DataModel>;
@@ -160,7 +161,7 @@ export class Replicated<
   DataModel extends GenericDataModel,
   Reached extends GenericDataModel = DataModel,
 > {
-  /** {@link Queried} */
+  /** {@link Loads} */
   readonly query: Builder<
     EmbeddedQueryCtx<DataModel>,
     GenericQueryCtx<DataModel>,

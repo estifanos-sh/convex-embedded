@@ -1,6 +1,6 @@
 //! `created <notes pack> <deployment socket> <dir>`: a signed-in device watches the notes demo's
 //! queries under the id its own mutation returned, before and after the deployment answers that
-//! mutation (docs/spec/queries/watches.yaml, `OwnWrites`; docs/spec/storage/ids.md, Behind). One
+//! mutation (docs/spec/patterns.yaml, Settled; docs/spec/storage/ids.md, Behind). One
 //! `gate` line a case, red where a watch is handed a failure while its write stands.
 
 use binding::{CallKind, CoreAnswer, CoreInput};

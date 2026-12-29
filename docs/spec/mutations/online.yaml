@@ -55,9 +55,9 @@ Barrier:
     [
       Deployment,
       fields/sealed.Unkeyed,
+      patterns.Settled,
       principles.NoLoss,
       principles.Convex,
-      sync/push.Settles,
       principles.Typed,
       sync/replication.Mismatch,
     ]
@@ -120,9 +120,9 @@ Unheld:
     A mutation whose arguments name a hosted row the store does not hold (an id the deployment
     answered before any page delivered its row, of a table the device may never have learned), or
     whose run gets, patches, replaces or deletes by id such a row or a minted id that no replica
-    the store keeps made and no mapping names (queries/watches.yaml, Named), runs nothing on the
+    the store keeps made and no mapping names (patterns.yaml, Absent), runs nothing on the
     device: the deployment decides it as it does a throwing run, in reach or out of it (Offline),
-    and it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) only where no deployment can
+    and it is refused `EMBEDDED_UNHELD` (patterns.yaml, Absent) only where no deployment can
     answer. One with a sealed argument goes, waits or is refused as fields/sealed.yaml,
     Unkeyed states.
   from: [Deployment, Offline, principles.Convex]
@@ -130,35 +130,27 @@ Unheld:
 Woken:
   rule: >-
     Online, a replicated mutation whose device run, returning or throwing, read a hosted row that
-    held pages list and no counted page returns (queries/watches.yaml, Upgraded; a page not yet
-    awake counting as dormant, sync/pages.yaml, CatchUp), one whose insert by this device is
+    held pages list and no counted page returns (queries.yaml, Proved; a page not yet
+    awake counting as dormant), one whose insert by this device is
     unreleased aside, commits and records nothing and waits (runtime/kernel.yaml, Loaded) until
     each such row is on a counted page or on no held page, then runs again. Out of reach, or once
     replication ends, it runs on the store (`lean/Embedded/DormantRows.lean`, `today_acts`,
     `waits_current`, `progress`).
-  from:
-    [
-      Deployment,
-      Offline,
-      queries/watches.Upgraded,
-      sync/pages.CatchUp,
-      principles.Convex,
-      principles.Events,
-    ]
+  from: [Deployment, Offline, queries.Proved, principles.Convex, principles.Events]
 
 Roused:
   rule: >-
     Such a wait watches one dormant page that lists a waited row, never every lister, and the next
     once that one no longer lists it; a query it wakes stays watched for the client's life, as one
     the app subscribes does, and keeps its pagination.
-  from: [Woken, sync/pages.CatchUp, principles.Cost]
+  from: [Woken, queries.Proved, principles.Cost]
 
 Crossed:
   rule: >-
     A store just emptied, or cleared (sync/auth/partitions.yaml, Clear), holds no evidence of
     absence, so a sealed call that waited across it, crossed (storage/outbox.md, Crossed), whose run
     throws after a read the store holds no evidence for, is refused `EMBEDDED_UNHELD`
-    (errors/codes.yaml, Unheld) in place of its throw where it may not be handed to the deployment
+    (patterns.yaml, Absent) in place of its throw where it may not be handed to the deployment
     (fields/sealed.yaml, Unkeyed, Laid), since that throw would be final and could be false. A read
     has evidence when the store holds the row a `get` found, or holds its whole range, which only a
     table the device keeps (a local table, which the outbox restores whole) is; a stream, page,

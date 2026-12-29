@@ -1,5 +1,5 @@
 /-!
-docs/spec/queries/watches.yaml, Rebuilt, Stood: the device's unreleased writes apply over the deployment's
+docs/spec/queries.yaml, Proved, Shown: the device's unreleased writes apply over the deployment's
 answer. Where the device cannot rebuild that result it keeps the shown answer while a write in it is
 unreleased, and otherwise takes the deployment's copy.
 
@@ -29,7 +29,7 @@ structure Ask where
   filter : Option Nat := none
   stop : Option (List Row → Bool) := none
 
-/-- The interval a read went through (docs/spec/runtime/dispatch.yaml, Tracked), and its filter. -/
+/-- The interval a read went through, and its filter. -/
 structure Span where
   under : Nat
   filter : Option Nat
@@ -693,7 +693,7 @@ theorem page_stays :
       screen found [] (made ++ [.run 1, .run 2, .other (.delete page), .hear 1, .hear 2, .land 0])
         = some none := by decide
 
-/-- **The limit** (docs/spec/queries/watches.yaml, Unseen): the push of the page ran, its result was lost and another client wrote under it.
+/-- **The limit** (docs/spec/queries.yaml, Proved): the push of the page ran, its result was lost and another client wrote under it.
 A write that turns the query to the page counts it empty until each write in that answer is released,
 the page's own release not enough; while the push waits, no client can have written there. -/
 theorem lost_wrong :

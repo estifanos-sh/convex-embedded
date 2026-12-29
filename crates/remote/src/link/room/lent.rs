@@ -314,7 +314,7 @@ impl Draft<'_> {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/queries.yaml, Together
     pub fn land_in(
         &mut self,
         event: &Event<'_, '_>,

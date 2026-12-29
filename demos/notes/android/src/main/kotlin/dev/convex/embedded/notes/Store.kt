@@ -317,7 +317,7 @@ class Prefix<Item> private constructor(private val backing: ArrayList<Item>, ove
  * each later page from the cursor the one before it continued at, and the results the in-order
  * prefix of the pages that have answered (`docs/spec/principles.yaml, Deterministic`). The results
  * are read from several subscriptions, its pages, so they are read at each transition, inside the
- * block that handed the pages their answers (docs/spec/runtime/kotlin.yaml, Transitioned).
+ * block that handed the pages their answers (docs/spec/queries.yaml, Together).
  */
 class Pages<Item>(
     scope: CoroutineScope,

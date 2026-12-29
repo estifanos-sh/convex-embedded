@@ -121,7 +121,7 @@ impl Ids<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Named
+    /// docs/spec/patterns.yaml, Absent
     pub fn foreign(&self, id: &str) -> Result<bool, StorageError> {
         let Some(minted) = value::Minted::decode(id) else {
             return Ok(false);
@@ -149,7 +149,7 @@ impl Ids<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld
+    /// docs/spec/patterns.yaml, Absent; docs/spec/fields/disclosure.yaml, Withheld
     pub fn unstored(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.room_withheld(table, local_id))
     }

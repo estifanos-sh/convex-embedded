@@ -101,13 +101,12 @@ Counted:
     failing the measure; the most bytes a
     maintenance step held; the blocks a write's transaction fetches again though it holds them; the keys a
     transaction touched; named phases; and the bytes, keys and versions memtables, runs and the
-    cache hold) is read as plain integers, changes nothing the store does, and is reported
-    (storage/reads.md, Counts): size is reported and never gated, while growth is gated
+    cache hold) is read as plain integers, changes nothing the store does, and is reported: size is reported and never gated, while growth is gated
     (principles.Typed). A counted file keeps its size as its writes left it, so a
     count asks the file no size the store would not. A disk the bench fills, left some bytes of
     room, refuses `Full` a write that would grow a file by more and takes one over bytes the file
     holds, as a disk that writes in place does (storage/outbox.md, Withdrawn).
-  from: [storage/reads.Counts, principles.Typed]
+  from: [principles.Typed]
 
 Filtered:
   rule: >-

@@ -35,7 +35,7 @@ pub enum StorageError {
 
     Rejected(String),
 
-    /// docs/spec/errors/codes.yaml, Unheld
+    /// docs/spec/patterns.yaml, Absent
     Unheld(String),
 
     /// docs/spec/fields/base.yaml, Restart

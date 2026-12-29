@@ -266,7 +266,7 @@ class Scan implements AsyncIterable<Doc> {
 
   /**
    * Convex's `withSearchIndex`, its `eq` filters held as bounds. Its read is the whole table, so
-   * every write to the table runs it again (docs/spec/search/consistency.yaml, Watch).
+   * every write to the table runs it again (docs/spec/queries.yaml, Reruns).
    */
   withSearchIndex(index: string, build: (q: unknown) => unknown): Scan {
     const next = this.#chain();
@@ -705,7 +705,7 @@ class Scan implements AsyncIterable<Doc> {
     const end = pinned === undefined ? undefined : Scan.decode(pinned);
     if (start === undefined || (pinned !== undefined && end === undefined))
       throw new ApplicationError("Failed to parse cursor");
-    // docs/spec/queries/pagination.yaml, Single: Convex's journal refuses a query's second page.
+    // docs/spec/queries.yaml, Paged: Convex's journal refuses a query's second page.
     if (!this.txn.writable) {
       if (this.txn.paginated)
         throw new Error(
@@ -859,9 +859,9 @@ class Txn {
   readonly writes: Write[] = [];
   /** The documents the transaction read and wrote, by table, as {@link used} counts them. */
   readonly tabled: Tabled = { read: {}, written: {}, ranged: {} };
-  /** docs/spec/queries/pagination.yaml, Single */
+  /** docs/spec/queries.yaml, Paged */
   paginated = false;
-  /** A query's journals, as Convex's (docs/spec/queries/pagination.yaml, Journal): the one its
+  /** A query's journals, as Convex's: the one its
    * subscription carried in, which pins its page's end, and its own, empty until its `paginate`
    * answers an end. */
   prior: string | undefined;

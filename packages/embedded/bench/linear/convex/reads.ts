@@ -483,7 +483,7 @@ export const blocked = replicated.query({
 
 /**
  * Whether row `n` of `run` exists, the row itself never returned: the device holds no query that
- * returns it, so its answer discloses the boolean alone (docs/spec/sync/pages.yaml, Unreturned).
+ * returns it, so its answer discloses the boolean alone (docs/spec/queries.yaml, Disclosed).
  */
 export const exists = replicated.query({
   args: { run: v.string(), n: v.number() },

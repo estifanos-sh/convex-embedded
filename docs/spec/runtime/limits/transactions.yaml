@@ -26,7 +26,7 @@ Query:
     read: Convex's limits less what that run spends past its handler (`PAGE_LIMITS`: Convex's limits
     less `pageDocumentsRead`, `pageBytesRead`, `pageIndexRanges`: its query's load, 17 index ranges
     on a cloud deployment, and the call's own reads past its run, the component's load and its rows,
-    held back from the handler whether or not its answer needs them (sync/pages.yaml, Sealed)), each
+    held back from the handler whether or not its answer needs them), each
     nested call its handler makes checking a call's load free as it starts (Guarded) and spending
     its load; its paginated read's rows, which Convex's `paginate` bounds and splits, and the
     deployment's render of fields count toward Convex's limits alone.
@@ -231,7 +231,7 @@ Line:
     Refused). Work the deployment splits across transactions of its own holds each
     below the line. A page's read runs its query in its own transaction
     (sync/pages.yaml, Reduced), one Convex `paginate` whose own limits split a page past one
-    transaction (queries/pagination.yaml, Grown, Split), and a run
+    transaction (queries/pagination.yaml, Grown; queries.yaml, Paged), and a run
     whose handler crosses a limit by its own work fails the read as Convex fails that query
     (sync/pages.yaml, Subscribed).
   from: [Replay, principles.Convex, principles.OnePath]

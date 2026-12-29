@@ -19,7 +19,7 @@ import { paged } from "../runtime/context/values";
 import { ensureReplicatedIndex } from "../schema/define";
 import { Range } from "./range";
 import type { Found, Reader, Source } from "./reader";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Disclosed } from "../../../../docs/spec/queries.yaml";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 
 type Chain =
@@ -27,7 +27,7 @@ type Chain =
   | Query<GenericTableInfo>
   | OrderedQuery<GenericTableInfo>;
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 export class Scan implements QueryInitializer<GenericTableInfo> {
   constructor(
     private readonly reader: Reader,

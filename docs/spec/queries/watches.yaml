@@ -1,71 +1,5 @@
 # Watches: what a watched query or a query call answers.
 
-Online:
-  rule: >-
-    While connected, a hosted watch answers only once the deployment's copy of what it reads has
-    landed, `undefined` until then, unless it reads this device's own write (OwnWrites); offline it
-    answers from the store, then the device's whole truth, and a local-only query always does.
-  from: [principles.Deterministic]
-
-Kept:
-  rule: >-
-    A hosted watch's run that answered `undefined` while the deployment's copy had not answered it
-    is kept: when that copy lands and nothing the run read moved since but the rows the copy first
-    disclosed (Paged), the kept run answers, so a query runs once over the same reads, never a
-    second time to answer what the first already computed. What it read then ends at the end its
-    answer pins (queries/pagination.yaml, Reached), so a write past that end does not run it
-    again. A row the store held when the run read it and the copy rewrote moved what the run read, so the query runs again. A copy that withholds
-    a row, or whose cursor names no key, stands its end where a run over its rows ends
-    (sync/pages.yaml, Stand), so its rows landing run the query again. A lineage pair filed since
-    for an id the run met unnamed moves what it rendered, so the query runs again (storage/ids.md,
-    Unnamed). A run that read a table holding a sealed file field never answers as kept: the copy
-    names its URL of the envelope, which only the device's own run serves opened, so the query runs
-    again (fields/sealed.yaml, Served). A run kept until a copy that first disclosed a row
-    answers that copy and never its own result, without running again, though every row both return
-    agrees (Rewritten): the run read nothing of that row, and a revision is no row the readback
-    compares. Such a run that read a refused write's revision, which no copy lists
-    (mutations/revisions.yaml, Own), runs again instead.
-  from: [Online, principles.Cost, fields/sealed.Served]
-
-Paged:
-  rule: >-
-    Online, a row a page of the deployment's copy gives the store its first version of reaches a
-    hosted watch whose subscription is formed through a landing, not through what its run read: no
-    run read the row's content, only its absence. Its own copy landing in the same turn answers it
-    (Kept, Rewritten), an answer it owes as it owes a run (Landed), and a page whose end is pinned
-    answers its copy, which a row first written past that end does not move and one first written
-    inside it moves by landing again (queries/pagination.yaml, Pin). So a `loadMore` runs its new page once, as Convex runs one
-    query, and the page before it not at all. A row the store already held, which a run may have
-    read at its old content and whose new version moves no address a retained result digests,
-    reaches the watch as any other write does, as does every row offline or for a watch the
-    deployment does not answer. Each occurrence of a row in a turn reaches the watches on its own,
-    so a first disclosure never hides a later rewrite of the row in the same turn.
-  from:
-    [Online, Kept, Rewritten, Landed, principles.Convex, principles.Cost, principles.Deterministic]
-
-Copied:
-  rule: >-
-    A watch the deployment's copy answers (Kept, Paged) has read each row the copy splices in, by
-    its id, and every collaborative field of it the copy shows, whatever its run read: a run that
-    met the row absent or withheld, by an id whose table the store has no number for, or in a window
-    of the store that held none of the page's rows, read nothing a later change of the row reaches.
-    So a write of this device to the row, or a feed that lands one of those fields, answers the
-    watch again, as it does a run that read the row. A write of this device to such a row the store
-    holds absent runs the watch twice: its local commit reruns it, and the row being absent, that
-    run's answer holds the copy's; the settle's run, on the deployment's answer to the write, shows
-    it. Only the rows the copy splices in are filed under those fields, each by its id: never their
-    tables, nor another row the run read, a change to whose fields the answer does not show.
-  from: [Kept, Paged, principles.Deterministic, principles.Cost]
-
-Rewritten:
-  rule: >-
-    A page write that changes a row of a retained result answers every watch holding that result
-    again, though the result's own part stands: a run that read nothing of the row, deferring to
-    the deployment's copy, has no other event for it. Each such run is read against the copy anew,
-    never answered by its earlier agreement with it, its own write's overlay included (Overlay):
-    the write may move a row out of the copy while the store keeps it for another page.
-  from: [Online, Overlay, principles.Deterministic]
-
 Connected:
   rule: >-
     A replicating device is connected until replication reports `offline`, `error` or `closed`, or,
@@ -74,60 +8,34 @@ Connected:
     though a transfer failed.
   from: [principles.Events, sync/status.States]
 
-Reconnected:
-  rule: >-
-    A hosted watch whose last answer, given while not connected, is a value from the store keeps
-    that value once connected until the deployment's copy of what it reads answers, never
-    `undefined` between, as Convex's client keeps a query's result across a reconnect until the
-    first transition after it; one whose last answer then was an error, one first opened once
-    connected, and one whose identity awaits admission, which no copy is owed (Holds), loads
-    (Online).
-  from: [Online, Connected, Holds, principles.Convex, principles.Deterministic]
-
 Mismatch:
   rule: >-
     On `EMBEDDED_PROTOCOL_MISMATCH` (sync/replication.yaml, Mismatch), every hosted watch and query
-    call answers as offline (Online), from the store, until an identity is accepted, one made as a
+    call answers as offline (queries.yaml, Offline), from the store, until an identity is accepted, one made as a
     provider awaiting the deployment loading and waiting with it, never refused
     (sync/replication.yaml, Unaccepted); every watch,
     call, mutation and action of the deployment's own runs on the session as online, a mutation
     once its barrier passes (mutations/online.yaml, Barrier).
-  from: [Online, principles.Convex, principles.Deterministic, mutations/online.Barrier]
-
-Call:
-  rule: >-
-    A query call answers with the first answer of a watch opened for it, so online it loads until the
-    deployment's copy lands, even for a row never held or over the device's own write
-    (OwnWrites); a result a released watch kept is that copy
-    again only once the page held anew lands, and a row the device no longer holds is no write of
-    its own.
-  from: [Online, Unsettled, principles.OnePath]
-
-Fields:
-  rule: >-
-    A run that meets a collaborative field the store holds only as a manifest has read its table and
-    that table's collaborative fields, so online it loads until the landing of the field or of any
-    row of the table runs it again; the read that failed recorded nothing else that would.
-  from: [Online, principles.Events, fields/disclosure.Unlanded]
+  from: [queries.Loads, principles.Convex, principles.Deterministic, mutations/online.Barrier]
 
 Holds:
   rule: >-
     A hosted watch whose last answer is a value, or an error it answered while connected, keeps it,
-    online, while a run of it loads for an answer of the deployment's (its copy of what the run
-    reads, a page whose end has not pinned, queries/pagination.yaml, Unpinned, or a collaborative
-    field the store cannot read yet, Fields; fields/disclosure.yaml, Manifest), and answers once
+    online, while a run of it loads for an answer of the deployment's (its copy of what
+    the run reads, a page whose end has not pinned, or a collaborative field the store cannot read
+    yet; queries.yaml, Loads), and answers once
     that lands, never `undefined` between, as Convex's client keeps a query's result, value or
     error, until the transition that moves it lands whole; one that has answered nothing yet loads.
-    A watch Unreturned keeps from its run keeps its answer offline too, since only the deployment's
+    A watch kept from its run (queries.yaml,
+    Offline) keeps its answer offline too, since only the deployment's
     answer moves it: its run offline answers the copy it last showed, so it is handed nothing. A
     watch that answered a value and whose run reads other than the copy it holds keeps that value
     and is handed nothing, never the run's own answer in its place, while that copy cannot answer:
     offline when the store cannot read it back, and when a row of
     it is this device's edit, since the copy read back over that row is neither the deployment's
     answer nor the run's (principles.Deterministic), online even for a run over the device's own
-    write, which offline answers (OwnWrites). A run whose copy reads back, the deployment's answer,
-    or the reconnect answers it. Every write it owes an answer for, none that Unreturned keeps it
-    from, resolves only once it answers at or after the write (mutations/settlement.yaml, Answered),
+    write, which offline answers. A run whose copy reads back, the deployment's answer,
+    or the reconnect answers it. Every write it owes an answer for, none it is kept from, resolves only once it answers at or after the write (mutations/settlement.yaml, Answered),
     one loading with no answer to keep included, as a Convex mutation resolves with the transition
     its queries show it in; the session ends that
     wait by the answer, a refusal, or a move off `online`, which runs the watch again from the
@@ -138,209 +46,15 @@ Holds:
     one opened under other arguments has answered nothing.
   from:
     [
-      Online,
-      Fields,
-      Transition,
       mutations/settlement.Answered,
       files/reads.Uninstalled,
       files/hosted.Absent,
+      queries.Loads,
+      queries.Together,
       principles.Convex,
       principles.Deterministic,
       principles.Events,
     ]
-
-Throws:
-  rule: >-
-    A run that throws waits as one that returns: online, it answers the deployment's copy once that
-    lands, and its error only when the deployment refuses the query, since a row the run read outside
-    the copy (one the deployment deleted that a query the device still holds lists) is no stand-in for
-    it. A run that throws over a watch that has answered a value, and hears a row this device's
-    unsent write still holds, leaves it that value, handed neither the error nor the copy read back
-    alone, which lacks the write (Holds, principles.Deterministic): a member who types a block and
-    then leaves keeps seeing it until the deployment answers.
-  from: [Online]
-
-Unreturned:
-  rule: >-
-    A run on the device answers a watch holding the deployment's copy, a run over its own writes
-    included (Rebuilt), only where every row the deployment's run read and did not return is one the
-    device's run can have met. So the watch is that query's answer alone (Upgraded) while the copy
-    is marked `scan`; while it is marked `unique` and a `.unique()` of the device's run found
-    nothing, or one row the deployment did not send under that key, which this device wrote there;
-    and while the device's run named by id a hosted row the store does not hold (Named). A mark is
-    the union of its parts' (sync/pages.yaml, Unreturned). A watch so answered is never covered, and
-    changes only by the deployment's answer, online and offline alike: a write of this device to a
-    list its handler filters after a scan, to a count of one, or to a list naming a child of each
-    row it does not return (a page's last edit) shows with the copy at or after the write, a row
-    made meanwhile being absent there, and one that deletes a row its copy returns leaves its watch
-    the answer it last showed until then (Holds). Over such a write a watch that has answered keeps
-    its answer and owes its client no run, online as offline, so the write settles, and every other
-    watch shows it, in the write's own turn (Landed). A write to a row the run read and did not
-    return moves the watch only by that copy, as Convex's subscription of the run's read set moves
-    it (`lean/Embedded/Marked.lean`, `agrees`, `caught`, `inserted`, `releases`). A watch opened
-    meanwhile answers, online, once that copy lands, and offline the copy the store holds, read back
-    as the deployment sent it: every row as its page last carried it, each collaborative field of it
-    included, a row a write of this device stands on read from the row kept under that write
-    (sync/pages.yaml, Rejected), and a row the device deleted still in its place. A copy that cannot
-    be read back so is refused `EMBEDDED_UNHELD` offline.
-  from:
-    [
-      Holds,
-      Upgraded,
-      sync/pages.Unreturned,
-      sync/pages.Rejected,
-      principles.Reach,
-      principles.Deterministic,
-      principles.Typed,
-    ]
-
-Rebuilt:
-  rule: >-
-    Where a watch holds the deployment's copy and Unreturned lets its run answer, and nowhere else,
-    a run over writes not yet released, this device's (sync/pages.yaml, Applied) or a co-member's
-    its link placed (sync/peers.yaml, Released), answers only if
-    each interval it walked (runtime/dispatch.yaml, Tracked) is one the copy's own run covered,
-    through the same encoded filter, or can hold no row but the device's own: a device-only table's,
-    its calls' revisions' (mutations/revisions.yaml, Called), its refusals' and their notices'
-    (mutations/revisions.yaml, Own, Refused), or one whose first field is the id of a row this device
-    made and has not released, which no other client can have written under before its push ran. The covered intervals are those the query walks without those writes. A run proves
-    each it walked before the first read that met a table such a write is in, in the order it issues
-    its reads, and that read's own where the handler cannot stop it: a `collect`, a `get`, or a page
-    whose end is pinned, never a `first`, `unique`, `take` or stream. A read that stops at its limit
-    or that its handler leaves walked no further than the last row it handed over. The covered
-    intervals gather over the runs since one copy landed, and where a run walks another, the query
-    runs once more without those writes, at most once a copy landed or watch opened. A made row is
-    read from the store, so a store opened again knows it: its insert is queued (storage/outbox.md,
-    Reconcile), or applied with no answer of the deployment's holding the row yet.
-  from:
-    [
-      Unreturned,
-      OwnWrites,
-      runtime/dispatch.Tracked,
-      mutations/revisions.Called,
-      sync/pages.Applied,
-      sync/peers.Released,
-      principles.Deterministic,
-      principles.Cost,
-    ]
-
-Stood:
-  rule: >-
-    Where Rebuilt lets no run answer, the watch keeps the answer it last showed while a write at or
-    below that answer's record is unreleased, and otherwise takes the deployment's copy. The record
-    is this device's newest unreleased write in a table the shown run read, never a co-member's,
-    none where it met no such table or
-    the copy was shown, so a queue of writes to other tables holds no answer and a later write
-    extends none. Each write at or below it is released no later than its own, for a replica's
-    writes are admitted in order (mutations/admission.yaml, Counter) and released in commit order
-    (sync/pages.yaml, Applied). A write refused while another in that answer is unreleased is heard
-    by its caller at once, and what it showed leaves at the release of the others, where Convex's
-    client drops it at once. The record is held in memory: a watch opened again, or one whose device
-    moved to another account, has none and takes the copy, so a write the screen showed can leave it
-    until the device is online.
-  from:
-    [
-      Rebuilt,
-      Holds,
-      mutations/admission.Counter,
-      sync/pages.Applied,
-      principles.Convex,
-      principles.NoLoss,
-    ]
-
-Unseen:
-  rule: >-
-    Where the push of a made row ran and the device has not its result, another client may have
-    written under the row or deleted it: a run Rebuilt lets answer then counts only the device's own
-    rows there, until each write in that answer is released.
-  from: [Rebuilt, Stood, principles.Deterministic]
-
-Shown:
-  rule: >-
-    A row a held query's answer returns whole is in the store by the time that answer is visible,
-    its page landing in the turn that answers (Paged, Upgraded), so a device run started on any
-    later event reads it, by its index and by its id. A query the app unsubscribes keeps its rows
-    (sync/pages.yaml, Held); a row leaves only by a release once no held page lists it
-    (sync/pages.yaml, Release), and a run then misses it as it misses any row no held query lists,
-    the deployment deciding one that throws online (mutations/online.yaml, Deployment).
-  from: [Online, Paged, Upgraded, sync/pages.Held, sync/pages.Release, mutations/online.Deployment]
-
-Upgraded:
-  rule: >-
-    A row any held query returns whole is a stored row, whatever another query's run read of it. A
-    held result Unreturned keeps from the device's run answers the deployment's copy whatever rows
-    the store holds. Online a page counts only while a scope written this session names it and it is
-    current (sync/remote.yaml, Watched), never a dormant one (sync/pages.yaml, CatchUp), whose row
-    no feed or watch keeps current, nor one read and behind, whose held copy is not its answer: a
-    result is withheld too while its run read a hosted row no counted page returns, one only dormant
-    pages list (patterns.yaml, Held) or none does, save one whose insert by this device is
-    unreleased (sync/pages.yaml, Applied), since nothing tells the device another client's write to
-    it, so it answers the deployment's copy, loading until it lands (principles.Deterministic);
-    offline the store, dormant pages included, is the device's whole truth, so a row it holds is
-    returned, as it is online for a run that read a refused write's revision
-    (mutations/revisions.yaml, Own).
-    Whether it is withheld so is asked at each run, the read rows first, before the run's own scope
-    has landed or any copy is kept, so no local answer (a write's own run, a half split from its
-    parent) shows such a row: until the deployment's copy lands it loads. A read
-    row its first holder returns, a landed scope's held copy filed since that scope's last answer
-    landed, while each of its pages counts, probes nothing; any other costs two probes of its
-    memberships at most, and one no page lists the read of its own record, ending at the first such
-    row (principles.Cost).
-  from:
-    [
-      sync/pages.Held,
-      sync/pages.Unreturned,
-      sync/pages.CatchUp,
-      sync/remote.Watched,
-      principles.Convex,
-      principles.Deterministic,
-      principles.Cost,
-    ]
-
-Named:
-  rule: >-
-    A read by id of a hosted row the store does not hold, whether its id's mapping is known or was
-    kept past a release, or of a minted id that no replica the store keeps made and no mapping
-    names, refuses `EMBEDDED_UNHELD` offline and answers the deployment's copy online
-    (Throws), a query of the device alone, with no copy to show, loading until a held query returns
-    the row: no answer names a row a run read and did not return (sync/pages.yaml, Unreturned), so
-    the device cannot tell such a row from one gone, and `null` would say the row is gone. A query
-    holding its own result's copy answers that copy instead, offline as online (Unreturned). A row
-    this device's own pending write deleted reads absent. An indexed read runs on what the store
-    holds, as it does over rows no page ever listed.
-  from: [Unreturned, Throws, principles.Deterministic, principles.Typed]
-
-OwnWrites:
-  rule: >-
-    A device's own write reads back at once, online and offline, before the deployment's copy lands,
-    as a Convex optimistic update does, but, online and offline, in a result that holds a withheld
-    member its run does not match (Unreturned), which holds its last answer until the copy at or after the write lands,
-    its watch keeping its last answer meanwhile (Holds), so such a query and one whose rows the
-    store holds whole show different moments until then; and, online, in a page whose end has not
-    pinned, which loads until the deployment's copy of it lands (queries/pagination.yaml,
-    Unpinned), or whose copy its run reads other than, which keeps its last answer (Holds), or
-    whose formed subscription the store
-    holds no copy of, which loads until that copy lands (Call): its run reads only the rows other
-    pages hold and the device's own, as a Convex optimistic update finds no result of a query not
-    yet loaded to stand over; once the write settles the deployment's copy holds it, and a
-    write the deployment applied reads back only over the copy a watch holds, until its rows are
-    released (sync/pages.yaml, Applied): a watch holding none loads until the copy lands, since the
-    store has released part of the rows. A page the deployment refused holds no copy, and its
-    refusal stands until the deployment answers otherwise, as Convex sends nothing for a query that
-    fails again as it failed: a write reads back over a refusal answered before its commit until its
-    rows are released, as Convex's optimistic update holds until results reach the mutation, and the
-    refusal then answers; an applied write reads back over no refusal answered at or after its commit
-    (Refused). Its rows include a row it moved out of what the run reads, which the run no longer
-    names: a pending write, or one applied after the refusal and not yet released, to a table the
-    run reads by a range (whole, or through an index) reads back over a refusal that carries its
-    time, and a run so refused reads each such table whole, so each such write and each release runs
-    it again and the refusal answers once the last is released. The trade: a write to another row
-    of that table holds the refusal back too, until it is released; a row the run reads by id alone
-    counts only while the run reads it. Release takes every row due in the turn the last held page
-    answers, 256 to a store job, oldest first, and no event follows it, so a turn that left rows due
-    would leave a watch over them loading with nothing to end the wait; a run over a stream of
-    writes reads back fewer rows each turn until the refusal answers.
-  from: [Unreturned, Refused, sync/pages.Applied, principles.Convex, principles.Deterministic]
 
 Taken:
   rule: >-
@@ -367,59 +81,8 @@ Taken:
     answers do not yet hold, and the application lands each turn through the
     hold, which lets what it held go with the turn that takes its last, each subscriber hearing
     only its last answer. A mutation that never reached the core is counted back.
-  from: [OwnWrites, Landed, fields/base.Device, principles.NoLoss, principles.Events]
-
-Unsettled:
-  rule: >-
-    A row counts as changed while a write of this device to it is pending, whatever value it left, as
-    Convex invalidates a read on any write to the document it read, and changes again when that
-    write settles and when the release of its applied rows lets the row go (sync/pages.yaml,
-    Applied), whatever value each leaves it: a watch waiting on the write (OwnWrites, Unreturned)
-    runs again on each, though the deployment's row equals the document the device shows
-    (fields/base.yaml, Device). A watch waits on it while its last answer is no value, it keeps its
-    last answer while its last run loads (Holds), or its run answers over a refusal; one whose last
-    answer is a value of its own run does not run again when a release keeps the row unchanged,
-    since nothing it read moved.
-    A row the device neither changed since the deployment last answered it nor holds without a page
-    having projected it, such as one a release took or one never disclosed, is no write of its own.
-  from: [OwnWrites, Holds, fields/base.Device, principles.Convex]
-
-Overlay:
-  rule: >-
-    A run that read such a row, a field with this replica's unplaced record, or its own insert answers
-    over the deployment's copy and refusal, whether it builds a value around the row, reads what the
-    store cannot answer whole, or is a query the deployment refused that the write lets return; it
-    shows an edit only where its output's bytes differ. A row this device deleted leaves any list of
-    the copy that answers, whose end and cursor stand (OwnWrites); any other place of it reads what
-    the run returned there, the handler deciding what the row's absence reads as. A place inside a
-    list, or under no object of the run's, is one the run does not name, as is any place of a run
-    that threw: the copy cannot be read whole, and the watch waits as for one a field holds back
-    (Holds), offline the run answering.
-  from: [Unsettled, OwnWrites, Holds]
-
-Settled:
-  rule: >-
-    Once a write settles no older read replaces it: an open's or re-run's read from before the push's
-    commit is taken up only once results reach that commit. A watch's answer waits only on the push
-    its page waited on (sync/pages.yaml, Watch), the writes settled since answering over it until
-    released (OwnWrites).
-  from: [principles.Deterministic, mutations/settlement.Answered]
-
-Writer:
-  rule: >-
-    An open's or re-run's read held back by Settled again follows one push answered in the round trip
-    before it, so a writer pushing every round trip delays that read until its writes pause; a
-    watch's answer never waits on it (sync/pages.yaml, Watch).
-  from: [Settled]
-
-Behind:
-  rule: >-
-    A re-run's read held back by Settled leaves its page as the device held it and lands nothing of
-    it: the page is read again, ahead of every re-run already owed where it holds no rows,
-    since the deployment keeps nothing of it (sync/pages.yaml, Stateless), and no
-    re-run goes until the results reach the push that held it back, so a read is held back again
-    only by a push answered since (Writer), never by the same one.
-  from: [Settled, Writer, queries/pagination.Split, sync/pages.Stateless, principles.Events]
+  from:
+    [fields/base.Device, patterns.Settled, queries.Together, principles.NoLoss, principles.Events]
 
 Refused:
   rule: >-
@@ -471,180 +134,11 @@ Arguments:
       principles.Typed,
     ]
 
-StoreRefused:
-  rule: >-
-    A page answer the store refuses (a table or shape its bundle does not place, a payload the
-    protocol does not allow, a row it names that the device does not hold), an open's or a re-run's
-    alike, drops the page, and its entry reads it whole once: an entry's only
-    page opens again, and a page beside others (a half of a split) is held pending, its part
-    cleared so its query loads, and opened again as its own open (sync/pages.yaml, Owed). The store refuses a page with the
-    write it is part of, which lands nothing (sync/pages.yaml, Untaken): each other page of that
-    write is left as the store holds it and re-run, as a page of a write taken nothing of is, but
-    for one the answer opened or gave another span, which no earlier page stands for: it is held
-    pending beside the refused page, their parts cleared by one write, and read whole, so a store
-    closed at any point splices in no row a page never held and reads those pages again on
-    reopening. A page answer the device cannot decode is that page's refusal alone, as one the
-    store refuses, and the other answers of its transition land. A page the store
-    refuses after that whole re-read stays held with its part cleared, so its query loads, keeping
-    its rows, files and fields, and its watch reports the refusal once, since no change of the store
-    can make it holdable; its watch names no row. It is read whole again, by a re-run, only when its
-    watch answers other than what the store refused (an answer whose fingerprints and part are those
-    the store refused, changing nothing, is taken up as nothing, the page answering at its time for
-    an applied write's release (sync/pages.yaml, Applied), since its cleared part holds no result
-    the write answers over), the session reconnects, which runs every query again as Convex's client
-    does, or the store reopens, holding none of its fingerprints. A write of it carrying no row
-    failing, or the store failing in itself (its engine, instance, files, lease or clock, bytes of
-    its own it cannot decode, an assumption of its own that broke (errors/codes.yaml, Invariant),
-    a rollback it could not finish, or a commit of unknown outcome) rather
-    than refusing what it was handed, is the store's own failure, which ends the driver, as it does
-    for every write the driver stages.
-  from: [Refused, sync/pages.Applied, sync/replication.Terminal, principles.Events]
-
-Rerun:
-  rule: >-
-    A commit reaches the watches that read what it moved, by each row it wrote: the watches that read
-    the row, its table whole, or a window or point of an index its keys fall in. A job or file the
-    commit's effects write is a row of its system table, named by its id, so a `system.get` or
-    `getUrl` of another job or file does not run again; only the id mappings reach every watch that
-    read that table. So a write runs again the watches that read what it moved, never every reader
-    of its table.
-  from: [principles.Cost, principles.Deterministic]
-
-Fan:
-  rule: >-
-    The core runs one watch per provider and query request on every host, whatever its subscribers,
-    reading the deployment's copy while any asks for it and closing with the last, and runs and
-    encodes a changed answer once; one waiting for an install to route opens with the scope of the
-    subscribers it has by then.
-  from: [principles.Cost]
-
-Joined:
-  rule: >-
-    A subscriber asking for the deployment's copy that joins a store-only watch is handed loading, and
-    the next answer goes whole to every subscriber.
-  from: [Fan, Online]
-
 Publish:
   rule: >-
     Each answer leaves as one publication naming its subscribers, after every earlier commit's answers
     and before the settlement of any write that changed it, so hosts check nothing for staleness.
-  from: [mutations/settlement.Answered, Fan]
-
-Landed:
-  rule: >-
-    The core releases each client's answers, and the settlements behind them, at the end of a turn
-    where no watch of that client's owes a run (a watch is a client's through its subscribers, a
-    query call's own watch through its call): what a turn publishes to a client waits until one ends
-    so, in the order it came, and a query call's answer is its watch's last before then, so every
-    answer a turn hands a client is of one version of the store, and no client waits on another's
-    watches. A client that subscribes to a watch while it owes a run waits for that run as the
-    watch's other clients do, so it is handed no answer of a version before it and none of its
-    commits settles ahead of it. A commit's settlement waits only for the watches of its caller's
-    client that owe an answer for it or an earlier change; a commit the host made to the store
-    itself (an upload, a clear), which no client's call makes, waits for every watch that owes.
-    Each client's release is led by a `landed` effect naming
-    the landing the store stands at (fields/base.yaml, Landed) when it moved, and what that client
-    is handed before its next release by the one its last named; a host keeps the landing that
-    leads what it lands and names it in the mutations its client makes after (fields/base.yaml,
-    Device). A call no client made is settled behind whatever any client's waits. Once the store
-    has ended for good, closed or not reopened, no watch runs again and no landing is read: what
-    waits, and every settlement held for a run, leaves at once, unled (storage/close.md, Drained).
-  from: [Publish, Transition, principles.Deterministic]
-
-Learned:
-  rule: >-
-    A held watch shown the deployment's copy with no run of it (its copy landing or read from the
-    store as it opens, its files installed, its run's write released) then runs once over the store,
-    publishing nothing, only to learn what it reads, so on an idle device no watch is left to run on
-    every write (Rerun). A write, placement, release, admission or re-read before that run queues the
-    run that publishes in its place. A run that is still loading, that the copy forbids (Unreturned,
-    Upgraded) or that read a refused write's revision files what it read and runs over the copy again
-    once that is reached. A watch whose stand the device does not serve learns nothing and stays
-    reached by every write.
-  from: [Rebuilt, Rerun, principles.Cost, principles.Deterministic]
-
-Late:
-  rule: >-
-    A held page that already landed whose transition answer waits on its watch replacement, re-run,
-    push fence or id resolve (sync/pages.yaml, Watch, Echo) lands once that follow-up answers while
-    the transition's other pages land in their turn, and a page whose answer left a held text's row
-    ahead of its chunks stands so until the subscription that names the text again answers
-    (sync/pages.yaml, Restated). Meanwhile, the device online, a watch of that held page answers
-    nothing and its watch still owes its run, so the core releases none of its client's answers
-    (Landed), the other pages' answers included, until the follow-up answers or the page leaves,
-    which runs every such watch again over what the device holds: every answer of one transition
-    reaches the client at one version, as Convex's client lands a transition whole, never a list of
-    rows beside an outline or another page still naming the version before. The session that asked
-    the follow-up alone says when such a wait begins and ends, so a reconnect or a renewed token,
-    which leaves it asked, ends none; a session that replaces it begins with none, and offline none
-    holds, the store being the device's whole truth.
-  from:
-    [
-      Landed,
-      Transition,
-      sync/pages.Watch,
-      sync/pages.Echo,
-      sync/pages.Restated,
-      principles.Convex,
-      principles.Events,
-    ]
-
-Shared:
-  rule: >-
-    A publication's edits are from the answer each of its subscribers was handed last, the same for
-    all of them, and carry what they put in place of the answer, so what crosses to the host follows
-    what changed; the core finds them through the spans it kept of the answer handed last, walking of
-    the next only what differs past a compare of the bytes around it; every host lands them over that
-    answer: every part no edit reaches keeps its
-    identity, and a typed decode on iOS and Android reuses what it made of such a part, so what a
-    reader of the answer redoes follows what changed, not the answer's size. An answer is read-only
-    to the app: one it mutates in place is the base the next edits land over (owner, 2026-10-30).
-    A host whose subscribers of a publication all read its edits alone, as the worker's, keeps no
-    copy of the answer and lands nothing: it forwards the edits.
-  from: [Publish, principles.Cost]
-
-Ordered:
-  rule: >-
-    Every object of an answer, a watch's and a query call's alike, names its keys in ascending
-    UTF-8 order, as the deployment hands a plain Convex client a query's result: a key an edit adds
-    lands in that order, never after the keys the answer held.
-  from: [Shared, principles.Convex]
-  source:
-    - name: Convex
-      what: a returned value is a ConvexObject, a BTreeMap of its fields, packed as JSON in that order
-      url: https://github.com/get-convex/convex-backend/blob/bf3fac3588f3457fe2efdfa1a63302e556e9055e/crates/value/src/json/json_packed_value.rs
-
-Unheld:
-  rule: >-
-    A host's subscriber that cannot land a publication's edits (what they put fails to decode, an
-    edit misses its path, a file URL fails its swap), or holds no answer to land them over, hands
-    its listeners nothing for it, keeps what it showed, and tells the core once, which hands that
-    subscriber its watch's last answer whole at once, as one that joins is handed it. Edits several
-    subscribers share are landed over the answer of the first that holds it, so one that waits makes
-    no other drop them; one that waits takes what they land whole, and drops them when none holds
-    it; so a watch never stays on an error while its query answers, and nothing a failed landing
-    made is kept.
-  from: [Shared, principles.Deterministic, principles.Events]
-
-Transition:
-  rule: >-
-    The answers one turn of the core publishes reach their subscribers as one transition, as
-    Convex's client lands a server transition: on a JavaScript host a query's result changes only
-    when its transition lands, every query the transition reached holding its new result before
-    any listener hears, the optimistic updates run once for the transition, and a worker posts each
-    transition's answers to its page in one message, a turn still landing behind another's file
-    URLs included, with the landing and result of each call the turn told whose value names no
-    file and each mutation the turn took; on iOS and Android the turn's values are sent in one block on the main thread,
-    which then tells its calls' and commits' settlements, so the caller a settlement resumes names
-    the landing of the values it was handed (fields/base.yaml, Device), and any other settlement is
-    released once that block is queued, never waiting for the main thread to run it, so a main
-    thread blocked on one does not hold it; a block still queued once the store's close began
-    hands nothing. Two
-    watches over the same rows the store holds whole never show two states at once, and an insert's
-    settlement changes no row's `_id` in either (storage/ids.md, First); a result with a withheld
-    member its run does not match shows the deployment's last answer, so beside a watch that shows a write
-    it shows another moment (Unreturned).
-  from: [Publish, principles.Convex, principles.Deterministic]
+  from: [mutations/settlement.Answered, queries.Reruns]
 
 Urls:
   rule: >-
@@ -662,4 +156,4 @@ Urls:
     host gives a URL up only once every publication before was delivered, so no subscriber is
     handed or keeps showing a URL already given up, and none stays held that no open
     subscriber's answer names once every subscriber told the core what it owed.
-  from: [Publish, Fan, Unheld]
+  from: [Publish, queries.Reruns, queries.Delivered]

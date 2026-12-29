@@ -167,13 +167,6 @@ Truth:
     fields the later sync wins unless the handler reads and decides.
   from: [principles.Convex]
 
-Based:
-  rule: >-
-    A page arriving while a write of its row is queued, a delete among them, updates the row's base,
-    leaving the optimistic row, or its absence, until the mutation settles: the page is taken, never
-    read again for it, so the fields it discloses are held.
-  from: [mutations/settlement.Written]
-
 Inserts:
   rule: >-
     Per table the device's inserts take the run's in order: the settlement names each by the device's

@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Landed; docs/spec/sync/pages.yaml, Echo
+//! docs/spec/sync/peers.yaml, Landed; docs/spec/queries.yaml, Together
 
 use sequence::room::{Marks, Reference};
 use storage::room::{Unit, UnitLanded};

@@ -6,9 +6,9 @@ the device has taken it up, held it, or read the page again: one state union (`S
 total step (`step`), the machine the device's port (`crates/remote/src/driver/pages.rs`) is. The
 deployment answers the page's open (`docs/spec/sync/pages.yaml`: Watch, a refusal or the page's
 rows); the device sees its watch's latest answer against what the page holds (Watch: a watch
-naming another span is replaced; the push fence, Applied), fetches it and takes it up (Watch,
-Owed, Untaken; `docs/spec/queries/watches.yaml`, StoreRefused); the store lands the write, takes
-nothing of it, or refuses it (Untaken, StoreRefused).
+naming another span is replaced; the push fence, Applied), fetches it and takes it up (Watch;
+`docs/spec/patterns.yaml`, Contained); the store lands the write, takes
+nothing of it, or refuses it.
 
 An event a state does not take changes nothing and does nothing, as a stale answer the lane's
 table of watches drops.
@@ -40,9 +40,10 @@ inductive Seen where
 deriving DecidableEq, Repr
 
 /-- What a fetched answer names against the page, in the order the device compares
-(watches.yaml, StoreRefused; Owed; Watch): the rows and part the store refused of the page; other
-rows than those, the store having refused the page; what the page holds (for a refusal: a refusal
-the page holds owed, reported again only for another reason); or anything else. -/
+(`docs/spec/patterns.yaml`, Contained; `docs/spec/sync/pages.yaml`, Watch): the rows and part the
+store refused of the page; other rows than those, the store having refused the page; what the page
+holds (for a refusal: a refusal the page holds owed, reported again only for another reason); or
+anything else. -/
 inductive Names where
   | refused
   | refusal
@@ -86,7 +87,7 @@ inductive State where
   | rewatch
   /-- It is to be read again. -/
   | rerun
-  /-- An answer taken up: its write is queued (Untaken). -/
+  /-- An answer taken up: its write is queued. -/
   | staged
 deriving DecidableEq, Repr
 
@@ -98,14 +99,14 @@ inductive Effect where
   | unrefuse
   /-- Its watch took the answer. -/
   | took
-  /-- Its part is no longer live (queries/pagination.yaml, Complete). -/
+  /-- Its part is no longer live. -/
   | lapse
   | rerun
   /-- The watch answered what the page holds. -/
   | held
   /-- The watch answered what the store holds of its refused page. -/
   | stands
-  /-- Its refusal is reported again, when its reason is another (Owed). -/
+  /-- Its refusal is reported again, when its reason is another. -/
   | report
   /-- The subscription's answer is settled. -/
   | settle
@@ -119,7 +120,7 @@ inductive Effect where
   | refusal
 deriving DecidableEq, Repr
 
-/-- docs/spec/sync/pages.yaml, Watch, Owed; docs/spec/queries/watches.yaml, StoreRefused: an
+/-- docs/spec/sync/pages.yaml, Watch; docs/spec/patterns.yaml, Contained: an
 answer that changes nothing the page holds is held; a refused page's answer naming its refused rows
 stands, any other reads it again. -/
 def taken : Answer → Names → State × List Effect

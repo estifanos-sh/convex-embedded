@@ -1,3 +1,4 @@
+import type { Loads } from "../../../../docs/spec/queries.yaml";
 import type {
   Table,
   Types,
@@ -5,10 +6,9 @@ import type {
   Performed,
   Governed,
 } from "../../../../docs/spec/runtime/calls.yaml";
-import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Holder } from "../../../../docs/spec/sync/auth/claims.yaml";
-/** {@link Table}, {@link Types}, {@link Exchange}, {@link Performed}, {@link Governed}, {@link Online}, {@link Judge}, {@link Holder} */
+/** {@link Table}, {@link Types}, {@link Exchange}, {@link Performed}, {@link Governed}, {@link Loads}, {@link Judge}, {@link Holder} */
 export const BINDING_DECLARATION = {
   types: {
     Scalar: {

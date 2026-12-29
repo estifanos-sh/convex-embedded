@@ -151,7 +151,7 @@ impl Txn<'_> {
                 if !tables.iter().any(|table| table == minted.table) {
                     return Ok(None);
                 }
-                // docs/spec/storage/ids.md, First, Unlanded
+                // docs/spec/storage/ids.md, First; docs/spec/patterns.yaml, Absent
                 if self.id_read(minted.table, id)?.is_none()
                     && self.lineage_read(minted.table, id)?.is_none()
                 {

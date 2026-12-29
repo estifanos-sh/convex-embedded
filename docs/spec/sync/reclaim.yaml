@@ -34,7 +34,7 @@ Rotate:
     moved, and its rows await their entries under the retired writer: a feed settles or refuses a
     held row by the writer and counter the row names, whichever writer the store holds, so no
     answered record holds the rotation, which a field no page watches would hold until a page is
-    subscribed again (sync/push.yaml, Settles). A moved row can name an id a Reclaimed record
+    subscribed again (patterns.yaml, Settled). A moved row can name an id a Reclaimed record
     minted, which on the deployment the copy's row at that writer and clock mints, past what the
     moved row's frontier names (fields/merge.yaml, Rooted). Its answer files the deployment's row
     unchanged at the moved row's own place, and a rebuild folds it once its frontier and each

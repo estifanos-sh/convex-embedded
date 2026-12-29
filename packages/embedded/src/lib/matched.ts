@@ -1,6 +1,6 @@
 import { Value } from "../client/value";
 import type { Handed } from "./returned";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Disclosed } from "../../../../docs/spec/queries.yaml";
 import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Installed} */
@@ -8,7 +8,7 @@ const KEYS = Object.keys;
 const OWN = Object.hasOwn;
 const CREATE = Object.create;
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 interface Candidate<R> {
   readonly row: R;
   readonly fields: Record<string, unknown>;
@@ -16,7 +16,7 @@ interface Candidate<R> {
   added: boolean;
 }
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 export class Matched<R extends Handed> {
   readonly #documents: Record<string, Candidate<R>> = CREATE(null);
   readonly #revisions: Record<string, Candidate<R>> = CREATE(null);
@@ -40,7 +40,7 @@ export class Matched<R extends Handed> {
     return this.#returned;
   }
 
-  /** {@link Unreturned} */
+  /** {@link Disclosed} */
   visit(held: Record<string, unknown>): void {
     this.#match(held, this.#documents, OWN(held, "_id") ? held._id : undefined);
     this.#match(held, this.#revisions, OWN(held, "revId") ? held.revId : undefined);

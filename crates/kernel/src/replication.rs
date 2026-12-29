@@ -765,7 +765,7 @@ impl Open {
                 .as_ref()
                 .map_or_default(|pending| pending.uploads);
             let uploads = tick.pending.as_ref().map(|pending| pending.uploads);
-            // docs/spec/runtime/kernel.yaml, Supervised; docs/spec/runtime/dispatch.yaml, Formed
+            // docs/spec/runtime/kernel.yaml, Supervised; docs/spec/queries.yaml, Created
             let began = before == 0 && uploads.is_some_and(|uploads| uploads > 0);
             let settled = uploads.is_some_and(|uploads| uploads < before);
             self.watches.remote(

@@ -1,12 +1,12 @@
 import { hostedError } from "../../lib/error";
 import { Paged } from "../../server/paged";
 import type { HeldAnswer, HeldVerdicts } from "./answers";
+import type { Settled } from "../../../../../docs/spec/patterns.yaml";
 import type { Reminted, Resend } from "../../../../../docs/spec/mutations/admission.yaml";
-import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const LETTER = { applied: "a", reminted: "m", replaced: "r", refused: "x" } as const;
 
-/** {@link Verdicts} {@link Resend} */
+/** {@link Settled} {@link Resend} */
 export class Judged {
   static encode(this: void, held: readonly HeldAnswer[]): HeldVerdicts {
     let each = "";

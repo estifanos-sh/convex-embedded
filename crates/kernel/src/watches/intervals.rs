@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Readers
+//! docs/spec/queries.yaml, Reruns
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -10,14 +10,14 @@ use crate::handlers::tracker::ReadWindow;
 
 use super::readers::Reader;
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 pub(super) struct Filed {
     pub(super) reader: Reader,
     pub(super) at: usize,
     pub(super) window: Arc<ReadWindow>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 type Seat<'a> = (&'a End, Reader, usize);
 
 impl Filed {
@@ -35,7 +35,7 @@ struct Node {
     filed: Filed,
     left: Option<Box<Node>>,
     right: Option<Box<Node>>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     reach: Arc<ReadWindow>,
 }
 
@@ -49,7 +49,7 @@ impl Intervals {
         self.root.is_none()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn add(&mut self, filed: Filed) {
         let node = Box::new(Node {
             reach: Arc::clone(&filed.window),
@@ -64,7 +64,7 @@ impl Intervals {
         self.root = remove(self.root.take(), seat);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn stab<'a>(&'a self, key: &[ColValue], found: &mut dyn FnMut(&'a Filed)) {
         if let Some(root) = self.root.as_deref() {
             visit(root, key, found);
@@ -91,7 +91,7 @@ fn visit<'a>(node: &'a Node, key: &[ColValue], found: &mut dyn FnMut(&'a Filed))
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 const fn mix(seat: u32) -> u32 {
     let mixed = (seat ^ (seat >> 16)).wrapping_mul(0x045d_9f3b);
     mixed.wrapping_mul(0x045d_9f3b) ^ (mixed >> 16)

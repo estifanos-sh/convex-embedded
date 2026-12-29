@@ -26,7 +26,7 @@ were dropped is never applied: a handler that left it is retracted; a field of a
 earlier record's correction in its run whose ops `S` refuses when they are admitted again at its
 judge is refused with the code that check refuses with, as preparing refuses it
 (`docs/spec/fields/lineage.yaml, Respelled`); its answer names its
-verdicts up to the last that is not applied (`docs/spec/fields/merge.yaml, Verdicts`). A record that did not run, or whose refusal the call
+verdicts up to the last that is not applied (`docs/spec/patterns.yaml`, Settled). A record that did not run, or whose refusal the call
 drops, is prepared again from its arrival, its call carrying it alone (`docs/spec/sync/push.yaml,
 Batch`).
 
@@ -203,7 +203,7 @@ inductive Effect where
   | reject (c : Code) (k : Cause)
 deriving DecidableEq, Repr
 
-/-- docs/spec/fields/merge.yaml, Verdicts: the verdicts up to the last that is not applied. -/
+/-- docs/spec/patterns.yaml, Settled: the verdicts up to the last that is not applied. -/
 def trim (vs : List Verdict) : List Verdict :=
   (vs.reverse.dropWhile (· == .applied)).reverse
 

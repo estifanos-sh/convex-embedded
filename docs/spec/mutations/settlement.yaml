@@ -36,32 +36,9 @@ Logged:
 Answered:
   rule: >-
     When a write resolves, every subscribed watch it changed, save one held to the deployment's answer
-    (queries/watches.yaml, Unreturned), has answered at or after it and no older answer follows, on
+    (queries.yaml, Offline), has answered at or after it and no older answer follows, on
     every runner, a browser leader's followers included.
   from: [principles.Deterministic]
-
-Written:
-  rule: >-
-    An applied answer carries, of the rows the deployment's run wrote, those it inserted, those it
-    replaced without reading them, whose bodies the mutation itself wrote whole, and those it deleted,
-    none other: a row it patched, read or not, or read and replaced, may hold what no query of this
-    device returned, so it is withheld and answered by nothing, as Convex answers a mutation with
-    its value alone (sync/pages.yaml, Unreturned). Each carried row, a collaborative-only write's
-    plain fields and each moved field's ref and seq beside the record's `follow` included, settles
-    over the row the push wrote in the settling transaction, whether the device minted that row's id
-    or holds it under its hosted id, unless a later local write stands on the row, so a row the run deleted leaves the device and is never restored
-    from the deployment's last answer before it. A row the push wrote that the answer does not
-    carry keeps the device's write until it is released (sync/pages.yaml, Applied), then takes the
-    deployment's last answer.
-  from:
-    [
-      Answered,
-      sync/pages.Applied,
-      sync/pages.Unreturned,
-      principles.NoLoss,
-      principles.Deterministic,
-      principles.Reach,
-    ]
 
 Urls:
   rule: >-

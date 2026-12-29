@@ -41,12 +41,10 @@ export type {
 import type { Transition } from "../lib/transition";
 import type { Signed } from "../../../../docs/spec/runtime/client.yaml";
 import type {
-  Fan,
   Publish,
   RefusalCodes,
   Taken,
   Thrown,
-  Unheld,
   Urls,
 } from "../../../../docs/spec/queries/watches.yaml";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
@@ -295,10 +293,9 @@ export interface WatchHandler {
 
 /** {@link Settled} {@link Publish} */
 export interface WatchSurface {
-  /** {@link Watch} {@link Fan} */
+  /** {@link Watch} */
   open(handler: WatchHandler, provider: number, request: CallRequest, hosted: boolean): number;
   close(watch: number): void;
-  /** {@link Unheld} */
   unheld(watch: number): void;
   /** {@link Urls} */
   shown(watch: number, owed: number): void;

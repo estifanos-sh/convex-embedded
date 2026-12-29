@@ -143,14 +143,12 @@ pub(crate) fn filed(file: &File, depth: usize) -> usize {
         )
 }
 
-/// docs/spec/runtime/dispatch.yaml, Ends
 #[derive(Clone, Debug)]
 pub(crate) struct End {
     pub(crate) key: Vec<ColValue>,
     pub(crate) side: i8,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Ends
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interval {
     pub(crate) lower: End,
@@ -202,7 +200,6 @@ impl End {
         side: 1,
     };
 
-    /// docs/spec/runtime/dispatch.yaml, Ends
     pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
         let parts = self.key.iter().enumerate();
         parts
@@ -212,10 +209,8 @@ impl End {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Ends
 type Spans = BTreeMap<End, End>;
 
-/// docs/spec/runtime/dispatch.yaml, Ends
 fn joined(spans: &mut Spans, interval: &Interval) -> usize {
     let (mut lower, mut upper) = (interval.lower.clone(), interval.upper.clone());
     let start = spans
@@ -242,25 +237,25 @@ fn joined(spans: &mut Spans, interval: &Interval) -> usize {
 
 type Named<V> = hashbrown::HashMap<String, V, FxBuildHasher>;
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Proves {
     Whole,
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     Unmet,
     Nothing,
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 enum Met {
     Free(FxHashSet<String>),
     Written,
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 type Alone<'a> = &'a mut dyn FnMut((&str, &str), Option<&ColValue>) -> Result<bool, StorageError>;
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 #[derive(Clone, Default)]
 pub(crate) struct Walked(Named<Named<Spans>>);
 
@@ -291,7 +286,7 @@ impl Walked {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) fn within(&self, base: &Self, alone: Alone<'_>) -> Result<bool, StorageError> {
         let walked = self.each().flat_map(|(at, spans)| {
             let base = base.0.get(at.0).and_then(|indexes| indexes.get(at.1));
@@ -567,9 +562,9 @@ pub(crate) struct Bounds {
     pub(crate) returned: fn(&str, &[u8]) -> Result<(), Fault>,
     /// docs/spec/runtime/limits/transactions.yaml, Carried
     arguments: usize,
-    /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries.yaml, Paged
     pub(crate) documents: usize,
-    /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries.yaml, Paged
     pub(crate) bytes: usize,
     metric: fn(Metric) -> u64,
     /// docs/spec/runtime/engine.yaml, Port
@@ -1058,7 +1053,7 @@ pub(crate) struct Meter {
     mode: Mode,
     points: Named<hashbrown::HashSet<String, FxBuildHasher>>,
     spans: Walked,
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     walked: Walked,
     proved: Walked,
     met: Met,
@@ -1556,12 +1551,12 @@ impl Meter {
         self.tally.counts.charge(&[(Metric::DatabaseQueries, load)])
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) fn walked(&mut self) -> (Walked, Walked) {
         (mem::take(&mut self.walked), mem::take(&mut self.proved))
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) fn meet(
         &mut self,
         table: &str,
@@ -1595,7 +1590,7 @@ impl Meter {
         self.tally.counts.charge(&[(Metric::DatabaseQueries, 1)])
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) fn walk(
         &mut self,
         table: &str,

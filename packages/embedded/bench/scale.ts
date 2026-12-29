@@ -1278,11 +1278,11 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
 /**
  * While a web space grows (its bulk fill and its seed, plain Convex's list held beside the demo's):
  * each side's runs, the documents they read and the most one run read, and the runs that failed.
- * The held page splits as plain Convex's hook does (queries/pagination.yaml, Split), so red where
+ * The held page splits as plain Convex's hook does (docs/spec/queries.yaml, Paged), so red where
  * one pull run reads more than twice what plain's most expensive run does, or any fails; red where,
  * between one fill and the next, the held list's most expensive page read is more than twice
  * plain's, or the first held read after the first fill reads less than half of plain's, which
- * Convex's journal pins to the fill (queries/pagination.yaml, Journal); and red where any pull
+ * Convex's journal pins to the fill; and red where any pull
  * redacted an error (docs/spec/errors/redaction.yaml, Always).
  */
 /** A device's pull: `embedded:pull`, or a page's read (docs/spec/sync/pages.yaml, Transport). */
@@ -2874,7 +2874,7 @@ const devicesAxis = async (size: number): Promise<void> => {
   }
   await owner.ask("drop", { tag: "pages" });
   writeFileSync(join(OUT, `devices-${size}-spans.json`), JSON.stringify(spans, null, 2));
-  // docs/spec/queries/pagination.yaml, Journal: a device whose socket drops subscribes its page again with the
+  // : a device whose socket drops subscribes its page again with the
   // journal Convex handed it, so a page edited past its end meanwhile moves in above and the end
   // stays, as Convex's own client's page does.
   const [one] = devices;
@@ -3862,7 +3862,7 @@ interface Shape {
   };
   read?: "page" | "rerun" | "get";
   /** The rows it reads hold no collaborative text, so its read needs nothing of the component
-   * (docs/spec/sync/pages.yaml, Sealed). */
+   *. */
   bare?: true;
   /** How many rows of its page hold a text nobody edited since its insert, which carries no version
    * entry (docs/spec/fields/merge.yaml, Versioned); every row where absent. */
@@ -4047,7 +4047,7 @@ const SHAPED_PAGE = 100;
 /**
  * The ms within which a writer's own watch shows a keystroke that waited on no network. The
  * bench's bound, no number of the specification: an own write reads back at once
- * (docs/spec/queries/watches.yaml, OwnWrites), a few ms here, and the rest is a loaded machine's.
+ * (docs/spec/patterns.yaml, Settled), a few ms here, and the rest is a loaded machine's.
  */
 const OWN_MS = 20;
 /** Calls of each write shape measured under the call stamps a size. */
@@ -4543,7 +4543,7 @@ const shapesAxis = async (size: number): Promise<void> => {
         });
         if (arm === "device") {
           // The same pages, dropped, opened again offline: each answered from the store, which keeps
-          // what a dropped page listed (docs/spec/queries/watches.yaml, Upgraded), and checked to list
+          // what a dropped page listed (docs/spec/queries.yaml, Proved), and checked to list
           // every row its seed wrote.
           await owner.ask("unplug");
           const short: number[] = [];
@@ -4658,8 +4658,8 @@ const shapesAxis = async (size: number): Promise<void> => {
      * answered, each the text the writer's own watch shows with one mark more. Two rows, each a
      * gate of its own: red unless the deployment's text keeps every mark, and red unless the
      * writer's own watch showed each within {@link OWN_MS} of its call. A device's own write reads
-     * back at once, online, before the deployment's copy lands (docs/spec/queries/watches.yaml,
-     * OwnWrites), so no keystroke waits on the network and none is written from a text lacking
+     * back at once, online, before the deployment's copy lands (docs/spec/patterns.yaml,
+     * Settled), so no keystroke waits on the network and none is written from a text lacking
      * the one before it. The paragraph typed into opens with a character outside the basic plane,
      * which a device and a deployment counting a chunk's length in different units would hash
      * apart (docs/spec/fields/log.yaml, Issued). With `beside`, another writer types into another

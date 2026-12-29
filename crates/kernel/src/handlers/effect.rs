@@ -17,7 +17,7 @@ pub(crate) enum Input<'a> {
     Call {
         runner: Runner,
         request: Request<'a>,
-        /// docs/spec/queries/watches.yaml, Rebuilt
+        /// docs/spec/queries.yaml, Proved
         given: Option<Value>,
     },
     /// docs/spec/runtime/kernel.yaml, Awaited
@@ -118,7 +118,7 @@ pub(crate) enum Wrote {
     Effect,
     Run {
         pushed: Option<String>,
-        /// docs/spec/queries/watches.yaml, Stood
+        /// docs/spec/queries.yaml, Shown
         queued: Option<storage::CommitSeq>,
         removed: Vec<(String, Value)>,
         moved: Vec<(String, String, Value)>,

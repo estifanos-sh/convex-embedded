@@ -20,10 +20,6 @@ Rerank:
     a mutation a taken row that does not stand is `EMBEDDED_INVARIANT`.
   from: [Queue, principles.Deterministic]
 
-Watch:
-  rule: A watch of a search runs again on every write to its table.
-  from: [principles.Convex]
-
 Committed:
   rule: >-
     A vector search answers the store as last committed, every write before it seen, the action's

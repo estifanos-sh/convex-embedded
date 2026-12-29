@@ -26,7 +26,7 @@
 //!   that page was trashed or deleted, the deployment refused its insert, its reader left or was
 //!   removed from its space, the watch stood in another account, or an emptying of the device's
 //!   store took the row and it has not shown it since
-//!   (docs/spec/queries/watches.yaml, `OwnWrites`);
+//!   (docs/spec/patterns.yaml, Settled);
 //! - **agreed**: a page view, one release of one client, lists each block once across its levels,
 //!   each level in its index's order; **landed**, so at the end of every core turn, and no block a
 //!   release listed missing from the next unless the world took it away;
@@ -37,7 +37,7 @@
 //! - **ran**: no device's core ends in a turn of its host, where only an act that ends a store
 //!   ends one (docs/spec/runtime/calls.yaml, Ended, Terminal);
 //! - **restated**: the documents each page subscription of a device brought it, held and new, stay
-//!   within three times those it brought new (docs/spec/sync/pages.yaml, Restated);
+//!   within three times those it brought new;
 //! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
 //!   core asked before the last was answered, and no frame leaves a device while its host's last
 //!   marker write was refused (docs/spec/storage/durability.md, Marker);
@@ -737,7 +737,7 @@ pub(super) enum Act {
         tear: Tear,
         /// The commit types into this block instead of making a page: a whole frame's success never
         /// reaches the device while its view of the block shows the text before it
-        /// (docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml, Landed).
+        /// (docs/spec/storage/end.md, Watches; docs/spec/queries.yaml, Together).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         block: Option<usize>,
     },
@@ -5954,7 +5954,7 @@ impl Rooms {
 
     /// The co-member row device `at` taps Remove on in its Share sheet of `space`, as the app
     /// offers it only there: the sheet's `members:list` watched and the world settled, so the
-    /// device holds the row its run deletes (docs/spec/sync/pages.yaml, Unreturned;
+    /// device holds the row its run deletes (docs/spec/queries.yaml, Disclosed;
     /// docs/spec/sync/keys.yaml, Added). None while the sheet lists no such row, as a sheet still
     /// loading offers no Remove.
     fn sheeted(
@@ -6368,8 +6368,8 @@ impl Rooms {
     }
 
     /// [`Act::Uncut`]'s keystroke into `block`: a whole frame's success never reaches device `at`
-    /// while its view shows the text before it, loading allowed (docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml,
-    /// Landed).
+    /// while its view shows the text before it, loading allowed (docs/spec/storage/end.md, Watches;
+    /// docs/spec/queries.yaml, Together).
     fn uncut_typed(&mut self, at: usize, tear: Tear, block: usize) -> Result<(), String> {
         let peer = self.world.peer_mut(at)?;
         let kept = peer.driven.settles.replace(Vec::new());
@@ -6443,7 +6443,7 @@ impl Rooms {
 
     /// Each level device `at`'s view of `page` reads, as its core had released them after its
     /// first `upto` publications: a level still loading a page lists the prefix it loaded
-    /// (docs/spec/queries/pagination.yaml, Provisional), and is whole once every page answered and
+    /// (docs/spec/queries.yaml, Paged), and is whole once every page answered and
     /// the last answered that none follow.
     fn levels(&self, at: usize, page: usize, upto: usize) -> Option<Vec<Level>> {
         let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
@@ -7186,7 +7186,7 @@ impl Rooms {
                     },
                 )?;
                 // A device's own write reads back at once, online and offline
-                // (docs/spec/queries/watches.yaml, OwnWrites), and a dismiss held behind a waiting
+                // (docs/spec/patterns.yaml, Settled), and a dismiss held behind a waiting
                 // call has not run yet (docs/spec/runtime/kernel.yaml, Loaded).
                 let held = self.pending.iter().any(|pending| {
                     pending.at == at
@@ -12826,7 +12826,7 @@ impl Rooms {
 
     /// Whether device `at`'s search palette lists what the deployment answers the same search
     /// (**searched**, docs/spec/search/parity.yaml): at a quiet, its copy of the deployment's
-    /// answer, run again on each write to the table (search/consistency.yaml, Watch); offline,
+    /// answer, run again on each write to the table (docs/spec/queries.yaml, Reruns); offline,
     /// once it answers, its own ranking ([`Ranked::Own`]) of the rows the deployment holds, in
     /// Convex's order (search/rank.yaml) while the deployment stands at its version and the device
     /// has made no call.
@@ -13303,8 +13303,8 @@ impl Rooms {
 
     /// Whether device `at`'s view of `page`, one release of one client, lists each block once
     /// across every level and page it loaded, and each level in the order its index keeps it, by
-    /// `order` and then `_creationTime` (docs/spec/queries/watches.yaml, Landed;
-    /// docs/spec/queries/pagination.yaml, Provisional), as its core had released it after its first
+    /// `order` and then `_creationTime` (docs/spec/queries.yaml, Together;
+    /// docs/spec/queries.yaml, Paged), as its core had released it after its first
     /// `upto` publications: what it found where not.
     fn agreed(&self, at: usize, page: usize, upto: usize) -> Option<String> {
         let levels = self.levels(at, page, upto)?;
@@ -13460,7 +13460,7 @@ impl Rooms {
     }
 
     /// What each page subscription of this history's devices brought stays within three times what
-    /// it brought new (**restated**; docs/spec/sync/pages.yaml, Restated).
+    /// it brought new (**restated**).
     fn restated() -> Option<String> {
         remote::restated::outweighed().map(|(held, lacked)| {
             format!(
@@ -13925,8 +13925,8 @@ impl Rooms {
 
     /// Whether each view, at the end of every core turn the step took, agreed (**landed**): a
     /// transition's pages land in one turn and a held field of a landed row a turn later, so a
-    /// release between them shows one transition at two versions (docs/spec/queries/watches.yaml,
-    /// Late, Landed). What it found where one did not.
+    /// release between them shows one transition at two versions (docs/spec/queries.yaml,
+    /// Together). What it found where one did not.
     fn landed(&mut self) -> Option<String> {
         for at in 0..DEVICES {
             let turns = self
@@ -14034,7 +14034,7 @@ impl Rooms {
     /// ([`Self::reverting`]), or the deployment no longer holding it): a block a release showed
     /// leaves only once a release shows its removal or its move, never while one page of a
     /// transition has landed and another stands at the version before (principles.Deterministic;
-    /// docs/spec/queries/watches.yaml, Landed), or, out of the deployment's reach, the block is
+    /// docs/spec/queries.yaml, Together), or, out of the deployment's reach, the block is
     /// one the device's emptied store replays (docs/spec/storage/outbox.md, Hidden). What it found
     /// where one vanished.
     fn vanished(&mut self, at: usize, page: usize, upto: usize, online: bool) -> Option<String> {
@@ -14484,7 +14484,7 @@ pub(super) fn backup(path: &Path, restore: bool) -> Result<(), String> {
 }
 
 /// `request` made as `provider`, as a host makes a watch of its client's
-/// (docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan).
+/// (docs/spec/runtime/kernel.yaml, Subscribed).
 fn stood(provider: u32, request: CallRequest) -> CallRequest {
     CallRequest {
         stand: Stand::Provider { provider },

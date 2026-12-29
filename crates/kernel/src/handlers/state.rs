@@ -45,7 +45,6 @@ pub(crate) struct State {
 
 /// docs/spec/runtime/handlers.yaml, Owned, Action
 pub(crate) enum Call {
-    /// docs/spec/runtime/dispatch.yaml, Pinned
     Query(Pins),
     Mutation(Box<Mutation>),
     Action,
@@ -111,7 +110,7 @@ pub(crate) struct Frame {
     reason = "docs/spec/runtime/dispatch.yaml, Nested"
 )]
 pub(crate) enum Mode {
-    /// docs/spec/queries/pagination.yaml, Single
+    /// docs/spec/queries.yaml, Paged
     Query {
         paged: bool,
         /// docs/spec/runtime/meta.yaml, Stale
@@ -159,7 +158,7 @@ pub(crate) struct ReadState {
     pub(crate) fetched: FxHashSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) hosted: FxHashMap<String, usize>,
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(crate) snapshot: Option<i64>,
 }
 
@@ -186,7 +185,7 @@ pub(crate) struct Keyed<T> {
     pub(super) items: Vec<T>,
     pub(super) first: FxHashMap<Arc<str>, usize>,
     pub(super) firsts: Vec<Arc<str>>,
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(super) placed: storage::Placed,
 }
 
@@ -210,25 +209,23 @@ pub(crate) struct Buffer {
     pub(crate) handed: runtime::Handed,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Pinned, Copied
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) enum Ends {
     #[default]
     Unpinned,
     Copied(Arc<str>),
-    /// docs/spec/queries/pagination.yaml, Pin
+    /// docs/spec/queries.yaml, Paged
     Range,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Pinned
 #[derive(Default, Clone)]
 pub(crate) struct Pins {
     pub(crate) ends: Ends,
-    /// docs/spec/queries/pagination.yaml, Split
+    /// docs/spec/queries.yaml, Paged
     pub(crate) split: Split,
 }
 
-/// docs/spec/queries/pagination.yaml, Split
+/// docs/spec/queries.yaml, Paged
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Split {
     pub(crate) status: Option<String>,

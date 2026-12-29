@@ -191,8 +191,8 @@ Positioned:
     sorting before the entry's next page. The entry's result is every page's part in position
     order. A later page continues a held one at its continue cursor while it is not done, or after
     the row its last item is, each found by one lookup; the cursor, not the items, says where a
-    page ends (sync/pages.yaml, Stand).
-  from: [sync/pages.Stand, sync/pages.Order, queries/pagination.Provisional, principles.Cost]
+    page ends.
+  from: [sync/pages.Order, queries.Paged, principles.Cost]
 
 Later:
   rule: >-
@@ -206,18 +206,18 @@ Later:
     which none of those answers is owed, and then refuses each other page for which none is, the
     pages just opened counted as owed. A waiting page is itself an answer the device is owed
     (sync/driver.yaml, Heard).
-  from: [Positioned, sync/pages.Order, sync/pages.Stand, principles.Events, principles.Cost]
+  from: [Positioned, sync/pages.Order, queries.Paged, principles.Events, principles.Cost]
 
 Strayed:
   rule: >-
     An open later page, asked or held, is refused (Orphaned) in the turn the last page of its
     list holding the deployment cursor it was sent comes to stop at another cursor or at none: by
-    an answer, as one with no journal may (queries/pagination.yaml, Journal), by the deployment's
+    an answer, as one with no journal may, by the deployment's
     refusal of it, by the driver dropping it to read it again, or by this rule. A page holds the
     cursor it stops at while a scope of this session names it, unless it was itself sent that
     cursor: a page its application closes (sync/pages.yaml, Held) holds none from then and
     refuses none, as one its halves replace does.
-  from: [Later, sync/pages.Held, queries/pagination.Journal, principles.Deterministic]
+  from: [Later, sync/pages.Held, queries.Paged, principles.Deterministic]
 
 Refusals:
   rule: >-
@@ -229,13 +229,7 @@ Refusals:
     a reconnect, never on a clock. Each entry whose first page landed is reported, so a host
     holding it anew learns its retained result is the deployment's copy again.
   from:
-    [
-      sync/pages.Withheld,
-      sync/pages.Owed,
-      queries/watches.StoreRefused,
-      principles.Events,
-      principles.Typed,
-    ]
+    [sync/pages.Withheld, queries.Paged, patterns.Contained, principles.Events, principles.Typed]
 
 Watched:
   rule: >-
@@ -245,7 +239,7 @@ Watched:
     newest push the deployment answered waits until the results reach that push. Each page's
     currency (unread since it opened, read at a deployment time and behind, or current) is
     counted, so the deployment time every held page has answered at or after is a lookup.
-  from: [sync/pages.Watch, sync/pages.Applied, queries/watches.Settled, principles.Cost]
+  from: [sync/pages.Watch, sync/pages.Applied, queries.Shown, principles.Cost]
 
 Staged:
   rule: >-
@@ -258,7 +252,7 @@ Staged:
     turn. A page write lost to a crash fences replay until the scope is written and every held
     query's page has landed again. A page's rows are authoritative as of the snapshot it was read
     at, so a settlement committed later wins in the store.
-  from: [sync/pages.Untaken, sync/pages.Echo, storage/durability.Savepoint, principles.NoLoss]
+  from: [storage/durability.Savepoint, queries.Together, principles.NoLoss]
 
 Batched:
   rule: >-
@@ -292,10 +286,10 @@ Settled:
   from:
     [
       sync/push.Answered,
-      sync/push.Settles,
       sync/push.Lost,
       mutations/settlement.Outcomes,
       errors/redaction.Redacted,
+      patterns.Settled,
     ]
 
 Stepped:
@@ -326,7 +320,7 @@ Transited:
     The held fields' `status` and `markers` reads are held open on `embedded:pull` as the held state
     names them: a read it stops naming closes, and one whose arguments change goes as a fresh
     subscription. Every answer that moved since the last turn, with the texts the turn's pages
-    brought (sync/pages.yaml, Brought) and the pairs the page answers named of held fields' rows,
+    brought and the pairs the page answers named of held fields' rows,
     is one transition landed in one store pass, none where nothing moved; each admission a markers
     read answered is cached, and a status answer of a writer whose admission moved is answered
     again; a status answer of a writer's record waits unread while that writer's markers read
@@ -335,7 +329,7 @@ Transited:
     (sync/reclaim.yaml, Ahead), so a rotation asks the retired writer's. A turn reads a held
     field's place and hosted row once, and only while no held page returns the row it is filed
     under.
-  from: [fields/merge.Holds, sync/pages.Brought, sync/reclaim.Ahead, principles.Cost]
+  from: [fields/merge.Holds, sync/reclaim.Ahead, queries.Together, principles.Cost]
 
 Keyless:
   rule: >-

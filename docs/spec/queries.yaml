@@ -1,0 +1,92 @@
+# Queries: what a query, a watch, a paginated read and `db.system` show, online and offline.
+
+Shown:
+  rule: >-
+    A watch's answer is one run of its handler: the deployment's over one version of its data, or the
+    device's own over what its store holds with every undecided write. It changes only when the data
+    or the writes under it do, and never goes back to an older version than it has shown.
+  from: [principles.Deterministic, patterns.Settled]
+
+Proved:
+  rule: >-
+    In reach, the device's own run answers a replicated query only where every row and range it read
+    is one a current answer of the deployment's returned whole, current being of a query watched now
+    and answered on this connection, or one that can hold only the device's own rows: a local table,
+    or what it wrote and the deployment has not answered. Elsewhere the answer is the deployment's,
+    which shows a write of this device once its answer at or after that write lands.
+  from: [principles.Deterministic, Shown, Disclosed, patterns.Held]
+
+Disclosed:
+  rule: >-
+    A query sends a device a row its run read only where the run's result holds an object with the
+    row's `_id` and every field of the row at its value, and a nested query's result sends none. Of
+    every other row the run read the answer carries nothing, neither its table nor its id, save
+    whether a range, and whether a `.unique()`, handed the run one.
+  from: [principles.Reach, principles.Convex, patterns.Held]
+
+Loads:
+  rule: >-
+    In reach, a watch the device cannot answer (Proved) shows nothing, `undefined` as in Convex's
+    client, until the deployment's answer lands. Once it shows a value, or an error answered in
+    reach, it keeps it until the next answer lands whole, across a lost connection and a reconnect
+    too, unless `clear()` or a switch of account takes away what it showed. A query call resolves
+    with the first answer a watch of it would show.
+  from: [principles.Convex, Proved, patterns.Absent]
+
+Offline:
+  rule: >-
+    Out of reach a query answers its run over what the device holds, however old, save where the
+    deployment's answer it holds turned on rows that answer did not return (a filter after a scan, a
+    count, a `.unique()`) and the device's run could miss one: it keeps that answer as it stands
+    until the deployment is reached.
+  from: [principles.Deterministic, patterns.Absent, Disclosed]
+
+Created:
+  rule: >-
+    An id a mutation on this device returned names its row in every later call on this device. While
+    the write that inserts the row is undecided, the deployment answers no read of it as naming no
+    row: a call of a hosted function that names the id waits for that write, and is refused
+    `EMBEDDED_DEPENDENCY_FAILED` if the write is refused.
+  from: [patterns.Settled, patterns.Absent, patterns.Waits, principles.Convex]
+
+Together:
+  rule: >-
+    The watches of one client move together: the writes of one mutation, and the rows of one answer
+    of the deployment's, appear in all of them in one step or in none, in the order the deployment
+    answered, and a write shows once whether its answer or its decision lands first; a watch that
+    waits on the deployment's answer (Proved, Offline) shows the write when that answer lands. A
+    transition callback hears a step once every watch it changed holds its answer, and a run started
+    after an answer shows reads what that answer returned.
+  from: [principles.Deterministic, principles.Convex, patterns.Settled, Shown]
+
+Reruns:
+  rule: >-
+    A watch runs again only when what its answer was read from changes (a row or range its last run
+    read, its identity, the deployment's answer or reach), and a query of one client runs once
+    however many subscribe it. A write runs no watch that read nothing it changed, so it costs nothing in the
+    watches it does not reach.
+  from: [principles.Convex, principles.Cost, Shown]
+
+Delivered:
+  rule: >-
+    An answer is handed to the application as Convex's client hands one: a value it must not change,
+    each object's keys in Convex's order, in which every part a change did not touch keeps its
+    identity.
+  from: [principles.Convex, principles.Cost]
+
+Paged:
+  rule: >-
+    `paginate` and `usePaginatedQuery` behave as Convex's, their refusals and text included: pages
+    tile the list, a loaded page stays reactive and grows or shrinks with its rows, a row is seen
+    twice or skipped only where a Convex cursor would, a page's error is the list's, and a cursor the
+    application was handed continues its list online and offline. Out of reach a list pages over the
+    rows the device holds, while in reach the end of those rows is never taken for the end of the
+    list.
+  from: [principles.Convex, patterns.Settled, patterns.Absent, Proved]
+
+System:
+  rule: >-
+    `ctx.db.system` reads `_storage` and `_scheduled_functions` as Convex's does, with its fields,
+    indexes, order, pagination and refusals, over the files and jobs the device holds, a running
+    mutation's own among them.
+  from: [principles.Convex, patterns.Held]

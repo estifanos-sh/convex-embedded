@@ -32,12 +32,8 @@ import { applicationName, componentPath } from "./hosted";
 import { queryCall, type QueryRun, replicatedRunQuery, unplaced } from "./query";
 import { type Held, Reader } from "./reader";
 import { Syscalls } from "./syscalls";
-import type {
-  Reduced,
-  Transport,
-  Unreturned,
-  Withheld,
-} from "../../../../docs/spec/sync/pages.yaml";
+import type { Disclosed as DisclosedLaw } from "../../../../docs/spec/queries.yaml";
+import type { Reduced, Transport, Withheld } from "../../../../docs/spec/sync/pages.yaml";
 import type { Replaced } from "../../../../docs/spec/errors/redaction.yaml";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -97,7 +93,7 @@ export class Read {
     }
   }
 
-  /** {@link Reduced}, {@link Unreturned} */
+  /** {@link Reduced}, {@link DisclosedLaw} */
   async #ran(authored: unknown): Promise<Ran> {
     const { installation, declared } = this.query;
     const { ctx } = this;

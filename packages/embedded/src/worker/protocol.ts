@@ -26,8 +26,8 @@ export interface WorkerFrame extends Omit<ConnectionFrame, "local"> {
 import type { RunnerPath } from "../client/runner";
 import type { WatchPatch } from "../client/patch";
 import type { Span } from "../client/trace";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
-import type { Transition } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Build,
   Failover,
@@ -155,7 +155,7 @@ type Asked =
   // docs/spec/runtime/client.yaml, Erased
   | { id: number; op: "reset" };
 
-/** {@link Transition} */
+/** {@link Together} */
 export type WatchAnswer =
   | { value: unknown; watchId: number }
   | { patch: WatchPatch; watchId: number }
@@ -165,11 +165,11 @@ export type WorkerResponse =
   | { error?: SerializedError; id: number; op: "result"; result?: unknown }
   // docs/spec/fields/base.yaml, Device
   | { landed: number; op: "landed" }
-  // docs/spec/queries/watches.yaml, Transition; docs/spec/queries/watches.yaml, Publish
+  // docs/spec/queries.yaml, Together; docs/spec/queries/watches.yaml, Publish
   | { answers: WatchAnswer[]; landed?: number; op: "watches" }
   // docs/spec/queries/watches.yaml, Taken
   | { id: number; op: "taken" }
-  // docs/spec/queries/watches.yaml, Transition
+  // docs/spec/queries.yaml, Together
   | { frames: WorkerResponse[]; op: "frames" }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }

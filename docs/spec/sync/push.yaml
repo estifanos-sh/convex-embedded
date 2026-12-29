@@ -117,7 +117,7 @@ Answered:
     never its reserved field (runtime/schema.yaml, Versioned). The answer
     names each insert's hosted id by place, `null` for one the run did not make, which the device
     binds its minted ids to, and its effects lists only where non-empty, paged as Sent
-    pages its lists. It names no verdict or correction of a collaborative field (fields/merge.yaml, Verdicts). A call that must keep nothing its handler wrote fails with this answer in its error's data (Refused), and the device takes it as it takes any.
+    pages its lists. It names no verdict or correction of a collaborative field. A call that must keep nothing its handler wrote fails with this answer in its error's data (Refused), and the device takes it as it takes any.
   from:
     [
       Sent,
@@ -210,15 +210,6 @@ Behind:
     filed out of order and none is filed twice: each counter filed as committed has its one row in
     its fields' logs, folded or not, and one filed refused has none.
   from: [Batch, mutations/admission.Counter, principles.NoLoss]
-
-Settles:
-  rule: >-
-    Each answer settles its mutation, then its record, in one store transaction. A record that wrote
-    a collaborative field leaves once the feed of each field it wrote, or its Head queued and the
-    device follows, brings its entry; until then the device's row stands as the store holds it, its
-    truth as offline (sync/pages.yaml, CatchUp). A field no page watches brings its entry when a
-    page disclosing it is subscribed again (patterns.yaml, Held), and holds no call meanwhile.
-  from: [Serial, principles.NoLoss]
 
 Lost:
   rule: >-

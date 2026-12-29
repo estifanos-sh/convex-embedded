@@ -142,7 +142,7 @@ impl FunctionResult {
         Some(value.bytes().to_vec())
     }
 
-    /// docs/spec/sync/link.yaml, Results
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn digest(&self) -> [u8; 32] {
         let mut hash = value::Hasher::new(value::Domain::FUNCTION_RESULT);
         match self {
@@ -345,7 +345,6 @@ struct Modified {
     log_lines: Option<Vec<String>>,
     error_message: Option<String>,
     error_data: Option<Value>,
-    /// docs/spec/queries/pagination.yaml, Journal
     journal: Option<String>,
 }
 

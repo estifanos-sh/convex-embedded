@@ -10,7 +10,6 @@ use super::{Changed, Released, Unreturned};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub request: Request,
-    /// docs/spec/queries/pagination.yaml, Complete
     pub landed: Version,
     pub body: Body,
 }
@@ -39,7 +38,7 @@ pub struct Request {
     pub paged: Option<Paged>,
 }
 
-/// docs/spec/queries/pagination.yaml, Split
+/// docs/spec/queries.yaml, Paged
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paged {
     pub entry: QueryKey,
@@ -56,7 +55,7 @@ pub struct Failure {
     pub data: Option<value::Value>,
 }
 
-/// docs/spec/queries/watches.yaml, Landed
+/// docs/spec/queries.yaml, Together
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     pub query: QueryKey,
@@ -75,7 +74,7 @@ pub struct Served {
     pub url: Box<str>,
 }
 
-/// docs/spec/queries/watches.yaml, Transition
+/// docs/spec/queries.yaml, Together
 #[derive(Debug, Clone, Default)]
 pub struct Landed {
     pub answers: Vec<Arc<Answer>>,
@@ -87,7 +86,6 @@ pub struct Landed {
     pub carried: Vec<Carried>,
     /// docs/spec/sync/remote.yaml, Transited
     pub named: Vec<String>,
-    /// docs/spec/queries/watches.yaml, Late
     pub late: Box<[QueryKey]>,
     /// docs/spec/sync/peers.yaml, Switched
     pub switched: Vec<crate::RowKey>,
@@ -110,14 +108,14 @@ pub struct CarriedRow {
     pub embedded: Option<value::Value>,
 }
 
-/// docs/spec/mutations/online.yaml, Woken; docs/spec/queries/watches.yaml, Upgraded
+/// docs/spec/mutations/online.yaml, Woken; docs/spec/queries.yaml, Proved
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Dormant {
     /// docs/spec/mutations/online.yaml, Woken
     pub listed: Vec<DocId>,
     /// docs/spec/mutations/online.yaml, Roused
     pub pages: std::collections::BTreeMap<QueryKey, Request>,
-    /// docs/spec/queries/watches.yaml, Upgraded
+    /// docs/spec/queries.yaml, Proved
     pub unlisted: Vec<DocId>,
 }
 

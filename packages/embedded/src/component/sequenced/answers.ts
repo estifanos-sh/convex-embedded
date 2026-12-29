@@ -73,7 +73,7 @@ export type Refused = Infer<ReturnType<typeof errorValidator>>;
 export const committedValidator = () => v.object({ field: v.string() });
 export type Committed = Infer<ReturnType<typeof committedValidator>>;
 
-/** {@link Resend}; docs/spec/fields/merge.yaml, Verdicts */
+/** {@link Resend}; docs/spec/patterns.yaml, Settled */
 export const heldAnswerValidator = () =>
   v.object({
     verdict: v.union(

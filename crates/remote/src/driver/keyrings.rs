@@ -329,7 +329,7 @@ pub(crate) struct Keyrings {
     /// docs/spec/sync/remote.yaml, Keyrings
     unasked: BTreeSet<KeyringRead>,
     moved: BTreeSet<u64>,
-    /// docs/spec/sync/link.yaml, Results
+    /// docs/spec/queries.yaml, Reruns
     queries: BTreeMap<QueryId, u64>,
     seen: u64,
     /// docs/spec/sync/remote.yaml, Keyrings

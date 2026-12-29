@@ -2,25 +2,22 @@ use std::borrow::Borrow;
 use std::collections::{BTreeSet, btree_set};
 use std::ops::Bound;
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) enum Few<T> {
     #[default]
     Empty,
     One(T),
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     Two(T, T),
-    #[expect(
-        clippy::box_collection,
-        reason = "docs/spec/runtime/dispatch.yaml, Readers"
-    )]
+    #[expect(clippy::box_collection, reason = "docs/spec/queries.yaml, Reruns")]
     Many(Box<BTreeSet<T>>),
 }
 
 pub(crate) enum Iter<'a, T> {
     Inline(Option<&'a T>, Option<&'a T>),
     Many(btree_set::Iter<'a, T>),
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     Range(btree_set::Range<'a, T>),
 }
 
@@ -55,7 +52,7 @@ impl<T: Ord> Few<T> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn range<'a, Q: Ord + ?Sized>(&'a self, from: &Q, to: &Q) -> Iter<'a, T>
     where
         T: Borrow<Q>,
@@ -99,7 +96,7 @@ impl<T: Ord> Few<T> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&T>
     where
         T: Borrow<Q>,
@@ -110,7 +107,7 @@ impl<T: Ord> Few<T> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn remove<Q: Ord + ?Sized>(&mut self, member: &Q) -> bool
     where
         T: Borrow<Q>,

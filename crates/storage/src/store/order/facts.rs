@@ -90,7 +90,7 @@ impl Facts<'_, '_> {
         self.held::<()>(Err(error));
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Placed;
+    /// docs/spec/queries.yaml, Together; docs/spec/sync/peers.yaml, Placed;
     /// docs/spec/storage/ids.md, First
     pub(crate) fn paired(&self, pairs: &[crate::types::RemoteIdMap]) -> crate::types::Paired {
         if pairs.is_empty() {
@@ -110,7 +110,7 @@ impl Facts<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/queries.yaml, Together; docs/spec/storage/ids.md, First
     pub fn source(&self, digest: &[u8; 32], row: (&str, &str), landed: bool) {
         let identity = self.txn.identity_key.read();
         let done = self
@@ -120,7 +120,7 @@ impl Facts<'_, '_> {
         self.held(done);
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/queries.yaml, Together; docs/spec/storage/ids.md, First
     #[must_use]
     pub fn sourced(&self, digest: &[u8; 32]) -> Vec<(String, String)> {
         let identity = self.txn.identity_key.read();

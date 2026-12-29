@@ -47,7 +47,7 @@ pub(crate) struct Directory {
     asked: BTreeMap<String, Vec<[u8; 32]>>,
     unhoused: BTreeSet<String>,
     homes: BTreeMap<String, Housed>,
-    /// docs/spec/sync/link.yaml, Results
+    /// docs/spec/queries.yaml, Reruns
     queries: BTreeMap<QueryId, String>,
     seen: u64,
     again: BTreeSet<String>,

@@ -36,7 +36,7 @@ pub struct RemoteMember {
     pub server_document_id: String,
 }
 
-/// docs/spec/sync/pages.yaml, Unreturned
+/// docs/spec/queries.yaml, Disclosed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreturned {
     Scan,
@@ -55,7 +55,7 @@ impl Unreturned {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     #[must_use]
     pub const fn hides(self, empty: bool) -> bool {
         match self {
@@ -171,7 +171,6 @@ pub struct RemotePrint {
     pub print: [u8; 8],
     pub table: std::sync::Arc<str>,
     pub id: std::sync::Arc<str>,
-    /// docs/spec/sync/pages.yaml, Rewritten
     pub rewritten: bool,
 }
 
@@ -204,11 +203,10 @@ pub trait Namer {
 pub struct AuthoritativeApplyResult {
     pub committed: Vec<CommitResult>,
     pub reroots: Vec<RetainedRevision>,
-    /// docs/spec/queries/watches.yaml, Paged
     pub disclosed: FxHashSet<super::RowKey>,
     /// docs/spec/sync/keys.yaml, Deleted
     pub deleted: FxHashSet<super::RowKey>,
-    /// docs/spec/queries/watches.yaml, `OwnWrites`
+    /// docs/spec/patterns.yaml, Settled
     pub kept: Vec<super::RowKey>,
     /// docs/spec/sync/pages.yaml, Applied; docs/spec/sync/peers.yaml, Frame
     pub released: Vec<super::RowKey>,
@@ -358,7 +356,7 @@ pub enum RemoteSettlementOutcome<'a> {
         projections: Vec<AuthoritativeRow>,
         /// docs/spec/mutations/revisions.yaml, Made
         revisions: std::sync::Arc<[RemoteRevisionMap]>,
-        /// docs/spec/sync/pages.yaml, Newer
+        /// docs/spec/queries.yaml, Shown
         committed_at: Option<i64>,
     },
     Rejected {

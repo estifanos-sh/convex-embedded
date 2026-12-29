@@ -183,7 +183,7 @@ async function listed(ctx: QueryCtx, space: GenericId<"spaces">) {
  * A space's pages outside the trash, most recently edited first, a page at a time. It reads only
  * the rows it returns, so a device runs it offline over its store and a co-member's new page shows
  * at once; each row's last edit, which reads blocks the list never returns, is `edits`'s
- * (docs/spec/queries/watches.yaml, Unreturned).
+ * (docs/spec/queries.yaml, Offline).
  */
 export const list = replicated.query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },

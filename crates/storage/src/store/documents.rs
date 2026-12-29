@@ -576,7 +576,7 @@ impl Txn<'_> {
         Ok(Some((object, size - self.weigh(&mut measure, &ids)?)))
     }
 
-    /// docs/spec/fields/disclosure.yaml, Manifest
+    /// docs/spec/patterns.yaml, Absent
     pub(super) fn doc_rows_returned(
         &self,
         table: &str,
@@ -748,7 +748,6 @@ impl Txn<'_> {
             }
             Image::Gone => self.refs_reclaim((table, id))?,
         }
-        // docs/spec/sync/pages.yaml, Rewritten
         self.writes().rewritten(std::iter::once((table, id)))?;
         let op = self.documents(&runtime, |documents| {
             documents.commit(&Token(()), id, image, changed)

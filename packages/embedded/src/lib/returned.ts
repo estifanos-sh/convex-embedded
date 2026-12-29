@@ -1,6 +1,6 @@
 import { Matched } from "./matched";
 import { record } from "./record";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Disclosed } from "../../../../docs/spec/queries.yaml";
 import type { Absent, Held } from "../../../../docs/spec/patterns.yaml";
 import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
@@ -11,14 +11,14 @@ const PROTOTYPE = Object.getPrototypeOf;
 const OBJECT = Object.prototype;
 const CREATE = Object.create;
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 export interface Handed {
   readonly name: string;
   readonly fields: Record<string, unknown> | undefined;
   readonly merged: readonly string[];
 }
 
-/** {@link Unreturned} {@link Installed} */
+/** {@link Disclosed} {@link Installed} */
 export class Returned {
   readonly #read: Record<string, Record<string, true>> = CREATE(null);
 
@@ -30,14 +30,14 @@ export class Returned {
     return this.#read[name]?.[root] === true;
   }
 
-  /** {@link Unreturned} {@link Held} {@link Absent} */
+  /** {@link Disclosed} {@link Held} {@link Absent} */
   returned<R extends Handed>(result: unknown, rows: readonly R[]): readonly R[] {
     const matched = this.matched(rows);
     Returned.#objects(result, (held) => matched.visit(held));
     return matched.rows;
   }
 
-  /** {@link Unreturned} {@link Held} {@link Absent} */
+  /** {@link Disclosed} {@link Held} {@link Absent} */
   matched<R extends Handed>(rows: readonly R[]): Matched<R> {
     const whole: R[] = [];
     for (let at = 0; at < rows.length; at += 1) {

@@ -225,7 +225,6 @@ impl<'a, 'e> Session<'a, 'e> {
         self.writing().then_some(&self.state.log)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(super) fn observe(&mut self, record: impl FnOnce(&mut Tracker)) {
         if !self.writing() {
             record(&mut self.state.reads.tracker);
@@ -330,7 +329,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok((document.size() + hosted).saturating_sub(id_length + excess))
     }
 
-    /// docs/spec/queries/watches.yaml, Fields
+    /// docs/spec/queries.yaml, Loads
     pub(crate) fn unread(&mut self, def: &TableDef, error: StorageError) -> Fault {
         if matches!(error, StorageError::Unheld(_)) {
             self.state.reads.tracker.table(&def.name);

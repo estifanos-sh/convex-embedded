@@ -67,7 +67,6 @@ pub enum Chunks {
     },
 }
 
-/// docs/spec/sync/pages.yaml, Brought
 #[derive(Clone, Debug)]
 pub enum Delivery {
     Chunks {
@@ -79,7 +78,6 @@ pub enum Delivery {
         /// docs/spec/fields/log.yaml, Raw
         raw: Option<Box<Value>>,
     },
-    /// docs/spec/sync/pages.yaml, Brought
     Held,
 }
 
@@ -825,7 +823,6 @@ struct Hold {
     framed: i64,
     /// docs/spec/sync/reclaim.yaml, Wait
     unanswered: i64,
-    /// docs/spec/sync/pages.yaml, Restated
     brought: Option<Version>,
 }
 
@@ -2922,7 +2919,6 @@ fn foreign(holding: &Hold, field: &Field, seed: u128, seeded: Option<Version>) -
 }
 
 impl Held {
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) fn outweighs(
         &self,
         fields: &Fields,
@@ -2985,12 +2981,10 @@ impl Held {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 #[derive(Default)]
 struct Weighed {
     held: usize,
     lacked: usize,
-    /// docs/spec/sync/pages.yaml, Restated
     #[cfg(feature = "counters")]
     documents: Vec<(Option<u32>, usize)>,
 }
@@ -3009,7 +3003,6 @@ impl Weighed {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 fn written(router: &Router, inc: Inc) -> Option<u32> {
     let rank = router.rank(inc).ok()?;
     router.entries().get(rank).map(|entry| entry.version)

@@ -29,6 +29,5 @@ pub struct Released {
     pub writes: Vec<CommitSeq>,
     pub rows: Vec<DocId>,
     pub committed: Vec<super::CommitResult>,
-    /// docs/spec/sync/pages.yaml, Hidden
     pub hidden: std::collections::BTreeMap<value::QueryKey, super::page::Request>,
 }

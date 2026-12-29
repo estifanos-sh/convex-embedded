@@ -158,7 +158,7 @@ pub struct RunFinished {
     #[cfg(feature = "counters")]
     pub commit_seq: i64,
     pub commit_ts: Option<i64>,
-    /// docs/spec/queries/watches.yaml, Stood
+    /// docs/spec/queries.yaml, Shown
     pub queued: Option<super::CommitSeq>,
     pub changed: super::Changed,
     pub maintenance: u64,

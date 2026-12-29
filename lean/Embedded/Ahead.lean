@@ -12,7 +12,7 @@ ahead sent both to the deployment, which diffs a call at its own head: a call ty
 then deletes the text it was never shown (`old_deletes`).
 
 `Step.hand` is the premise: a client is handed the row and the landing that leads it together, so
-none holds a landing of the span while its screen shows the fold. `queries/watches.yaml, Late` keeps
+none holds a landing of the span while its screen shows the fold. The watch keeps
 it while the chunks are read, for it releases such a client nothing, and once the link drops the
 client is released the row as it stands with the landing it stands at.
 

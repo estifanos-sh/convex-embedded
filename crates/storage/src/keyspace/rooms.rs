@@ -25,7 +25,7 @@ const UNSIGNED: i64 = 4;
 const BY_ROW: u8 = 0;
 /// docs/spec/storage/layout.md, `RoomKeys`
 const BY_ROOM: u8 = 1;
-/// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/queries.yaml, Proved
 const SHOWN: u8 = 2;
 
 /// docs/spec/sync/peers.yaml, Unsigned
@@ -471,7 +471,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/queries.yaml, Proved
     pub(crate) fn room_show(
         &mut self,
         identity: &str,
@@ -590,7 +590,7 @@ impl Keys<'_> {
         self.held(&prefix)
     }
 
-    /// docs/spec/sync/pages.yaml, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/queries.yaml, Together; docs/spec/storage/ids.md, First
     pub(crate) fn sourced_write(
         &mut self,
         identity: &str,
@@ -608,7 +608,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Echo
+    /// docs/spec/queries.yaml, Together
     pub(crate) fn sourced(
         &mut self,
         identity: &str,

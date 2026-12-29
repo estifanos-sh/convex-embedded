@@ -96,15 +96,6 @@ lineage unreadable, and reads hosted ids afterward.
 A replayed mutation's answer, kept as its worker's receipt, names each row under the id the store
 files it under: an insert's minted id answers as itself for the store's life (First).
 
-## Unlanded
-
-Another replica's minted id whose row has not landed reads `null`, the query waiting on that id
-until a page or a frame files the row under it. A hosted id no mapping names is a row the device
-does not hold: a query reading it records one key on that id, no scan, and answers the deployment's
-copy, refused `EMBEDDED_UNHELD` offline when it has none (docs/spec/queries/watches.yaml, Named),
-until a row is filed whose mapping names it, whatever its table; a mutation reading it runs
-nothing on the device (docs/spec/mutations/online.yaml, Unheld).
-
 ## Normalize
 
 `normalizeId` answers a minted spelling of a replicated table as written, or as the id its row is

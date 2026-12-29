@@ -93,7 +93,7 @@ internal interface OptimisticSink {
     fun restore(): (() -> Unit)?
 }
 
-/// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/optimistic.yaml, Plain
+/// docs/spec/queries.yaml, Together; docs/spec/mutations/optimistic.yaml, Plain
 internal class Optimism(private val lifetime: Lifetime) {
     /// docs/spec/mutations/optimistic.yaml, Native
     data class Key(val name: String, val args: Map<String, JsonElement>)

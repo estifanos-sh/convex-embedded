@@ -186,16 +186,16 @@ impl Context<'_, EmbeddedStore> {
 )]
 pub(crate) struct Reads {
     pub(crate) set: ReadSet,
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) walked: meter::Walked,
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) proved: meter::Walked,
     pub(crate) waiting: bool,
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Manifest
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/patterns.yaml, Absent
     pub(crate) unreached: bool,
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     pub(crate) unreturned: bool,
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     pub(crate) unmatched: bool,
     /// docs/spec/files/reads.yaml, Uninstalled
     pub(crate) unfiled: bool,

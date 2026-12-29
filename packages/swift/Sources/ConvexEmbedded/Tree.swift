@@ -1,6 +1,6 @@
 import Foundation
 
-/// docs/spec/queries/watches.yaml, Shared
+/// docs/spec/queries.yaml, Delivered
 final class Node {
   enum Kind {
     case null
@@ -170,7 +170,7 @@ final class Node {
     }
   }
 
-  /// docs/spec/queries/watches.yaml, Shared; docs/spec/runtime/swift.yaml, Copied
+  /// docs/spec/queries.yaml, Delivered; docs/spec/runtime/swift.yaml, Copied
   func landing(_ edits: [Wire.WatchEdit], _ puts: Node, in landing: inout Applied) throws -> Node {
     guard case .array(let puts) = puts.kind else { throw Unlanded() }
     var next = 0
@@ -296,7 +296,7 @@ final class Node {
   }
 }
 
-/// docs/spec/queries/watches.yaml, Shared; docs/spec/runtime/swift.yaml, Copied
+/// docs/spec/queries.yaml, Delivered; docs/spec/runtime/swift.yaml, Copied
 struct Applied {
   private final class Text {
     let node: Node
@@ -440,7 +440,7 @@ extension Node {
   }
 }
 
-/// docs/spec/queries/watches.yaml, Shared
+/// docs/spec/queries.yaml, Delivered
 private protocol Spliced {
   static func made(_ items: [Node], _ decoder: TreeDecoder) throws -> Any
   static func spliced(_ made: Any, _ prior: [Node], _ items: [Node], _ decoder: TreeDecoder) throws -> Any?

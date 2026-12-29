@@ -243,7 +243,7 @@ Heard:
     A record of this device waiting for its field's keys (sync/remote.yaml, Keyless) waits until no
     held page that returns the field's row owes an answer; each is then asked again once naming the
     row, and the wait passes once each of those has answered or left. Chunks that key the record,
-    brought meanwhile (sync/pages.yaml, Brought), end the wait; with none brought the record is
+    brought meanwhile, end the wait; with none brought the record is
     refused (fields/log.yaml, Unshown). Where no watched page returns the row, a closed one that
     lists it is woken for it (mutations/online.yaml, Roused); where none lists it, the record is
     refused once every subscribed page has answered, one at least; with none subscribed it waits

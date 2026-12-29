@@ -1,7 +1,7 @@
 /-!
 # When a settled held record goes
 
-The model of `docs/spec/fields/merge.yaml, Verdicts` and `docs/spec/sync/pages.yaml, Applied` for
+The model of `docs/spec/patterns.yaml, Settled` and `docs/spec/sync/pages.yaml, Applied` for
 a written collaborative field whose push answer carries no correction and no verdict. The record is
 the write's ops over the stored row, which is the row as the deployment last answered it, never as
 the local run wrote it.

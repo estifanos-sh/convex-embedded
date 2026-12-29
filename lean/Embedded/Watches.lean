@@ -1,4 +1,4 @@
-/-! docs/spec/queries/watches.yaml, Publish, Holds, Stood, Rebuilt, Unreturned, Landed -/
+/-! docs/spec/queries/watches.yaml, Publish, Holds; docs/spec/queries.yaml, Shown, Proved, Offline, Together -/
 set_option linter.unusedVariables false
 set_option maxRecDepth 8192
 namespace Embedded.Watches

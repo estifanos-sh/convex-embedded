@@ -1,5 +1,5 @@
 import { EmbeddedInvalidArgumentError } from "./error";
-import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Paged } from "../../../../docs/spec/queries.yaml";
 import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -68,7 +68,7 @@ export function unbase64Buffer(value: string): ArrayBuffer {
   return buffer;
 }
 
-/** {@link Scoped} */
+/** {@link Paged} */
 export function base64url(text: string): string {
   return base64(new TextEncoder().encode(text))
     .replaceAll("+", "-")

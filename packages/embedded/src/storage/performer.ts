@@ -20,9 +20,10 @@ import type { Peer } from "./peer";
 import type { Slot } from "./slot";
 import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
-import type { Landed, Taken } from "../../../../docs/spec/queries/watches.yaml";
+import type { Taken } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Ended,
   Performed,
@@ -70,7 +71,7 @@ export class Performer {
   /** {@link Performed} {@link Taken} */
   private untaken = 0;
   private behind: CoreEffect[] = [];
-  /** {@link Landed} */
+  /** {@link Together} */
   private stamp: number | undefined;
   /** {@link Device} */
   handed: number | undefined;
@@ -258,7 +259,7 @@ export class Performer {
     }
   }
 
-  /** {@link Landed} */
+  /** {@link Together} */
   private hand(transition: Transition): () => void {
     return () => {
       this.handed = transition.landed;

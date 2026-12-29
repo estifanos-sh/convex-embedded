@@ -16,7 +16,7 @@ const RANK: Record<Role, number> = { viewer: 0, editor: 1, owner: 2 };
  * The signed-in caller's principal, the Convex Auth user its session belongs to
  * (`docs/spec/sync/auth/partitions.yaml`, Principal), or `UNAUTHENTICATED`. It reads no row, so a
  * query that needs only the principal discloses every row it reads and its result stays whole
- * (`docs/spec/sync/pages.yaml`, Unreturned).
+ * (`docs/spec/queries.yaml`, Disclosed).
  */
 export async function principal(ctx: Pick<QueryCtx, "auth" | "runQuery">): Promise<string> {
   const user = await getAuthUserId(ctx);

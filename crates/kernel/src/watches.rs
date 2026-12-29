@@ -1,4 +1,5 @@
-//! docs/spec/queries/watches.yaml, Publish, Landed, Holds, Stood, Rebuilt, Unreturned
+//! docs/spec/queries/watches.yaml, Publish, Holds; docs/spec/queries.yaml, Together, Shown, Proved,
+//! Offline
 
 mod filed;
 mod hidden;
@@ -45,29 +46,28 @@ impl FunctionResult {
 
 /// docs/spec/queries/watches.yaml, Publish
 enum State {
-    /// docs/spec/queries/watches.yaml, Online; docs/spec/runtime/kernel.yaml, Admitted
+    /// docs/spec/queries.yaml, Loads; docs/spec/runtime/kernel.yaml, Admitted
     Unanswered {
         last: Option<(Arc<Answer>, Option<Run>)>,
-        /// docs/spec/queries/watches.yaml, Rebuilt
+        /// docs/spec/queries.yaml, Proved
         owes: bool,
     },
-    /// docs/spec/queries/watches.yaml, Online
+    /// docs/spec/queries.yaml, Loads
     Local {
         result: Arc<FunctionResult>,
-        /// docs/spec/queries/watches.yaml, Rebuilt
+        /// docs/spec/queries.yaml, Proved
         owes: bool,
     },
-    /// docs/spec/queries/watches.yaml, Holds, Stood
+    /// docs/spec/queries/watches.yaml, Holds; docs/spec/queries.yaml, Shown
     Landed {
         copy: Arc<Answer>,
         basis: Basis,
         run: Option<Run>,
-        /// docs/spec/queries/watches.yaml, Holds, Late
+        /// docs/spec/queries/watches.yaml, Holds
         ahead: bool,
-        /// docs/spec/queries/watches.yaml, Rebuilt
+        /// docs/spec/queries.yaml, Proved
         owes: Option<Over>,
     },
-    /// docs/spec/queries/watches.yaml, Late
     Late {
         copy: Arc<Answer>,
         /// docs/spec/queries/watches.yaml, Holds
@@ -94,7 +94,7 @@ impl State {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     const fn owes_store(&self) -> bool {
         match self {
             Self::Unanswered { owes, .. } | Self::Local { owes, .. } => *owes,
@@ -102,7 +102,7 @@ impl State {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     fn pop(&mut self) -> Option<Over> {
         match self {
             Self::Unanswered { owes, .. } | Self::Local { owes, .. } => {
@@ -131,19 +131,19 @@ enum Shown {
     Copy(Arc<Answer>),
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 enum Basis {
     Unrun,
     Reads(Arc<Walked>),
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     Barred,
-    /// docs/spec/queries/watches.yaml, Landed, Learned
+    /// docs/spec/queries.yaml, Together
     Awaited,
 }
 
 type Sinks<'s> = (&'s mut Outbox, &'s mut Broken, &'s mut Sealer);
 
-/// docs/spec/queries/watches.yaml, Stood
+/// docs/spec/queries.yaml, Shown
 struct Run {
     result: Arc<FunctionResult>,
     through: CommitSeq,
@@ -151,13 +151,12 @@ struct Run {
     own: bool,
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Over {
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     Copy,
     Store,
-    /// docs/spec/queries/watches.yaml, Learned
     Learn,
 }
 
@@ -170,7 +169,7 @@ struct Watched {
     read: Arc<Request>,
     /// docs/spec/sync/pages.yaml, Order
     after: Option<QueryKey>,
-    /// docs/spec/queries/pagination.yaml, Pin, Provisional
+    /// docs/spec/queries.yaml, Paged
     end: Option<Box<str>>,
     run: u32,
     reads: ReadSet,
@@ -195,13 +194,13 @@ pub(crate) struct Watches {
     readers: Readers,
     /// docs/spec/runtime/kernel.yaml, Watched
     filed: Filed,
-    /// docs/spec/queries/watches.yaml, Stood
+    /// docs/spec/queries.yaml, Shown
     unreleased: BTreeSet<CommitSeq>,
-    /// docs/spec/queries/watches.yaml, Stood
+    /// docs/spec/queries.yaml, Shown
     parked: BTreeMap<String, BTreeSet<CommitSeq>>,
     /// docs/spec/runtime/kernel.yaml, Admitted
     gated: BTreeSet<u32>,
-    /// docs/spec/queries/watches.yaml, Online
+    /// docs/spec/queries.yaml, Loads
     online: bool,
     /// docs/spec/files/reads.yaml, Local
     directory: Option<Box<str>>,
@@ -215,7 +214,7 @@ pub(crate) struct Watches {
     pub(crate) examined: u64,
 }
 
-/// docs/spec/runtime/kernel.yaml, Mapped; docs/spec/queries/watches.yaml, Online
+/// docs/spec/runtime/kernel.yaml, Mapped; docs/spec/queries.yaml, Loads
 fn unsettled(store: &EmbeddedStore, args: Option<&Value>) -> bool {
     args.is_some_and(|args| {
         matches!(
@@ -225,7 +224,7 @@ fn unsettled(store: &EmbeddedStore, args: Option<&Value>) -> bool {
     })
 }
 
-/// docs/spec/queries/watches.yaml, Stood
+/// docs/spec/queries.yaml, Shown
 fn ran_shown(
     run: &mut Option<Run>,
     result: &Arc<FunctionResult>,
@@ -240,7 +239,7 @@ fn ran_shown(
     Shown::Run(ran.result.answer.clone())
 }
 
-/// docs/spec/queries/watches.yaml, Stood
+/// docs/spec/queries.yaml, Shown
 fn stood(run: &mut Option<Run>, first: Option<CommitSeq>) -> bool {
     let Some(held) = run
         .as_mut()
@@ -252,7 +251,7 @@ fn stood(run: &mut Option<Run>, first: Option<CommitSeq>) -> bool {
     true
 }
 
-/// docs/spec/queries/pagination.yaml, Pin
+/// docs/spec/queries.yaml, Paged
 fn localize(entry: &mut Watched, result: Arc<FunctionResult>) -> Shown {
     entry.end = continued(&result.answer);
     let answer = result.answer.clone();
@@ -266,12 +265,13 @@ fn localize(entry: &mut Watched, result: Arc<FunctionResult>) -> Shown {
     Shown::Run(answer)
 }
 
-/// docs/spec/queries/watches.yaml, Unreturned, Named; docs/spec/files/reads.yaml, Uninstalled
+/// docs/spec/queries.yaml, Offline; docs/spec/patterns.yaml, Absent; docs/spec/files/reads.yaml,
+/// Uninstalled
 fn forbids(copy: &Answer, reads: &Reads) -> bool {
     matches!(copy.page.body, Body::Failed(_)) || kept_from(copy, reads)
 }
 
-/// docs/spec/queries/watches.yaml, Unreturned, Named
+/// docs/spec/queries.yaml, Offline; docs/spec/patterns.yaml, Absent
 fn kept_from(copy: &Answer, reads: &Reads) -> bool {
     let marked = match &copy.page.body {
         Body::Result { withheld, .. } => withheld.is_some_and(|mark| mark.hides(reads.unmatched)),
@@ -280,7 +280,7 @@ fn kept_from(copy: &Answer, reads: &Reads) -> bool {
     reads.unreturned || reads.unreached || reads.unfiled || !reads.misses.is_empty() || marked
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/mutations/revisions.yaml, Called, Own
+/// docs/spec/queries.yaml, Proved; docs/spec/mutations/revisions.yaml, Called, Own
 fn alone(
     store: &EmbeddedStore,
     (table, walk): (&str, &str),
@@ -310,7 +310,7 @@ fn alone(
     doc.map_or(Ok(false), |doc| store.pages().made(doc))
 }
 
-/// docs/spec/sync/pages.yaml, Order, Sealed
+/// docs/spec/sync/pages.yaml, Order
 fn opened(args: &mut Value, name: &str, sealed: String) {
     if let Some(at) = args
         .get_mut("paginationOpts")
@@ -376,7 +376,7 @@ fn rendered(shape: &Value, rows: &[Arc<value::Object>], docs: &[Member]) -> Valu
     }
 }
 
-/// docs/spec/queries/pagination.yaml, Cursors; docs/spec/sync/pages.yaml, Stand
+/// docs/spec/queries.yaml, Paged
 fn device(name: &str, ended: &str) -> Option<String> {
     let (sealed, stand) = cursor::hosted(ended)?;
     let at = match stand {
@@ -392,7 +392,7 @@ fn device(name: &str, ended: &str) -> Option<String> {
     Some(at.encode())
 }
 
-/// docs/spec/queries/pagination.yaml, Cursors
+/// docs/spec/queries.yaml, Paged
 fn cursored(value: &mut Value) {
     for name in ["continueCursor", "splitCursor"] {
         let Some(cursor) = value.get_mut(name) else {
@@ -404,12 +404,12 @@ fn cursored(value: &mut Value) {
     }
 }
 
-/// docs/spec/queries/pagination.yaml, Pin, Provisional
+/// docs/spec/queries.yaml, Paged
 fn ended(copy: &Answer) -> Option<Box<str>> {
     let Body::Result { shape, .. } = &copy.page.body else {
         return None;
     };
-    // docs/spec/queries/pagination.yaml, Provisional
+    // docs/spec/queries.yaml, Paged
     if done(copy) {
         return None;
     }
@@ -417,13 +417,13 @@ fn ended(copy: &Answer) -> Option<Box<str>> {
     Some(device("continueCursor", ended).map_or_else(|| ended.into(), Into::into))
 }
 
-/// docs/spec/queries/pagination.yaml, Pin
+/// docs/spec/queries.yaml, Paged
 fn done(copy: &Answer) -> bool {
     matches!(&copy.page.body, Body::Result { shape, .. }
         if matches!(shape.get("isDone"), Some(Value::Boolean(true))))
 }
 
-/// docs/spec/queries/pagination.yaml, Split
+/// docs/spec/queries.yaml, Paged
 fn landed_split(copy: &Answer) -> Split {
     let Body::Result { shape, .. } = &copy.page.body else {
         return Split::default();
@@ -435,7 +435,7 @@ fn landed_split(copy: &Answer) -> Split {
     }
 }
 
-/// docs/spec/queries/pagination.yaml, Pin
+/// docs/spec/queries.yaml, Paged
 fn continued(answer: &CoreAnswer) -> Option<Box<str>> {
     let CoreAnswer::Returned { value } = answer else {
         return None;
@@ -515,7 +515,7 @@ impl Watches {
         &mut self.readers
     }
 
-    /// docs/spec/queries/watches.yaml, Online; docs/spec/sync/pages.yaml, Watch
+    /// docs/spec/queries.yaml, Loads; docs/spec/sync/pages.yaml, Watch
     pub(crate) fn watch(
         &mut self,
         watch: Watch,
@@ -613,7 +613,6 @@ impl Watches {
             .filter_map(|watch| self.watched.get(&watch).map(|watched| &**watched))
     }
 
-    /// docs/spec/queries/watches.yaml, Late
     fn late(&self, query: QueryKey) -> bool {
         self.queried(query)
             .any(|watched| matches!(watched.state, State::Late { .. }))
@@ -631,7 +630,7 @@ impl Watches {
             })
     }
 
-    /// docs/spec/queries/pagination.yaml, Paginated, Journal, Asked; docs/spec/sync/pages.yaml, Order
+    /// docs/spec/queries.yaml, Paged; docs/spec/sync/pages.yaml, Order
     fn paging(
         &self,
         path: &str,
@@ -776,7 +775,7 @@ impl Watches {
             let last = self.edit(watch, |entry| entry.state.take()).flatten();
             match last {
                 Some((copy, mut run)) => {
-                    // docs/spec/queries/watches.yaml, Stood
+                    // docs/spec/queries.yaml, Shown
                     let stands = stood(&mut run, self.unreleased.first().copied());
                     let run = run.filter(|_| stands);
                     let shown = run.as_ref().map(|run| run.result.answer.clone());
@@ -796,7 +795,7 @@ impl Watches {
         !self.gated.contains(&provider)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/queries/watches.yaml, Online
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/queries.yaml, Loads
     fn restore(&mut self, watch: Watch, copy: Arc<Answer>, ahead: bool, run: Option<Run>) {
         self.edit(watch, |entry| {
             entry.state = State::Landed {
@@ -869,7 +868,7 @@ impl Watches {
         rereads.len() as u64
     }
 
-    /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/queries/watches.yaml, Stood
+    /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/queries.yaml, Shown
     pub(crate) fn unlocked(&mut self, watch: Watch, sinks: Sinks<'_>) {
         let held = self
             .watched
@@ -951,7 +950,7 @@ impl Watches {
         self.filed.first(Key::Owes).is_some()
     }
 
-    /// docs/spec/queries/watches.yaml, Holds, Rebuilt, Stood
+    /// docs/spec/queries/watches.yaml, Holds; docs/spec/queries.yaml, Proved, Shown
     fn overlay(&mut self, watch: Watch) {
         let store = Arc::clone(&self.store);
         let first = self.unreleased.first().copied();
@@ -984,7 +983,7 @@ impl Watches {
                     }
                 }
             }
-            // docs/spec/queries/watches.yaml, Online, Reconnected
+            // docs/spec/queries.yaml, Loads
             State::Local { .. } | State::Unanswered { .. }
                 if online && entry.query.is_some() && !unsettled(&store, entry.args.as_ref()) => {}
             State::Local { owes, .. } | State::Unanswered { owes, .. } => *owes = true,
@@ -1000,7 +999,7 @@ impl Watches {
             entry.state.pop()
         })??;
         let entry = self.watched.get(&watch)?;
-        // docs/spec/queries/pagination.yaml, Pin, Short, Provisional; docs/spec/runtime/dispatch.yaml, Pinned
+        // docs/spec/queries.yaml, Paged
         let ends = match (&entry.end, &entry.state) {
             (Some(end), State::Landed { .. }) => Ends::Copied(Arc::from(&**end)),
             (None, State::Landed { copy, .. }) if done(copy) => Ends::Range,
@@ -1016,7 +1015,7 @@ impl Watches {
             ends,
             ..Pins::default()
         };
-        // docs/spec/queries/pagination.yaml, Split
+        // docs/spec/queries.yaml, Paged
         if let State::Landed { copy, .. } = &entry.state {
             pins.split = landed_split(copy);
         }
@@ -1030,7 +1029,7 @@ impl Watches {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Holds, Rebuilt, Stood, Unreturned
+    /// docs/spec/queries/watches.yaml, Holds; docs/spec/queries.yaml, Proved, Shown, Offline
     #[expect(
         clippy::too_many_lines,
         reason = "docs/spec/queries/watches.yaml, Holds"
@@ -1129,7 +1128,6 @@ impl Watches {
                 }
                 Basis::Unrun | Basis::Barred | Basis::Awaited => None,
             },
-            // docs/spec/queries/watches.yaml, Learned
             (State::Landed { basis, copy, .. }, Over::Learn) => {
                 *basis = if reads.waiting || own || upgraded || forbids(copy, &reads) {
                     Basis::Awaited
@@ -1159,7 +1157,7 @@ impl Watches {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/queries.yaml, Together
     fn unfinished(&mut self, watch: Watch, (outbox, broken, sealer): Sinks<'_>) {
         let Some(entry) = self.watched.get(&watch) else {
             return;
@@ -1188,9 +1186,9 @@ impl Watches {
         });
     }
 
-    /// docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/queries.yaml, Together
     pub(crate) fn landed(&mut self, landed: &Landed, (outbox, broken, sealer): Sinks<'_>) {
-        // docs/spec/queries/watches.yaml, Landed
+        // docs/spec/queries.yaml, Together
         let replaced: BTreeSet<QueryKey> =
             landed.answers.iter().map(|answer| answer.query).collect();
         self.released(&landed.released, &replaced, (outbox, broken, sealer));
@@ -1251,7 +1249,7 @@ impl Watches {
         self.changed(&landed.changed, (outbox, broken, sealer));
     }
 
-    /// docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/queries.yaml, Together
     fn land(
         &mut self,
         watch: Watch,
@@ -1266,7 +1264,7 @@ impl Watches {
             // docs/spec/sync/peers.yaml, Released
             let ahead = ahead || entry.state.ahead() && store.keeps_rooms().unwrap_or(true);
             let now = released && !ahead && !hidden && !store.keeps_own().unwrap_or(false);
-            // docs/spec/queries/watches.yaml, Stood
+            // docs/spec/queries.yaml, Shown
             let held = State::Unanswered {
                 last: None,
                 owes: false,
@@ -1377,7 +1375,7 @@ impl Watches {
             .flat_map(|digest| self.filed.under(Key::Query(QueryKey::from_digest(digest))))
     }
 
-    /// docs/spec/sync/peers.yaml, Committed; docs/spec/queries/watches.yaml, Rerun
+    /// docs/spec/sync/peers.yaml, Committed; docs/spec/queries.yaml, Reruns
     pub(crate) fn rendered(
         &mut self,
         rows: &[(String, String)],
@@ -1426,7 +1424,7 @@ impl Watches {
         }
     }
 
-    /// docs/spec/sync/link.yaml, Ticked; docs/spec/files/hosted.yaml, Leaves
+    /// docs/spec/files/hosted.yaml, Leaves
     pub(crate) fn remote(
         &mut self,
         tick: &remote::RemoteTick,
@@ -1520,12 +1518,12 @@ impl Watches {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Stood
+    /// docs/spec/queries.yaml, Shown
     pub(crate) fn committed(&mut self, commit: CommitSeq) {
         self.unreleased.insert(commit);
     }
 
-    /// docs/spec/queries/watches.yaml, Stood
+    /// docs/spec/queries.yaml, Shown
     pub(crate) fn released(
         &mut self,
         released: &Released,
@@ -1553,7 +1551,7 @@ impl Watches {
                         !run.own && first.is_none_or(|first| run.through < first)
                     })
                 {
-                    // docs/spec/queries/watches.yaml, Stood
+                    // docs/spec/queries.yaml, Shown
                     if *ahead {
                         *owes = Some(Over::Copy);
                         return None;
@@ -1571,12 +1569,12 @@ impl Watches {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Reconnected
+    /// docs/spec/queries.yaml, Loads
     pub(crate) fn online(&mut self, online: bool) {
         self.online = online;
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
         if !online {
-            // docs/spec/queries/watches.yaml, Online, Late
+            // docs/spec/queries.yaml, Loads
             let store = Arc::clone(&self.store);
             for watch in watches {
                 let gated = self
@@ -1638,7 +1636,7 @@ impl Watches {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Upgraded
+    /// docs/spec/queries.yaml, Proved
     fn upgraded(
         &self,
         query: Option<QueryKey>,
@@ -1685,7 +1683,6 @@ impl Watches {
         match urls {
             Some(urls) => {
                 self.publish(watch, Some(answered(copy, &urls)), (outbox, broken, sealer));
-                // docs/spec/queries/watches.yaml, Learned
                 self.edit(watch, |entry| {
                     if let State::Landed {
                         basis: Basis::Unrun,

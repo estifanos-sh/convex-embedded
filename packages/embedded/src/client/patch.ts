@@ -1,7 +1,6 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { Value } from "./value";
-import type { Ordered, Shared } from "../../../../docs/spec/queries/watches.yaml";
-import type { Patched } from "../../../../docs/spec/runtime/client.yaml";
+import type { Delivered } from "../../../../docs/spec/queries.yaml";
 import type { Edits } from "../../../../docs/spec/runtime/calls.yaml";
 
 /** {@link Edits} */
@@ -10,26 +9,26 @@ export type WatchEdit =
   | { path: Array<string | number>; remove: true }
   | { at: number; cut: number; insert: string | unknown[]; path: Array<string | number> };
 
-/** {@link Patched} */
+/** {@link Delivered} */
 export interface WatchPatch {
   edits: WatchEdit[];
 }
 
-/** {@link Patched} */
+/** {@link Delivered} */
 interface Cursor {
   readonly source: readonly unknown[];
   next: number;
 }
 
-/** {@link Patched} {@link Shared} */
+/** {@link Delivered} */
 export class Patch {
   private readonly cursors = new Map<unknown[], Cursor>();
-  /** {@link Ordered} */
+  /** {@link Delivered} */
   private readonly added = new Map<object, string[]>();
 
   private constructor(private readonly fresh: WeakSet<object>) {}
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   static apply(value: unknown, patch: WatchPatch, owned = new WeakSet<object>()): unknown {
     const landing = new Patch(owned);
     let root = value;
@@ -66,7 +65,7 @@ export class Patch {
     return copy;
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   private splice(node: unknown[], at: number, cut: number, insert: unknown[]): unknown[] {
     let built = node;
     let cursor = this.cursors.get(node);
@@ -88,13 +87,13 @@ export class Patch {
     return built;
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   private reach(built: unknown[], cursor: Cursor, index: number): void {
     const { source } = cursor;
     while (built.length <= index && cursor.next < source.length) built.push(source[cursor.next++]);
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   private writable(node: unknown, key: string | number | undefined): object | undefined {
     const cursor = Array.isArray(node) ? this.cursors.get(node) : undefined;
     if (cursor === undefined || !Array.isArray(node)) return this.copy(node);
@@ -103,7 +102,7 @@ export class Patch {
     return node;
   }
 
-  /** {@link Patched} {@link Ordered} */
+  /** {@link Delivered} */
   private static ordered(fields: object, added: readonly string[]): void {
     const came = [...new Set(added)]
       .filter((key) => Object.hasOwn(fields, key) && Patch.index(key) === undefined)
@@ -129,13 +128,13 @@ export class Patch {
     }
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   private static index(name: string): number | undefined {
     const index = /^(?:0|[1-9]\d*)$/.test(name) ? Number(name) : Number.NaN;
     return index < 2 ** 32 - 1 ? index : undefined;
   }
 
-  /** {@link Patched} */
+  /** {@link Delivered} */
   private copy(node: unknown): object | undefined {
     if (Array.isArray(node)) {
       if (this.fresh.has(node)) return node;

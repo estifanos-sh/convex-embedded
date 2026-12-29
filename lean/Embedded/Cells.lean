@@ -425,7 +425,7 @@ end Text
 removes the struck character and closes its marks, and `paint` passes a character the chunk does
 not hold (docs/spec/fields/conflicts.yaml, Marks). One character under one key follows. The chunk
 keeps nothing of a struck character, so `struck` renders and folds as `absent` does: an insert is
-folded only over a head that never held its characters (docs/spec/fields/log.yaml, Covered). -/
+folded only over a head that never held its characters. -/
 
 namespace Chunk
 

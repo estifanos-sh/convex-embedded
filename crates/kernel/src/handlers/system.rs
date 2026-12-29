@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Systems
+//! docs/spec/queries.yaml, System
 
 use storage::{Account, OverlayRow, Placed, Plan, PlanAnswer, Staged, StorageError, System};
 use value::{Object, Tag, Value};
@@ -6,9 +6,8 @@ use value::{Object, Tag, Value};
 use super::session::{Fault, Session, authored, invalid};
 use super::state::{Log, LogMark};
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 trait SystemTable {
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     fn key(&self) -> &str;
 
     fn row(&self, session: &Session<'_, '_>, local: &str) -> Result<Option<Object>, Fault>;
@@ -29,13 +28,13 @@ trait SystemTable {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 struct Files;
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 struct Jobs;
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 struct Unknown(String);
 
 fn system_table(name: &str) -> Box<dyn SystemTable> {
@@ -112,7 +111,7 @@ impl SystemTable for Unknown {
 }
 
 impl Session<'_, '_> {
-    /// docs/spec/runtime/dispatch.yaml, Systems, Located
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries.yaml, System
     pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Vec<u8>, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("system get");
@@ -163,7 +162,7 @@ impl Session<'_, '_> {
         Ok(vec![Tag::NULL])
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     fn job_row(&self, job: &storage::ScheduledJob) -> Object {
         job.row(self.canceled(&job.job_id)).document()
     }
@@ -172,7 +171,7 @@ impl Session<'_, '_> {
         Some(self.log()?.cancels.get(job)?.now_ms)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems; docs/spec/runtime/meta.yaml, Stale
+    /// docs/spec/queries.yaml, System; docs/spec/runtime/meta.yaml, Stale
     pub(super) fn planned(
         &mut self,
         plan: &Plan,
@@ -193,7 +192,7 @@ impl Session<'_, '_> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 struct Stood<'a> {
     log: Option<&'a Log>,
     seen: LogMark,

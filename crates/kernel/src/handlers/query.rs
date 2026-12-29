@@ -34,7 +34,7 @@ pub(super) fn order_fields(fields: &[String]) -> Vec<String> {
     out
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(crate) fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, value::Refusal> {
     if row.first() != Some(&Tag::OBJECT) {
         return Err(value::Reader::new(row).refusal_at(0, "a document"));
@@ -115,7 +115,7 @@ impl<'a> Selection<'a> {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     pub(super) fn admits(&self, document: &Object) -> bool {
         let (fields, range) = (self.fields(), self.range());
         (0..range.columns()).all(|column| {
@@ -128,7 +128,6 @@ impl<'a> Selection<'a> {
             .all(|filter| filter.passes(document).unwrap_or(false))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(super) fn between(
         &self,
         start: Option<&Vec<ColValue>>,
@@ -176,7 +175,7 @@ pub(super) struct Head {
     pub(super) def: Arc<TableDef>,
     pub(super) order: Order,
     pub(super) filters: Vec<Expression>,
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(super) filtered: String,
     pub(super) limit: Option<usize>,
     pub(super) hint: usize,
@@ -196,13 +195,13 @@ impl Head {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Streamed, Searched, Systems
+/// docs/spec/runtime/dispatch.yaml, Streamed, Searched; docs/spec/queries.yaml, System
 pub(super) trait Source {
     fn index(&self) -> Option<&Index> {
         None
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries.yaml, Paged
     fn sign(&self, head: &Head, out: &mut String) {
         let selection = head.selection(self.index());
         out.push_str(",\"index\":");
@@ -239,18 +238,17 @@ pub(super) trait Source {
         out.push_str("]}");
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     fn track(&self, _: &Head, _: &mut Tracker) {}
 
     fn fetch(&mut self, session: &mut Session<'_, '_>, head: &mut Head) -> Result<(), Fault>;
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     fn resume(&mut self) {}
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     fn give(&mut self, _: Buffer) {}
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     fn finish(&self, _: &mut Session<'_, '_>, _: &Head, _: Took) -> Result<(), Fault> {
         Ok(())
     }
@@ -266,13 +264,13 @@ struct Walk {
     index: Option<Index>,
     after: Option<Vec<ColValue>>,
     last: Option<Vec<ColValue>>,
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     seen: Option<LogMark>,
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     coverage: Coverage,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 struct Absent;
 
 impl Source for Absent {
@@ -282,7 +280,7 @@ impl Source for Absent {
     }
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 #[derive(Default)]
 struct Coverage {
     proves: Option<Proves>,
@@ -295,7 +293,6 @@ impl Source for Walk {
         self.index.as_ref()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     fn track(&self, head: &Head, tracker: &mut Tracker) {
         let selection = head.selection(self.index.as_ref());
         let (table, range) = (selection.table, selection.range());
@@ -326,7 +323,7 @@ impl Source for Walk {
         }
         let selection = head.selection(self.index.as_ref());
         let plan = session.plan_of(&head.def, &selection, self.after.clone(), take)?;
-        // docs/spec/runtime/dispatch.yaml, Systems
+        // docs/spec/queries.yaml, System
         let seen = *self.seen.get_or_insert_with(|| session.state.log.mark());
         #[cfg(feature = "counters")]
         let read_phase = storage::Phase::enter("page plan read");
@@ -526,7 +523,7 @@ impl Builder<'_> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(super) fn column(held: Option<Value>, out: &mut String) {
     out.push('[');
     if let Some(value) = held {
@@ -535,7 +532,7 @@ pub(super) fn column(held: Option<Value>, out: &mut String) {
     out.push(']');
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
+/// docs/spec/queries.yaml, Proved
 #[derive(Clone, Copy)]
 pub(super) enum Took {
     All,
@@ -560,7 +557,7 @@ impl Session<'_, '_> {
             _ => return Err(invalid("a query's source has no known type")),
         };
         let system = scope.system(table);
-        // docs/spec/runtime/dispatch.yaml, Systems
+        // docs/spec/queries.yaml, System
         let absent = system && System::decode(table).is_none();
         let def = if system {
             Arc::new(TableDef {
@@ -635,7 +632,7 @@ impl Session<'_, '_> {
         Ok(Stream { head, source: read })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Streamed, Systems
+    /// docs/spec/runtime/dispatch.yaml, Streamed; docs/spec/queries.yaml, System
     fn indexed(def: &TableDef, (full, name): (&str, &str), source: &Value) -> Result<Index, Fault> {
         let fields = if System::decode(&def.name).is_some() {
             vec![match name {
@@ -693,7 +690,7 @@ impl Session<'_, '_> {
         if all {
             stream.head.hint = usize::MAX;
         }
-        // docs/spec/queries/watches.yaml, Rebuilt
+        // docs/spec/queries.yaml, Proved
         stream.source.resume();
         let filled = self.fill(&mut stream);
         let done = filled.is_err() || stream.head.exhausted;
@@ -701,7 +698,7 @@ impl Session<'_, '_> {
             Err(_) => Some(Took::Unsaid),
             Ok(()) => (all && stream.head.exhausted).then_some(Took::All),
         };
-        // docs/spec/queries/watches.yaml, Unreturned
+        // docs/spec/queries.yaml, Offline
         if argument.get("unique").and_then(Value::as_bool) == Some(true)
             && !self.writing()
             && !self.scope().system(&stream.head.def.name)
@@ -757,7 +754,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(super) fn walk(
         &mut self,
         head: &Head,
@@ -766,7 +763,6 @@ impl Session<'_, '_> {
         covers: Option<&Interval>,
         proves: Proves,
     ) {
-        // docs/spec/runtime/dispatch.yaml, Tracked
         if System::decode(&head.def.name).is_some() {
             return;
         }
@@ -793,7 +789,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     fn matched(&self, stream: &Stream) -> Result<bool, Fault> {
         let mut rows = stream.head.buffer.rows();
         let row = match (rows.next(), rows.next()) {
@@ -810,7 +806,7 @@ impl Session<'_, '_> {
         Ok(sent.is_some_and(|sent| selection.admits(&sent)))
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(super) fn meet(&mut self, def: &TableDef, whole: bool) -> Result<Proves, Fault> {
         if self.writing() {
             return Ok(Proves::Whole);
@@ -851,14 +847,14 @@ impl Session<'_, '_> {
             end: None,
             hosted: Limits::SHORTEST_ID,
         };
-        // docs/spec/runtime/dispatch.yaml, Systems
+        // docs/spec/queries.yaml, System
         if System::decode(&def.name).is_none() {
             plan.hosted = self.hosted(def)?;
         }
         Ok(plan)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/storage/ids.md, Unnamed
+    /// docs/spec/storage/ids.md, Unnamed
     pub(super) fn disclosed(
         &mut self,
         def: &TableDef,
@@ -881,7 +877,6 @@ impl Session<'_, '_> {
         let _phase = storage::Phase::enter("page rows");
         let mutation = self.writing();
         let mut id = String::new();
-        // docs/spec/runtime/dispatch.yaml, Tracked
         let filed = System::decode(&def.name).is_none();
         for document in (rows.iter()).filter(|document| filed && (mutation || document.stored)) {
             let id = document

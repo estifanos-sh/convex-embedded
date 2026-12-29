@@ -53,7 +53,7 @@ private suspend fun <T> FlowCollector<Result<T>>.collected(
     }
 }
 
-/// docs/spec/runtime/kotlin.yaml, Subscribed, Closed; docs/spec/queries/watches.yaml, Transition
+/// docs/spec/runtime/kotlin.yaml, Subscribed, Closed; docs/spec/queries.yaml, Together
 internal class Results<T>(
     val id: Long,
     private val lifetime: Lifetime,
@@ -152,7 +152,7 @@ internal class Results<T>(
         if (parked != null && parked.taker.isActive) parked.taker.resume(Unit)
     }
 
-    /** docs/spec/runtime/kotlin.yaml, Subscribed, Transitioned */
+    /** docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries.yaml, Together */
     private fun deposit(result: Result<T>): (() -> Unit)? {
         val taker = synchronized(lifetime) {
             if (!lifetime.holds(id)) return null

@@ -261,7 +261,7 @@ const systemTable = v.union(v.literal("_storage"), v.literal("_scheduled_functio
 const order = v.union(v.literal("asc"), v.literal("desc"));
 
 /** A page of the system table `table`, by id or by creation time
- * (docs/spec/runtime/dispatch.yaml, Systems). */
+ * (docs/spec/queries.yaml, System). */
 export const systemPage = local.query({
   args: { table: systemTable, order, byId: v.boolean(), paginationOpts: paginationOptsValidator },
   handler: (ctx, args) => {

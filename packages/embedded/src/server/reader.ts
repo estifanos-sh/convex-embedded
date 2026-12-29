@@ -31,13 +31,8 @@ import type { Lineages } from "./lineage";
 import { Scan } from "./scan";
 import type { Watched } from "./watched";
 import { root } from "../schema/disclosure";
-import type {
-  Abreast,
-  Caller,
-  Lean,
-  Stand as StandLaw,
-  Unreturned,
-} from "../../../../docs/spec/sync/pages.yaml";
+import type { Disclosed } from "../../../../docs/spec/queries.yaml";
+import type { Abreast, Caller, Lean } from "../../../../docs/spec/sync/pages.yaml";
 import type {
   Housed,
   Scope,
@@ -52,10 +47,10 @@ type Mark = Infer<ReturnType<typeof withheldValidator>>;
 /** docs/spec/sync/retention.yaml, Revisions */
 const REVISIONS = "__e_revisions";
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 export type Found = "id" | "unique" | "scan";
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 const joined = (held: Mark | undefined, found: Mark | Found | undefined): Mark | undefined =>
   found === undefined || found === "id"
     ? held
@@ -73,7 +68,6 @@ export interface Held {
   readonly embedded: Embedded;
 }
 
-/** {@link StandLaw} */
 export interface Source {
   readonly index: string;
   readonly range: Range;
@@ -82,7 +76,6 @@ export interface Source {
   readonly read?: readonly string[];
 }
 
-/** {@link StandLaw} */
 interface Cursored {
   readonly table: string;
   readonly fields: string[];
@@ -104,7 +97,7 @@ interface Placed {
   readonly keys: string[] | undefined;
 }
 
-/** {@link Unreturned} */
+/** {@link Disclosed} */
 export class Reader implements GenericDatabaseReader<GenericDataModel> {
   readonly #rows = new Map<string, Noted>();
   /** {@link Replicas} */
@@ -172,7 +165,7 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     return new Scan(this, table, this.db.query(table));
   }
 
-  /** {@link Unreturned} */
+  /** {@link Disclosed} */
   note(
     table: string,
     held: GenericDocument,
@@ -201,7 +194,7 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     return watched.row(table, row._id, row);
   }
 
-  /** {@link Unreturned}, {@link Replicas} */
+  /** {@link Disclosed}, {@link Replicas} */
   revised(path: string, result: unknown): void {
     if (path.endsWith("/rev/get")) this.#revision(result, "unique");
     else if (path.endsWith("/rev/scoped")) this.#revision(result, "scan");
@@ -262,7 +255,6 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     return new Set([...(this.installation.mergeFields.get(table)?.keys() ?? [])].map(root));
   }
 
-  /** {@link StandLaw} */
   paginated(
     table: string,
     { index, range, filtered }: Source,
@@ -288,12 +280,12 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     return this.#paged;
   }
 
-  /** {@link Unreturned} */
+  /** {@link Disclosed} */
   missed(found: Found): void {
     this.#missed = joined(this.#missed, found);
   }
 
-  /** {@link Unreturned}, {@link StandLaw} */
+  /** {@link Disclosed} */
   returned(result: unknown): {
     rows: RowAt[];
     withheld: Mark | undefined;
@@ -326,7 +318,6 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     };
   }
 
-  /** {@link StandLaw} */
   #stand(cursor: string, whole: ReadonlySet<string>): Stand {
     const minted = this.#minted.get(cursor);
     const last = minted?.rows.findLast((id) => whole.has(id));

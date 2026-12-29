@@ -40,7 +40,6 @@ impl Held<'_> {
         self.change(at, &|keys, place| keys.held_clear(place))
     }
 
-    /// docs/spec/sync/pages.yaml, Rewritten
     fn change(
         &self,
         at: FieldAt<'_>,

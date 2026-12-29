@@ -5,10 +5,8 @@ use sequence::Writer;
 
 use crate::Subscribed;
 
-/// docs/spec/sync/pages.yaml, Restated
 type Text = (Writer, String, u128);
 
-/// docs/spec/sync/pages.yaml, Restated
 #[derive(Default)]
 struct Tally {
     clock: u64,
@@ -16,7 +14,6 @@ struct Tally {
     subscriptions: BTreeMap<u64, Subscription>,
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 #[derive(Default)]
 struct Subscription {
     held: u64,
@@ -25,11 +22,9 @@ struct Subscription {
 }
 
 thread_local! {
-    /// docs/spec/sync/pages.yaml, Restated
     static TALLY: RefCell<Tally> = RefCell::default();
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 pub(crate) fn subscribed() -> Subscribed {
     TALLY.with_borrow_mut(|tally| {
         tally.clock += 1;
@@ -39,7 +34,6 @@ pub(crate) fn subscribed() -> Subscribed {
     })
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 pub(crate) fn weighed(
     subscription: Subscribed,
     text: (Writer, &str, u128),
@@ -76,7 +70,6 @@ pub(crate) fn weighed(
     });
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 #[must_use]
 pub fn outweighed() -> Option<(u64, u64)> {
     TALLY.with_borrow(|tally| {
@@ -88,7 +81,6 @@ pub fn outweighed() -> Option<(u64, u64)> {
     })
 }
 
-/// docs/spec/sync/pages.yaml, Restated
 pub fn clear() {
     TALLY.take();
 }

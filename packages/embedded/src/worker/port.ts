@@ -31,11 +31,8 @@ import { Signal } from "../lib/signal";
 import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
-import type {
-  Taken,
-  Transition as TransitionLaw,
-  Unheld,
-} from "../../../../docs/spec/queries/watches.yaml";
+import type { Delivered, Together } from "../../../../docs/spec/queries.yaml";
+import type { Taken } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Terminated } from "../../../../docs/spec/storage/opfs.md";
@@ -51,7 +48,6 @@ import type {
   Tokens,
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import type {
-  Patched,
   Persisted,
   Port as PortLaw,
   Relayed,
@@ -120,7 +116,7 @@ interface PendingRequest<L> {
 
 type Settled = (outcome: Outcome, transition?: Transition) => void;
 
-/** {@link TransitionLaw} {@link Plain} */
+/** {@link Together} {@link Plain} */
 interface Turn {
   readonly heard: readonly Heard[];
   readonly settlements: readonly ((transition?: Transition) => void)[];
@@ -826,7 +822,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     link.port.postMessage(acknowledged === undefined ? request : { ...request, acknowledged });
   }
 
-  /** {@link Receipt} {@link TransitionLaw} */
+  /** {@link Receipt} {@link Together} */
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "frames":
@@ -865,7 +861,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     }
   }
 
-  /** {@link Receipt} {@link TransitionLaw} {@link Plain} {@link Taken} */
+  /** {@link Receipt} {@link Together} {@link Plain} {@link Taken} */
   private turn(link: L, frames: readonly WorkerResponse[]): void {
     const heard: Heard[] = [];
     const settlements: Turn["settlements"][number][] = [];
@@ -982,7 +978,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     if (answers.length > 0 || settlements.length > 0) this.land(answers, settlements);
   }
 
-  /** {@link Subscribed} {@link TransitionLaw} {@link Plain} */
+  /** {@link Subscribed} {@link Together} {@link Plain} */
   private land(answers: readonly WatchAnswer[], settlements: Turn["settlements"][number][]): void {
     const transition = new Transition();
     const info: WatchUpdateInfo = { transition };
@@ -1010,7 +1006,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     this.watches.delete(watchId);
   }
 
-  /** {@link Patched} {@link Unheld} */
+  /** {@link Delivered} */
   private patch(watchId: number, watch: Watch, patch: WatchPatch): boolean {
     try {
       watch.lastValue = Patch.apply(watch.lastValue, patch);

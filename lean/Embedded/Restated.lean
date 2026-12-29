@@ -1,8 +1,8 @@
 /-!
 # A release held while a page is subscribed again
 
-The model of `crates/remote/src/driver/reads.rs`, `Reads`, for `docs/spec/sync/pages.yaml`,
-Restated and Applied: which transitions land, and when this device's writes are released by the
+The model of `crates/remote/src/driver/reads.rs`, `Reads`, for `docs/spec/sync/pages.yaml,
+Applied`: which transitions land, and when this device's writes are released by the
 session's version (`Pages::land` releases through `client.version()`, `reads.rs`, `transition`).
 
 A query's subscription is `Behind` a page whose cursor it names, `Asked`, `Open` (answered on its
@@ -24,10 +24,9 @@ Proved of `code` (`reads.rs` as written):
 - in every reachable state an `Open` query has answered on its wire (`invariant`), so **no write is
   released before every live page has answered** (`released_live`).
 
-`goesOn` releases by the session's version while it holds, as `pages.yaml, Restated` says
-("Releases go on"): it releases past a transition that a `Restated` page has not answered
-(`goes_on_releases_unanswered`), where `code` holds the release and lands it with the answer
-(`code_holds`).
+`goesOn` releases by the session's version while it holds: it releases past a transition that a
+`Restated` page has not answered (`goes_on_releases_unanswered`), where `code` holds the release
+and lands it with the answer (`code_holds`).
 
 Not modelled: a `Woken` holder (`rouse`), the texts named (`Seats`) and what a landing writes.
 A restart clears `held` and asks every `Open` query again (`restarted`).

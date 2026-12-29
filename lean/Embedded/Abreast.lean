@@ -1,5 +1,5 @@
 /-!
-docs/spec/sync/pages.yaml, Abreast, Brought, Restated. A device behind a held text caught up by a
+docs/spec/sync/pages.yaml, Abreast. A device behind a held text caught up by a
 chunk read asked after its page, which answers only while nothing
 folded since: beside a writer it never does (`read_starves`). This model is the rule that replaced
 the read. A page's own run brings each text's chunks with its rows, from its one snapshot, and nothing is asked
@@ -611,7 +611,7 @@ inductive Row where
   /-- Landed with them. -/
   | step
   /-- A later row landed without them, a text brought before this one leaving no room: its watch
-  keeps the answer it showed (docs/spec/queries/watches.yaml, Late), and the device records edits
+  keeps the answer it showed (docs/spec/queries.yaml, Together), and the device records edits
   over that fold (docs/spec/fields/base.yaml, Trailed). -/
   | withheld
   /-- The limit: shown as the query returned it, ahead of chunks that never fit. The device

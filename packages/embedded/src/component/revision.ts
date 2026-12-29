@@ -18,6 +18,7 @@ import { DocumentSize } from "../lib/size";
 import { Writer } from "../lib/writer";
 import { Scan } from "../client/scan";
 import { read as readTime } from "./time";
+import type { Paged } from "../../../../docs/spec/queries.yaml";
 import type {
   Called,
   Content,
@@ -30,7 +31,6 @@ import type {
   Scope,
   Stored,
 } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
 
 type Revision = Doc<"revisions">;
 type Listed = NamedTableInfo<DataModel, "revisions">;
@@ -54,7 +54,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return row ? Revisions.#value(row) : null;
   }
 
-  /** {@link Replicas}, {@link Scoped} */
+  /** {@link Replicas}, {@link Paged} */
   async list(
     { table, rowId, lineage, hosted = lineage }: Where,
     paginationOpts: PaginationOptions,
@@ -415,7 +415,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.revId < b.revId);
   }
 
-  /** {@link Scoped} */
+  /** {@link Paged} */
   #descending<Index extends IndexNames<Listed>>(
     index: Index,
     bounds: ((q: IndexRangeBuilder<Revision, NamedIndex<Listed, Index>>) => IndexRange)[],

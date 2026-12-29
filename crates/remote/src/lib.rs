@@ -242,7 +242,6 @@ pub(crate) static ASKS_COMPARED: std::sync::atomic::AtomicU64 =
 #[cfg(feature = "counters")]
 pub static UNRELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// docs/spec/sync/pages.yaml, Restated
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Subscribed {
     #[cfg(feature = "counters")]
@@ -250,7 +249,6 @@ pub struct Subscribed {
 }
 
 impl Subscribed {
-    /// docs/spec/sync/pages.yaml, Restated
     pub(crate) fn open() -> Self {
         #[cfg(feature = "counters")]
         return restated::subscribed();

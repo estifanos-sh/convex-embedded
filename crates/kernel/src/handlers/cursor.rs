@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Cursored
+//! docs/spec/queries.yaml, Paged
 
 use std::borrow::Cow;
 
@@ -8,35 +8,38 @@ use value::{Domain, Hasher, Hex, Value};
 
 use super::state::Ends;
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(crate) type Position = Vec<(String, ColValue)>;
 
-/// docs/spec/runtime/dispatch.yaml, Cursored, Copied; docs/spec/sync/pages.yaml, Stand
+/// docs/spec/queries.yaml, Paged
 #[derive(Clone, PartialEq)]
 pub(crate) enum Cursor {
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
-    End { scope: String, pin: Option<String> },
-    /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries.yaml, Paged
+    End {
+        scope: String,
+        pin: Option<String>,
+    },
+    /// docs/spec/queries.yaml, Paged
     At {
         scope: String,
         key: Position,
         sealed: Option<String>,
     },
-    /// docs/spec/sync/pages.yaml, Stand
-    SealedStart { scope: String, sealed: String },
-    /// docs/spec/sync/pages.yaml, Stand
+    SealedStart {
+        scope: String,
+        sealed: String,
+    },
     Unplaced {
         scope: Option<String>,
         sealed: String,
     },
-    /// docs/spec/runtime/dispatch.yaml, Copied
     Copied {
         sealed: String,
         stand: Vec<ColValue>,
     },
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(crate) fn scope(kind: &str, read: &str) -> String {
     let mut hash = Hasher::new(Domain::CURSOR_SCOPE);
     hash.bytes(kind.as_bytes()).bytes(read.as_bytes());
@@ -74,7 +77,6 @@ impl Cursor {
         matches!(self, Self::End { .. })
     }
 
-    /// docs/spec/sync/pages.yaml, Stand
     pub(crate) fn sealed(self) -> Option<String> {
         match self {
             Self::End { .. } => None,
@@ -85,7 +87,6 @@ impl Cursor {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Copied
     fn named(self, scope: &str, fields: &[String], equal: &[ColValue]) -> Self {
         let scope = scope.to_owned();
         match self {
@@ -147,7 +148,7 @@ impl Cursor {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.wire().text())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Copied
+    /// docs/spec/queries.yaml, Paged
     pub(crate) fn decode(text: &str) -> Option<Self> {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(text)
@@ -155,7 +156,7 @@ impl Cursor {
         Wire::read(std::str::from_utf8(&bytes).ok()?)?.cursor()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Copied
+    /// docs/spec/queries.yaml, Paged
     fn read(text: Option<&str>, scope: &str) -> Result<Option<Self>, String> {
         let Some(text) = text else {
             return Ok(None);
@@ -176,18 +177,18 @@ impl Cursor {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(crate) struct Answer {
     pub(crate) scope: String,
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
+    /// docs/spec/queries.yaml, Paged
     key: String,
     pub(crate) start: Option<Cursor>,
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
+    /// docs/spec/queries.yaml, Paged
     pub(crate) end: Option<(String, Cursor)>,
 }
 
 impl Answer {
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
+    /// docs/spec/queries.yaml, Paged
     pub(crate) fn open(
         cursor: Option<&str>,
         end_cursor: Option<&str>,
@@ -216,7 +217,6 @@ impl Answer {
         })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Copied
     pub(crate) fn name(&mut self, fields: &[String], equal: &[ColValue]) {
         let scope = &self.scope;
         self.start = self
@@ -233,7 +233,7 @@ impl Answer {
         });
     }
 
-    /// docs/spec/queries/pagination.yaml, Provisional
+    /// docs/spec/queries.yaml, Paged
     fn provisional(&self) -> String {
         let mut hash = Hasher::new(Domain::QUERY_KEY);
         hash.bytes(self.key.as_bytes());
@@ -244,7 +244,7 @@ impl Answer {
         .encode()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored
+    /// docs/spec/queries.yaml, Paged
     pub(crate) fn continued(&self, last: Option<Position>) -> String {
         match (&self.end, last) {
             (Some((end, _)), _) => end.clone(),
@@ -263,7 +263,6 @@ impl Answer {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Stand
 pub(crate) fn hosted(ended: &str) -> Option<(String, Option<Vec<ColValue>>)> {
     let body = storage::json::object(ended).ok()?;
     let sealed = string(body.get("e")?)?;
@@ -273,7 +272,6 @@ pub(crate) fn hosted(ended: &str) -> Option<(String, Option<Vec<ColValue>>)> {
     Some((sealed, stand))
 }
 
-/// docs/spec/sync/pages.yaml, Stand
 fn stands(held: &storage::json::Raw) -> Option<Vec<ColValue>> {
     entries(held, &mut |entry| {
         let ([first, _], _) = leading(entry)?;
@@ -281,7 +279,7 @@ fn stands(held: &storage::json::Raw) -> Option<Vec<ColValue>> {
     })
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 fn position(held: &storage::json::Raw) -> Option<Position> {
     entries(held, &mut |entry| {
         let ([Some(first), second], 1 | 2) = leading(entry)? else {
@@ -310,7 +308,7 @@ fn string(raw: &storage::json::Raw) -> Option<String> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 fn col(raw: Option<&storage::json::Raw>) -> Option<ColValue> {
     match raw {
         None => Some(ColValue::Undefined),
@@ -318,7 +316,7 @@ fn col(raw: Option<&storage::json::Raw>) -> Option<ColValue> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 fn leading(raw: &storage::json::Raw) -> Option<([Option<&storage::json::Raw>; 2], usize)> {
     let (mut lead, mut count) = ([None; 2], 0usize);
     storage::json::items(raw.get(), &mut |item| {
@@ -332,16 +330,16 @@ fn leading(raw: &storage::json::Raw) -> Option<([Option<&storage::json::Raw>; 2]
     Some((lead, count))
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 const MEMBERS: [&str; 5] = ["s", "p", "k", "e", "u"];
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 enum Key<'a> {
     Unplaced,
     At(Cow<'a, [(String, ColValue)]>),
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored, Copied
+/// docs/spec/queries.yaml, Paged
 #[derive(Default)]
 struct Wire<'a> {
     scope: Option<Cow<'a, str>>,
@@ -420,7 +418,7 @@ impl Wire<'_> {
         })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored, Copied
+    /// docs/spec/queries.yaml, Paged
     fn cursor(self) -> Option<Cursor> {
         if self.scope.is_some() && self.stand.is_some() {
             return None;
@@ -433,7 +431,6 @@ impl Wire<'_> {
             (Some(scope), None, pin, None) => Cursor::End { scope, pin },
             (Some(scope), None, None, Some(sealed)) => Cursor::SealedStart { scope, sealed },
             (None, None, None, Some(sealed)) => Cursor::Copied { sealed, stand },
-            // docs/spec/sync/pages.yaml, Stand
             (scope, Some(Key::Unplaced), None, Some(sealed)) if stand.is_empty() => {
                 Cursor::Unplaced { scope, sealed }
             }

@@ -12,7 +12,7 @@ struct Deployment {
 
 /// docs/spec/runtime/swift.yaml, Followed
 protocol Follower: AnyObject {
-  /// docs/spec/queries/watches.yaml, Unheld; docs/spec/runtime/swift.yaml, Followed, Handed
+  /// docs/spec/runtime/swift.yaml, Followed, Handed
   func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Bool)?
 }
 
@@ -644,7 +644,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
+  /// docs/spec/queries/watches.yaml, Taken; docs/spec/queries.yaml, Together;
+  /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
   private func land(_ turn: Turn, moved: Bool) {
     guard !turn.landing.isEmpty || moved || turn.took > 0 || !turn.laid.isEmpty else { return }
     let shut = self.shut

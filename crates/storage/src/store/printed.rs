@@ -49,7 +49,6 @@ impl Printed {
         self.rows.insert((query, print), (doc, shown));
     }
 
-    /// docs/spec/sync/pages.yaml, Rewritten
     pub(super) fn rewritten(&mut self, doc: DocId) {
         let Some(kept) = self.docs.remove(&doc) else {
             return;
@@ -67,7 +66,6 @@ impl Printed {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Rewritten
     pub(super) fn renamed(&mut self, id: &str) {
         let docs: Vec<DocId> = self.named.get(id).into_iter().flatten().copied().collect();
         for doc in docs {

@@ -23,7 +23,7 @@
 //! answered all it was asked, the frames of a round handed to one turn and no further input
 //! following. One `gate` line.
 //!
-//! The `reached` gate (docs/spec/runtime/dispatch.yaml, Readers): one local write that none of W
+//! The `reached` gate (docs/spec/queries.yaml, Reruns): one local write that none of W
 //! watches reads, each shown the deployment's copy and learned, examines none of them, at W = 10
 //! and 100. One `gate` line.
 
@@ -299,8 +299,7 @@ fn named(answer: Option<&CoreAnswer>) -> String {
     format!("{names:?}")
 }
 
-/// `frame`, its page answers bringing no held text while `bare` lasts
-/// (docs/spec/sync/pages.yaml, Brought).
+/// `frame`, its page answers bringing no held text while `bare` lasts.
 fn textless(frame: CoreInput<'static>, bare: &mut usize) -> Result<CoreInput<'static>, String> {
     let (socket, text) = match frame {
         CoreInput::Frame { socket, text } => (socket, text),

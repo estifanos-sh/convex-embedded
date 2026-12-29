@@ -19,6 +19,7 @@ import {
   type RetiredForwards,
 } from "./answers";
 import { Paged } from "../../server/paged";
+import type { Settled } from "../../../../../docs/spec/patterns.yaml";
 import type {
   Gap,
   Reminted,
@@ -28,7 +29,6 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Twice } from "../../../../../docs/spec/storage/outbox.md";
-import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 
 const FIELDS_BYTES = "fields".length + 1 + 2;
 const BARE_BYTES = "bare".length + 1 + 2 + 2;
@@ -581,7 +581,7 @@ export class Receipts {
     });
   }
 
-  /** {@link Verdicts} {@link Resend} {@link Resent} */
+  /** {@link Settled} {@link Resend} {@link Resent} */
   async hold(
     verdicts: readonly {
       counter: number;

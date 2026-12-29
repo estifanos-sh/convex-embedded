@@ -1,8 +1,8 @@
 /-!
 # The device watch
 
-The model of one hosted watch of `crates/kernel/src/watches.rs`: `docs/spec/queries/watches.yaml`,
-Online, Holds, Unreturned, Rebuilt, Stood, Late, Reconnected, and `docs/spec/sync/auth/partitions.yaml`,
+The model of one hosted watch of `crates/kernel/src/watches.rs`: `docs/spec/queries.yaml`,
+Loads, Offline, Proved and Shown; `docs/spec/queries/watches.yaml`, Holds; and `docs/spec/sync/auth/partitions.yaml`,
 Clear (`cleared`). A watch is `Loading`, `Local` (no
 deployment answer exists), `Landed` (the deployment's copy, the `Basis` a device run may walk, the
 `Run` over this device's writes through a commit, and `ahead`: the store holds more than the copy,
@@ -784,11 +784,11 @@ theorem landing_drops_queued :
   decide
 
 /-- Offline with no stored page, the watch runs and shows an error; the device comes online, so it
-loads (Reconnected); a landing that does not answer its query changes rows its last run read. -/
+loads; a landing that does not answer its query changes rows its last run read. -/
 def reconnected : List Event :=
   [.ran (some { returned := false }), .online true, .land none false [] (some true)]
 
-/-- Online, the watch waits for the deployment (Online): `changed` queues no device run. -/
+/-- Online, the watch waits for the deployment: `changed` queues no device run. -/
 theorem changed_waits_online :
     after (opened false none []) reconnected =
       { state := .unanswered, shown := .result 1, runs := 1 } := by

@@ -37,11 +37,11 @@ Located:
     id no table spells is refused as convex-backend's `with_argument_error` refuses it, and one of
     another table than the call names as `check_table_name` does, asked only once it named no row of
     that table. Another replica's lineage whose row has not landed misses, and a query's miss waits
-    on that id (storage/ids.md, Unlanded). A query's read by id of a hosted row the store does
-    not hold answers the deployment's copy (queries/watches.yaml, Named), and a mutation's read
+    on that id. A query's read by id of a hosted row the store does
+    not hold answers the deployment's copy (patterns.yaml, Absent), and a mutation's read
     or write of one commits nothing (fields/disclosure.yaml, Withheld). A row a held row names whose file bytes have not been
     installed is pending (files/reads.yaml, Uninstalled).
-  from: [Port, storage/ids.Unlanded, principles.Convex]
+  from: [Port, patterns.Absent, principles.Convex]
 
 Handed:
   rule: >-
@@ -107,75 +107,13 @@ Searched:
     staged stands in place of the stored one.
   from: [Streamed, principles.Convex, principles.Cost]
 
-Systems:
-  rule: >-
-    A system table's rows (`_scheduled_functions`, `_storage`) are read as the store holds them, in
-    the stream's order, the rows the stream asks for and no more, merged with the mutation's own
-    jobs and stored files by that order: the walk starts at its range's near end, a creation-time
-    key at or past it or the id itself, so a range reads no row before its near end, a key of another
-    type standing below or above every row alike, and it stops past the far end. A stream sees the
-    mutation's jobs, files, cancels and deletes as they stood at its first read, a page as they
-    stand, and renders a staged row only as its walk reaches it. A system row counts toward no
-    transaction limit, while a page's `maximumRowsRead` and `maximumBytesRead` bound it. A query of
-    any other `_` table reads empty and finds no index, as Convex's does of a table it shows no
-    function. Each document is written as Convex renders it, its fields in ascending order of their
-    names, a minted id behind its own tag, and a change to one names the table a commit names for
-    it.
-  from: [Streamed, principles.Convex, principles.Cost]
-
-Cursored:
-  rule: >-
-    A paginated read's cursor is the base64url of a JSON record naming the read it continues, its
-    scope, and a place in its order (each field of the order and the column it holds, `Undefined`
-    where the row lacks it) or its end, on the device as on the deployment (`lib/cursor.ts`,
-    `answer.ts`, `client/scan.ts`). A cursor that is not one, or that another read minted, is
-    refused in Convex's own text (convex-backend `cursor_parse_error`, `invalid_cursor`), whose
-    `InvalidCursor` Convex's paginated hooks read to restart. A cursor stands at its row's key now
-    while the row keeps the values it read there, else at the key it holds; a page answers as
-    Convex's `queryPage` does, its status cut by a limit or past 6,144 rows, three quarters of a
-    Convex array's 8,192 items (Convex's limits counting only for a replicated read), and its size
-    read as Convex's serde reads a `usize`, `null`, NaN and the infinities as none, any other value
-    refused in serde's words. A page's end is pinned under a name its range and start cursor make,
-    the page whose end it stands at named until it pins.
-  from:
-    [
-      queries/pagination.Cursors,
-      queries/pagination.Split,
-      queries/pagination.Scoped,
-      queries/pagination.Journal,
-      principles.Convex,
-    ]
-
-Tracked:
-  rule: >-
-    One evaluation's read set is what commits are matched against: the tables read whole, the
-    rows read by id (each held once, the readers index holding the same ids, never copied), the
-    collaborative fields disclosed, the scans with a leading equality (each table, field and
-    residual held once beside its equality values, sorted once, so a rerun's merge-walk against the
-    last), the windows of index keys a page or range covered, and the ids
-    it could not place, in order (storage/ids.md, Unnamed, Unlanded). A read files the keys it
-    walked as Convex files them, from its start to past its last row or its range's end once it
-    ran out, nothing when it read no row and did not run out; one it cannot name by index keys reads
-    its table whole. A write's after image reruns a scan or page whose bounds or window hold it.
-  from: [Streamed, storage/ids.Unnamed, storage/ids.Unlanded, principles.Cost]
-
-Ends:
-  rule: >-
-    An end of a range over index keys is a key prefix and the side of every key extending it it
-    stands on: a lower end that includes its prefix stands before them all and one that excludes it
-    after them, an upper end the other way round, so no end equals a key and a key is inside a range
-    or outside it; the empty prefix is an unbounded end. Ends with equal prefixes and sides compare
-    equal, and an index's spans stay sorted and disjoint, a span filed merging those it overlaps or
-    touches.
-  from: [principles.OnePath]
-
 Metered:
   rule: >-
     A transaction's meter counts what it reads, writes and schedules as convex-backend counts it,
     in Convex's order of metrics, and refuses in Convex's text (`format_bytes`, `udf/src/helpers.rs`)
     where Convex refuses: a row as an index yields it, before any filter; a `get` and each row a
     search returns as one point read of its table's id index, once; index ranges as the disjoint
-    spans the walked keys leave per index (Ends); a write once whatever it rewrites, at its new
+    spans the walked keys leave per index; a write once whatever it rewrites, at its new
     document's size; a scheduled function, a file stored and a file read (once a transaction)
     refused before they count. A replicated function's meter holds Convex's limits, a local
     function's none past what its nested calls' `transactionLimits` ask
@@ -187,7 +125,12 @@ Metered:
     `ctx.meta.getTransactionMetrics` reports each metric's use and what is left, unbounded where no
     limit holds.
   from:
-    [runtime/meta.Members, runtime/limits/transactions.Convex, runtime/limits/local.Metered, Ends]
+    [
+      runtime/meta.Members,
+      runtime/limits/transactions.Convex,
+      runtime/limits/local.Metered,
+      queries.Reruns,
+    ]
 
 Foreseen:
   rule: >-
@@ -343,27 +286,6 @@ Run:
     (runtime/limits/transactions.yaml, Predicted, Carried).
   from: [principles.OnePath, mutations/nested.Framed, Nested]
 
-Readers:
-  rule: >-
-    The watches file each reader under the tables it reads whole, the rows it reads by id, the
-    collaborative fields it discloses, and the scans and windows of index keys it covered, each
-    entry holding what decides a hit: a row's disclosed collaborative fields, or a scan's or
-    window's range (Ends). A write hits the readers of its row by id, the scans and windows whose
-    range holds its after image, and the readers of its table read whole (Tracked). A change reaches
-    exactly the readers it hits, at a cost of a logarithmic factor of the readers filed plus those it
-    reaches, and each written document's columns are decoded once per write. A change to
-    collaborative fields alone moves no key, so only the readers of those fields see it. A row a
-    watch holds is filed under one record from its first hold until nothing names it: the readers
-    filed under it, the watches that hear it (queries/watches.yaml, Unreturned) and the edits a run
-    asked of the store. A watch holding a row is one entry of its record naming every role it holds
-    the row in, and of each field it holds. A run's read set and a copy's readback name a held row
-    by the record's own id, a read set's scan names its equality value by the record's own key, a
-    window and a scan's residual are one value its read set and its filing hold, which a rerun that
-    reads it again keeps. A watch's edit holds are one list sorted by the record's number, the rows a pass
-    first heard merged into it once when the pass ends. A rerun files and unfiles only what differs
-    from its last read set.
-  from: [Tracked, Ends, queries/watches.Unreturned, principles.Cost]
-
 Reach:
   rule: >-
     A watch reads the deployment's copy while its store replicates and the deployment is reachable
@@ -385,10 +307,10 @@ Reach:
     failure moves.
   from:
     [
-      queries/watches.Online,
       queries/watches.Connected,
       mutations/online.Offline,
       sync/replication.Terminal,
+      queries.Loads,
       principles.Events,
     ]
   lean:
@@ -410,85 +332,10 @@ Scoped:
     the scope held. A retained result's watches, and whether the client was sent or landed it, are
     one record under its key. A subscription formed again as it was moves nothing. A retained result
     is the copy the deployment answers now only once the client landed its page since it was told to
-    hold it (queries/watches.yaml, Call); a closing watch leaves the scope and its indexes while its
+    hold it (queries.yaml, Loads); a closing watch leaves the scope and its indexes while its
     retained result stays (patterns.yaml, Held), and a clear of the partition reruns every watch
     from loading (sync/auth/partitions.yaml, Clear).
-  from: [queries/watches.Call, patterns.Held, principles.Cost]
-
-Formed:
-  rule: >-
-    A watch's hosted subscription is formed in the identity partition the store stands in from its
-    arguments: each local id its validator types, and its pagination cursor's boundary row and the
-    index values read there, mapped to hosted ids, with the end its `endCursor` or its journal
-    pinned. A row the device's own unsettled write inserts waits for that write's settlement
-    (runtime/kernel.yaml, Mapped); any other minted id goes as it is, which the
-    deployment maps as it maps a call's (storage/ids.md, Behind), and a pinned end whose row has no
-    hosted twin is left out until it does. A position whose last key is no id, a component's own
-    list (a revision list's `revId`), names no row: it goes to the deployment as the cursor it is.
-    A watch stays filed under those rows until it closes, and a remote change to one of them, or to
-    its whole table, or a move of the partition forms it again; a change to collaborative fields
-    alone moves no id or cursor row. A failure to form is reported once per distinct message,
-    the watch held unformed until the next write, and a function of the device alone forms none.
-  from: [Scoped, storage/ids.Settled, storage/ids.Behind, principles.Events]
-
-Served:
-  rule: >-
-    A run's answer leaves through the outbox behind the commits it must not overtake
-    (queries/watches.yaml, Publish). While the deployment is reachable a watch with a hosted
-    subscription answers once the deployment's copy of what it reads has landed, loading until then
-    (queries/watches.yaml, Online, Holds, Throws), as does a run that met pending file bytes
-    (files/reads.yaml, Uninstalled), a field held only as a manifest (fields/disclosure.yaml,
-    Manifest) or a result kept from its run (queries/watches.yaml, Unreturned); a copy it cannot
-    read back over the store is no stand-in, so a connected watch loads; the device's own write
-    answers over the copy (queries/watches.yaml, Overlay, OwnWrites, Refused); a deployment's
-    refusal is thrown as it typed it; and replication ended by a failure answers it. A run of the
-    device alone, one not formed, one whose pinned run read the device's own write, one that read
-    pending bytes or a sealed file's opened URL (fields/sealed.yaml, Served) waits for no copy. A
-    run that read nothing runs again only as a client starts, and offline the store answers. A run's
-    value is decoded once and only the rows a write since reached are asked of the store again.
-  from:
-    [
-      queries/watches.Online,
-      queries/watches.Holds,
-      queries/watches.Throws,
-      queries/watches.Overlay,
-      Reach,
-    ]
-
-Pinned:
-  rule: >-
-    A watch keeps the end each paginated read's first answer that was not done fixed, as Convex's
-    journal holds the latest run's (queries/pagination.yaml, Journal, Pin): a page not done pins at
-    its cursor, a done page at its range's end once the answer is complete, and an answer given
-    online before the deployment's copy reached the device pins nothing, done or not, for it says
-    only what the device holds: a done one would pull the whole table, and a cursor it handed would
-    name a row no deployment page ends at, which a later page's open waits for (sync/pages.yaml,
-    Order). The deployment's page ends where its journal pins it, never at an end of the device's
-    own (queries/pagination.yaml, Journal): a copy that ends elsewhere than the read's pin, done or
-    not, as a page with no copy or journal answers on a reopened or emptied store
-    (queries/pagination.yaml, Journal), answers at the copy's end, a done one at its provisional
-    end, and that end pins the read; only an `endCursor` the read asked keeps its own (Scoped);
-    a run whose answer was the copy though it read a write of the device's (queries/watches.yaml,
-    OwnWrites), and offline, where no subscription forms, one whose unpinned read that pin moved,
-    runs again over the store to that end, so a page over a copy shows the device's pending writes
-    up to the copy's end, never the copy alone (principles.Deterministic): the first answers nothing,
-    and the writes it owes wait for that run. A served page
-    carries the device's cursor, never the deployment's (queries/pagination.yaml, Unnamed): the
-    asked `endCursor`, the provisional or pinned end of a done page, or the device's position where
-    the deployment's cursor ends it, which holds once its rows were deleted (sync/pages.yaml, Stand;
-    queries/pagination.yaml, Scoped).
-  from: [queries/pagination.Journal, queries/pagination.Pin, queries/pagination.Unnamed, Formed]
-
-Copied:
-  rule: >-
-    A page served from the deployment's copy before any run of its read on the device, as when
-    its handler first reads a row the device does not yet hold, still answers a device cursor: one
-    naming no scope, carrying the deployment's cursor, its stand (the key past the read's
-    equality prefix) and the withheld rows it ends on. A page starting at it forms the deployment's
-    page from that cursor, and a run of its read on the device takes the read's scope and
-    stands at that key, so the next page lists the rows after the first's and never the first's
-    again, as Convex's `usePaginatedQuery` loads a page from the one before.
-  from: [Pinned, sync/pages.Stand, queries/pagination.Cursors, principles.Deterministic]
+  from: [patterns.Held, queries.Loads, principles.Cost]
 
 Localized:
   rule: >-
@@ -503,7 +350,7 @@ Localized:
     the answer waits while the store holds one at another. Rows the device deleted leave their
     arrays, an object's field the run does not return is absent, an array's places are the copy's,
     and the answer is written once at its size from the skeleton and rows, never a copy of either.
-  from: [queries/watches.Overlay, principles.Cost]
+  from: [patterns.Settled, principles.Cost]
 
 Harness:
   rule: >-

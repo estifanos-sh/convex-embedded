@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+//! docs/spec/runtime/kernel.yaml, Subscribed
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -20,9 +20,9 @@ struct Shared {
     provider: u32,
     /// docs/spec/runtime/kernel.yaml, Subscribed
     request: Arc<CallRequest>,
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     hosted: Few<u32>,
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     unhosted: Few<u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed
     last: Option<(i64, Last)>,
@@ -112,7 +112,7 @@ pub(crate) struct Leases {
 pub(crate) enum Joined {
     /// docs/spec/runtime/kernel.yaml, Subscribed
     Opened(u32),
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Shared { watch: u32, scoped: Option<bool> },
     /// docs/spec/runtime/kernel.yaml, Subscribed
     Held,
@@ -123,7 +123,7 @@ pub(crate) enum Joined {
 pub(crate) enum Left {
     /// docs/spec/runtime/kernel.yaml, Subscribed
     Closed(u32),
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Stays { watch: u32, scoped: Option<bool> },
     /// docs/spec/runtime/kernel.yaml, Subscribed
     Unknown,
@@ -371,7 +371,7 @@ impl Fan {
             .map(|subscribed| subscribed.client)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn hosted(&self, watch: u32) -> Option<bool> {
         Some(!self.shared.get(&watch)?.hosted.is_empty())
     }

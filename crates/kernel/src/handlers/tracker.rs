@@ -1,5 +1,3 @@
-//! docs/spec/runtime/dispatch.yaml, Tracked
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -8,7 +6,7 @@ use storage::{ColValue, Edge, Range};
 
 use super::meter::Interval;
 
-/// docs/spec/storage/ids.md, Unnamed, Unlanded
+/// docs/spec/storage/ids.md, Unnamed; docs/spec/patterns.yaml, Absent
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,
@@ -30,7 +28,7 @@ where
 }
 
 impl ReadSet {
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &str)> {
         each(&self.docs)
     }
@@ -47,7 +45,7 @@ impl ReadSet {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn keep(&mut self, last: &Self) {
         for (window, was) in self.windows.iter_mut().zip(&last.windows) {
             if window == was {
@@ -64,9 +62,7 @@ impl ReadSet {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
-/// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Ids = BTreeMap<String, Box<[Arc<str>]>>;
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadFields {
@@ -74,18 +70,18 @@ pub(crate) struct ReadFields {
     pub(crate) fields: Vec<String>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum KeyOf<S, B> {
     Text(S),
     Value(B),
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 pub(crate) type Key = KeyOf<Arc<str>, Arc<[u8]>>;
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 pub(crate) type Valued<'v> = KeyOf<&'v str, Vec<u8>>;
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 pub(crate) type Probe<'a> = KeyOf<&'a str, &'a [u8]>;
 
 impl<S: AsRef<str>, B: AsRef<[u8]>> KeyOf<S, B> {
@@ -115,14 +111,13 @@ impl<'v> Valued<'v> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadPoints {
     pub(crate) table: Arc<str>,
     pub(crate) field: Arc<str>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) r#match: Arc<Match>,
-    /// docs/spec/runtime/dispatch.yaml, Tracked, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) values: Box<[Key]>,
 }
 
@@ -167,7 +162,6 @@ pub(crate) struct ReadWindow {
     pub(crate) r#match: Match,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone)]
 pub(crate) struct Match {
     pub(crate) fields: Vec<String>,
@@ -202,7 +196,7 @@ impl Ord for Match {
 pub(crate) struct Tracker {
     whole: BTreeSet<String>,
     docs: Docs,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     points: BTreeMap<(String, String, Match), BTreeSet<Key>>,
     windows: Vec<ReadWindow>,
     disclosed: BTreeMap<String, BTreeSet<String>>,
@@ -210,7 +204,7 @@ pub(crate) struct Tracker {
     paired: BTreeSet<String>,
     pub(crate) waiting: bool,
     pub(crate) unreturned: bool,
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     pub(crate) unmatched: bool,
     /// docs/spec/files/reads.yaml, Uninstalled
     pub(crate) unfiled: bool,
@@ -229,12 +223,10 @@ impl Tracker {
         each(&self.docs).collect()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn rows(&mut self) -> Docs {
         std::mem::take(&mut self.docs)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn doc(&mut self, table: &str, id: &str) {
         if let Some(ids) = self.docs.get_mut(table) {
             if !ids.contains(id) {
@@ -246,7 +238,7 @@ impl Tracker {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(crate) fn scan(&mut self, table: &str, mut matching: Match, field: &str, value: &ColValue) {
         if matches!(value, ColValue::PendingCommitTs) {
             self.table(table);
@@ -278,7 +270,7 @@ impl Tracker {
         self.unnamed.extend(ids);
     }
 
-    /// docs/spec/storage/ids.md, Unlanded
+    /// docs/spec/patterns.yaml, Absent
     pub(crate) fn paired(&mut self, id: &str) {
         self.paired.insert(id.to_owned());
     }
@@ -289,7 +281,6 @@ impl Tracker {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn wire(self) -> (ReadSet, Vec<String>) {
         let points = self
             .points

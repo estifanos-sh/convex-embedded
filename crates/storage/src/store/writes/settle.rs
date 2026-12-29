@@ -133,7 +133,7 @@ impl Writes<'_, '_> {
         self.reshow(&applied, now_ms, &mut moved)?;
         let shown = self.txn.shown(moved)?;
         released.committed.append(&mut settled.released.committed);
-        // docs/spec/queries/watches.yaml, Stood
+        // docs/spec/queries.yaml, Shown
         if refused {
             released.writes.push(seq);
         }

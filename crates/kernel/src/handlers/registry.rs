@@ -411,7 +411,7 @@ pub(crate) fn component(reference: &str) -> Option<String> {
     Some(format!("{COMPONENT}{module}:{function}"))
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
+/// docs/spec/queries.yaml, System
 pub(crate) use storage::function_path as path;
 
 /// docs/spec/runtime/dispatch.yaml, Registered

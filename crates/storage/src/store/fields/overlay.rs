@@ -46,7 +46,7 @@ impl Txn<'_> {
         Ok(BoundIds::of(kept, overlaid))
     }
 
-    /// docs/spec/fields/disclosure.yaml, Manifest
+    /// docs/spec/patterns.yaml, Absent
     pub(in crate::store) fn fields_met(&self) {
         self.store()
             .met

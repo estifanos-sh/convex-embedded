@@ -156,7 +156,7 @@ class MobileConvexClient(
     override suspend fun action(name: String, args: Map<String, String>): String =
         run(CallKind.Action, name, args).json(64)
 
-    /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Online
+    /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries.yaml, Loads
     override suspend fun subscribe(
         name: String,
         args: Map<String, String>,
@@ -215,13 +215,13 @@ class MobileConvexClient(
             throw failure(error)
         }
 
-    /// docs/spec/runtime/kotlin.yaml, Transitioned
+    /// docs/spec/queries.yaml, Together
     internal fun transitions(): Flow<Unit> = taken.transitions
 
     /// docs/spec/runtime/kotlin.yaml, Subscribed, Closed
     internal val lifetime: Lifetime get() = taken.lifetime
 
-    /// docs/spec/runtime/kotlin.yaml, Subscribed, Transitioned, Main
+    /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries.yaml, Together
     internal fun failed(deposit: () -> (() -> Unit)?) = taken.turn { deposit()?.let(taken::handed) }
 
     /// docs/spec/sync/peers.yaml, Observed
@@ -294,7 +294,8 @@ class MobileConvexClient(
         }
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Marshalled, Tree, Main; docs/spec/mutations/settlement.yaml, Answered
+    /// docs/spec/runtime/kotlin.yaml, Marshalled, Tree; docs/spec/queries.yaml, Together;
+    /// docs/spec/mutations/settlement.yaml, Answered
     internal suspend fun run(
         kind: CallKind,
         name: String,
@@ -333,7 +334,6 @@ class MobileConvexClient(
     }
 
     private class Watcher(private val subscriber: QuerySubscriber) : Follower {
-        /** docs/spec/queries/watches.yaml, Unheld */
         private sealed interface Hold {
             object None : Hold
 

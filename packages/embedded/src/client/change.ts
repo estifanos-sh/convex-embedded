@@ -1,16 +1,16 @@
 import type { WatchChange } from "../storage/call";
 import type { InvalidationKey } from "./core";
-import type { Delivered } from "../../../../docs/spec/runtime/client.yaml";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 
 export type CommitSource = "local" | "remote";
 
-/** {@link Delivered} */
+/** {@link Together} */
 export interface Commit {
   readonly change: Change;
   readonly source: CommitSource;
 }
 
-/** {@link Delivered} */
+/** {@link Together} */
 export class Change {
   readonly tables = new Set<InvalidationKey>();
 
@@ -20,7 +20,7 @@ export class Change {
     return change;
   }
 
-  /** {@link Delivered} */
+  /** {@link Together} */
   wire(): WatchChange {
     return { tables: [...this.tables], rows: [] };
   }

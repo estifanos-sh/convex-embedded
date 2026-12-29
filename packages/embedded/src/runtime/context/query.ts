@@ -15,10 +15,10 @@ import { record } from "../../lib/record";
 import { Op } from "./port";
 import { captured, present } from "./values";
 import type { Turn } from "./turn";
-import type { Rebuilt, Unreturned } from "../../../../../docs/spec/queries/watches.yaml";
+import type { Offline, Proved } from "../../../../../docs/spec/queries.yaml";
 import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** {@link Built} {@link Ahead} {@link Rebuilt} */
+/** {@link Built} {@link Ahead} {@link Proved} */
 
 const MAX_QUERY_OPERATORS = 256;
 const FILTERS = new FilterBuilder(Expression.serialize);
@@ -243,7 +243,7 @@ export class Query implements AsyncIterableIterator<unknown> {
     return this.collected(false);
   }
 
-  /** {@link Unreturned} */
+  /** {@link Offline} */
   private async collected(unique: boolean): Promise<unknown[]> {
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
     const executing = this.start();

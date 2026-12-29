@@ -93,7 +93,6 @@ pub struct Facts {
 pub struct Settled {
     pub changed: Changed,
     pub released: Released,
-    /// docs/spec/sync/link.yaml, Ticked
     pub landed: Vec<(String, String)>,
     pub revision: Option<String>,
     /// docs/spec/mutations/revisions.yaml, Archive

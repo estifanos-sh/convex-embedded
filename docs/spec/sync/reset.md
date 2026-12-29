@@ -235,9 +235,9 @@ contract, writing nothing; a refused query reads the stamp, so its next run is t
 a device takes the refusal of a keyring read for no answer of it. A
 pull reads the stamp (its contract is the connection's, sync/contracts.yaml, Said): an open or its
 re-run reads it in the call that reads the component, past its run, where its
-answer needs it (sync/pages.yaml, Sealed); a feed or a tail reads it in its own call. A device
-needs the reset done: what it holds names state the reset clears. A plain page (sync/pages.yaml,
-Sealed) is no call on that state and answers through a reset: a reset writes the application's rows
+answer needs it; a feed or a tail reads it in its own call. A device
+needs the reset done: what it holds names state the reset clears. A plain page, one whose answer brings no held field's chunks and holds no stored file's URL, is no call
+on that state and answers through a reset: a reset writes the application's rows
 only where it mints a collaborative field's items (Minted), that field alone, with the version and
 room units such a write always writes beside it, never a row's
 lineage or its pairs, each row in one write. So a row a plain page returns is whole as it stood on
@@ -285,7 +285,7 @@ only the store holds (storage/outbox.md, Kept), ends the instance, empties it, a
 its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Kept,
 Restored), so no record, page or field seq of the earlier epoch reaches the new one,
 save, on the same deployment (Foreign), the journal each page still watched is subscribed again
-with (queries/pagination.yaml, Journal);
+with;
 the pairs of ids it kept come back, since each row's `_id` stands (Ids; storage/ids.md, Reset).
 A keep that fails empties nothing: replication ends with its failure (sync/replication.yaml,
 Terminal).

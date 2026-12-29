@@ -7,7 +7,7 @@ Uninstalled:
     one that threw it, and is refused `EMBEDDED_UNHELD` offline. `null` answers only a file this
     device deleted, for no answer says a file is gone (files/hosted.yaml, Rows). Any other file the
     device does not hold, or holds the metadata of alone where the read is of its URL or bytes, is a
-    row it does not hold (queries/watches.yaml, Named): the watch shows its held copy, offline as
+    row it does not hold (patterns.yaml, Absent): the watch shows its held copy, offline as
     online, and with none loads online and is refused `EMBEDDED_UNHELD` offline, and a mutation is
     the deployment's.
   from:

@@ -73,7 +73,7 @@ impl State {
             .collect()
     }
 
-    /// docs/spec/queries/pagination.yaml, Single
+    /// docs/spec/queries.yaml, Paged
     pub(crate) fn paginate(&mut self) -> Result<(), Fault> {
         let Mode::Query { paged, .. } = &mut self.frames.top_mut().mode else {
             return Ok(());
@@ -189,18 +189,18 @@ impl<T> Keyed<T> {
         self.items.push(item);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(crate) fn place(&mut self, id: &str, created: i64, item: T) {
         self.placed.push(id, created);
         self.push(id, item);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(crate) fn at(&self, at: usize, len: usize) -> Option<&T> {
         self.items.get(at).filter(|_| at < len)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub(crate) fn before(&self, id: &str, len: usize) -> Option<&T> {
         self.at(*self.first.get(id)?, len)
     }

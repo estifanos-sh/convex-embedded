@@ -59,12 +59,12 @@ import {
 } from "./connection";
 import type { Peers } from "../storage/peer";
 import { Reported } from "./reported";
+import type { Loads } from "../../../../docs/spec/queries.yaml";
 import type { Readable } from "../../../../docs/spec/patterns.yaml";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Admitted } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
@@ -92,7 +92,6 @@ import type {
   Opened,
   Persisted,
   Presented,
-  Queried,
   Reports,
   Revived,
   Signed,
@@ -480,7 +479,7 @@ export class EmbeddedClient implements QuerySource {
     return this.restart.kind === "idle" ? undefined : this.restart.done.catch(() => undefined);
   }
 
-  /** {@link Queried} */
+  /** {@link Loads} */
   query<Query extends Ref<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
@@ -575,7 +574,7 @@ export class EmbeddedClient implements QuerySource {
     return runner.upload(url, body, contentType === undefined ? undefined : { contentType });
   }
 
-  /** {@link Watched} {@link Online} */
+  /** {@link Watched} {@link Loads} */
   watchQuery<Query extends Ref<"query">>(
     query: Query,
     ...argsAndOptions: ArgsAndOptions<Query, WatchQueryOptions>

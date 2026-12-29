@@ -25,7 +25,6 @@ pub enum Bound {
     },
 }
 
-/// docs/spec/runtime/dispatch.yaml, Ends
 pub type Edge = Option<(ColValue, bool)>;
 
 /// docs/spec/runtime/dispatch.yaml, Streamed
@@ -95,7 +94,7 @@ pub enum Order {
     Desc,
 }
 
-/// docs/spec/queries/pagination.yaml, Resumed
+/// docs/spec/queries.yaml, Paged
 #[derive(Debug, Clone, Default)]
 pub struct ReadSpec {
     pub table: String,

@@ -31,8 +31,8 @@ Optimistic:
     next message. `getQuery` reads a query by name and arguments, null while it loads,
     `getAllQueries` lists every subscribed query of a name with its `QueryArgs`, and `setQuery` sets
     a serializable value its subscribers decode as they decode an answer; a drop or re-lay is a
-    transition (Transitioned).
-  from: [Shape, Main, Transitioned, mutations/optimistic.Native]
+    transition (queries.yaml, Together).
+  from: [Shape, mutations/optimistic.Native, queries.Together]
 
 Placed:
   rule: >-
@@ -154,8 +154,8 @@ Tree:
       runtime/value.Canonical,
       runtime/value.Names,
       runtime/value.Faults,
-      queries/watches.Ordered,
       runtime/native.Codec,
+      queries.Delivered,
     ]
 
 Applied:
@@ -169,7 +169,7 @@ Applied:
     plugin-generated class or a collection, since any other may cast its decoder to `JsonDecoder`.
     The gate counts the containers and references a landing makes and the landings a publish runs,
     never time.
-  from: [queries/watches.Shared, queries/watches.Unheld, principles.Cost]
+  from: [queries.Delivered, principles.Cost]
 
 Subscribed:
   rule: >-
@@ -180,9 +180,9 @@ Subscribed:
     its message quotes the answer. An answer is decoded off the main thread, and a turn deposits
     every watch's answer before resuming any collector; a subscriber holds at most its latest unsent
     result, and an end that finds one held hands it before the failure. A watch that fails to open
-    ends the flow with that failure, deposited in a turn of its own (Transitioned), which hands
+    ends the flow with that failure, deposited in a turn of its own (queries.yaml, Together), which hands
     nothing once the collection ended or `close` began after it started (Closed).
-  from: [Shape, queries/watches.Online, queries/watches.Transition, fields/sealed.Recorded, Closed]
+  from: [Shape, fields/sealed.Recorded, Closed, queries.Loads, queries.Together]
 
 Thrown:
   rule: >-
@@ -220,36 +220,6 @@ Jni:
     package's own generated contracts first; one built from another package fails its
     `EMBEDDED_RUNTIME` failure.
   from: [Serial, runtime/native.Once, sync/contracts.Admit]
-
-Main:
-  rule: >-
-    A turn's answers reach their subscribers on `Dispatchers.Main` in one ordering, every watch's
-    answer deposited before any collector resumes, ahead of a plain post while a frame's barrier
-    stands; the turn's call and commit settlements resolve on that same dispatcher after its
-    landings are delivered, while any other settlement is told once the block is queued so a main
-    thread blocked on one is not needed to settle it. A block still queued once the store stopped
-    taking inputs hands nothing.
-  from:
-    [
-      queries/watches.Transition,
-      queries/watches.Taken,
-      mutations/settlement.Answered,
-      fields/base.Device,
-      principles.Events,
-    ]
-
-Transitioned:
-  rule: >-
-    `transitionFlow` emits once on the main thread for each block of Main that handed any subscriber
-    a result, after every collector it resumed ran, the turns a held mutation kept back released
-    together as one transition: as Convex's `onTransition` hears a transition once every query holds
-    its result, a collector of it reads every subscription the client holds at the same transition
-    and none between two, so an application that derives state from several subscriptions derives it
-    there, never in one subscription's collector. Collectors resumed on `Dispatchers.Main.immediate`
-    run inside the block, and those on `Dispatchers.Main` in its order after it, so a transition is
-    heard after the results of its own dispatcher's collectors; one still busy with an earlier
-    transition hears the latest.
-  from: [Main, queries/watches.Transition, queries/watches.Taken, principles.Convex]
 
 Opened:
   rule: >-

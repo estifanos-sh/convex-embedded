@@ -5,18 +5,18 @@ import { base64url, unbase64url } from "./base64";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
-import type { Provisional, Scoped } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Paged } from "../../../../docs/spec/queries.yaml";
 
-/** {@link Scoped} */
+/** {@link Paged} */
 export type CursorKind = "query" | "revisions" | "devtools";
 
-/** {@link Scoped} */
+/** {@link Paged} */
 export interface CursorEntry {
   readonly field: string;
   readonly value: unknown;
 }
 
-/** {@link Scoped} */
+/** {@link Paged} */
 export class Cursor {
   private constructor(
     readonly scope: string,
@@ -24,7 +24,7 @@ export class Cursor {
     readonly pin: string | undefined,
   ) {}
 
-  /** {@link Scoped} */
+  /** {@link Paged} */
   static scope(kind: CursorKind, read: string): string {
     return Hex.encode(new Hasher(Domain.CURSOR_SCOPE).text(kind).text(read).finish()).slice(0, 32);
   }
@@ -33,7 +33,7 @@ export class Cursor {
     return new Cursor(scope, position, undefined);
   }
 
-  /** {@link Provisional} */
+  /** {@link Paged} */
   static end(scope: string, pin?: string): Cursor {
     return new Cursor(scope, undefined, pin);
   }
@@ -42,7 +42,7 @@ export class Cursor {
     return this.position === undefined;
   }
 
-  /** {@link Scoped} */
+  /** {@link Paged} */
   get key(): unknown[] | undefined {
     return this.position?.map(({ value }) => value);
   }
@@ -57,7 +57,7 @@ export class Cursor {
     return base64url(JSON.stringify(body));
   }
 
-  /** {@link Scoped} */
+  /** {@link Paged} */
   static decode(value: unknown): Cursor | undefined {
     if (typeof value !== "string") return undefined;
     try {
@@ -81,7 +81,7 @@ export class Cursor {
     }
   }
 
-  /** {@link Scoped} */
+  /** {@link Paged} */
   static read(
     text: string | null | undefined,
     scopes: readonly (string | undefined)[],

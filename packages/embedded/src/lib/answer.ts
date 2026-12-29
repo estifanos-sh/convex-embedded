@@ -6,29 +6,29 @@ import { Cursor, type CursorEntry } from "./cursor";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
-import type { Answered, Pin, Provisional } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Paged } from "../../../../docs/spec/queries.yaml";
 
-/** {@link Answered} */
+/** {@link Paged} */
 export interface Walk<Row> {
   readonly page: Row[];
   readonly exhausted: boolean;
-  /** {@link Answered} */
+  /** {@link Paged} */
   readonly last?: readonly CursorEntry[] | undefined;
   readonly middle?: readonly CursorEntry[] | undefined;
   readonly status: PaginationResult<unknown>["pageStatus"];
 }
 
-/** {@link Pin} */
+/** {@link Paged} */
 export interface Journal {
   pinned?(key: string): string | undefined;
   anchor?(pin: string): string | undefined;
 }
 
-/** {@link Answered} */
+/** {@link Paged} */
 export class Answer {
   private constructor(
     readonly scope: string,
-    /** {@link Pin} */
+    /** {@link Paged} */
     readonly key: string,
     readonly start: Cursor | undefined,
     readonly end: Cursor | undefined,
@@ -50,7 +50,7 @@ export class Answer {
     return new Answer(scope, key, start, Cursor.read(endCursor, scopes), endCursor);
   }
 
-  /** {@link Answered} */
+  /** {@link Paged} */
   static check(options: PaginationOptions): void {
     const { numItems }: { numItems: unknown } = options;
     if (typeof numItems !== "number" || numItems < 0)
@@ -79,22 +79,22 @@ export class Answer {
     if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal, true);
   }
 
-  /** {@link Pin} */
+  /** {@link Paged} */
   static pin(key: string): string {
     return Hex.encode(new Hasher(Domain.QUERY_KEY).text(key).finish());
   }
 
-  /** {@link Provisional} */
+  /** {@link Paged} */
   static provisional(scope: string, key: string): string {
     return Cursor.end(scope, Answer.pin(key)).encode();
   }
 
-  /** {@link Pin} */
+  /** {@link Paged} */
   get pinned(): boolean {
     return this.end !== undefined;
   }
 
-  /** {@link Answered} */
+  /** {@link Paged} */
   get exhausted(): PaginationResult<never> | undefined {
     if (this.start?.end !== true) return undefined;
     return {
@@ -106,7 +106,7 @@ export class Answer {
     };
   }
 
-  /** {@link Answered} */
+  /** {@link Paged} */
   page<Row>(walk: Walk<Row>): PaginationResult<Row> {
     const { exhausted, last, middle } = walk;
     const continueCursor =

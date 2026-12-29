@@ -89,7 +89,7 @@ class Workspace(
     /**
      * Held for the workspace's life, as the web, React Native and terminal apps hold it: it puts the
      * caller's `people` row on the device, so every handler naming the caller (`caller()`) runs
-     * here, online and offline (docs/spec/sync/pages.yaml, Unreturned).
+     * here, online and offline (docs/spec/queries.yaml, Disclosed).
      */
     val me = client.live<Person?>(scope, "people:me")
     /** The caller's spaces, a page at a time (`spaces:list`). */

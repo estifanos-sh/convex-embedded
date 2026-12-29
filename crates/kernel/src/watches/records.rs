@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Readers
+//! docs/spec/queries.yaml, Reruns
 
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use crate::handlers::tracker::{Key, Probe, ReadSet};
 
 pub(super) type Filers = Few<Reader>;
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy)]
 pub(super) struct Slot {
     pub(super) table: u32,
@@ -41,15 +41,16 @@ impl PartialEq for Slot {
 
 impl Eq for Slot {}
 
-/// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied, Unreturned
+/// docs/spec/queries.yaml, Reruns, Offline
 pub(super) struct Row {
     id: Key,
-    /// docs/spec/runtime/dispatch.yaml, Readers, Localized; docs/spec/storage/ids.md, Unnamed;
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/runtime/dispatch.yaml, Localized; docs/spec/queries.yaml, Reruns;
+    /// docs/spec/storage/ids.md, Unnamed;
+    /// docs/spec/queries.yaml, Offline
     holders: Holders<()>,
-    /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
+    /// docs/spec/queries.yaml, Reruns
     fields: Holders<Number>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     scans: Few<Box<Scan>>,
     /// docs/spec/sync/pages.yaml, Fingerprint
     named: u32,
@@ -63,23 +64,23 @@ impl Row {
             && self.named == 0
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn hold(&mut self, role: Role, watch: Reader) {
         self.holders.hold((), role, watch);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn drop(&mut self, role: Role, watch: Reader) {
         self.holders.drop((), role, watch);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn holding(&self, roles: &[Role]) -> impl Iterator<Item = Reader> + use<'_> {
         self.holders.holding((), roles)
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Role {
     Read,
@@ -99,7 +100,7 @@ impl Role {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Holder<K> {
     key: K,
@@ -108,7 +109,7 @@ struct Holder<K> {
 }
 
 impl<K: Copy> Holder<K> {
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn read(self) -> (u8, Reader) {
         (self.roles, self.watch)
     }
@@ -129,7 +130,7 @@ impl<K: Ord> PartialOrd for Holder<K> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 struct Holders<K>(Few<Holder<K>>);
 
 impl<K> Default for Holders<K> {
@@ -143,7 +144,7 @@ impl<K: Copy + Ord> Holders<K> {
         Holder { key, roles, watch }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn sets(&self, key: K) -> impl Iterator<Item = u8> + use<'_, K> {
         let mut from = Some(1u8);
         std::iter::from_fn(move || {
@@ -160,7 +161,7 @@ impl<K: Copy + Ord> Holders<K> {
         })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn holding(&self, key: K, roles: &[Role]) -> impl Iterator<Item = Reader> + use<'_, K> {
         let mask = Role::mask(roles);
         self.sets(key)
@@ -199,7 +200,7 @@ impl<K: Copy + Ord> Holders<K> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Number(u32);
 
@@ -216,7 +217,7 @@ impl PartialOrd for Number {
 }
 
 impl Row {
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn scans(&self, slot: Slot) -> impl Iterator<Item = &Scan> {
         self.scans
             .range::<dyn Placed>(
@@ -232,29 +233,29 @@ impl Row {
             .map(|scan| &**scan)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn scan(&mut self, scan: Scan) -> bool {
         self.scans.insert(Box::new(scan))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn unscan(&mut self, place: &Place<'_>) -> bool {
         self.scans.remove::<dyn Placed + '_>(place)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn readers(&self, field: u32) -> impl Iterator<Item = Reader> + use<'_> {
         self.fields.holding(Number(field), &[Role::Read])
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn file(&mut self, fields: &[u32], kind: Role, reader: Reader) {
         for field in fields {
             self.fields.hold(Number(*field), kind, reader);
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn unfile(&mut self, fields: &[u32], kind: Role, reader: Reader) {
         for field in fields {
             self.fields.drop(Number(*field), kind, reader);
@@ -262,7 +263,7 @@ impl Row {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Default)]
 struct Slab {
     chunks: Vec<Box<[Option<Row>]>>,
@@ -270,7 +271,7 @@ struct Slab {
 }
 
 impl Slab {
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     const ALLOCATION_GRANULARITY: u32 = 256;
 
     fn get(&self, number: u32) -> Option<&Row> {
@@ -303,7 +304,7 @@ impl Slab {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
+/// docs/spec/queries.yaml, Reruns
 #[derive(Default)]
 pub(super) struct Records {
     numbers: HashTable<u32>,
@@ -322,17 +323,17 @@ impl Records {
         self.find(Probe::Text(id))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn find(&self, key: Probe<'_>) -> Option<&Row> {
         self.rows.get(self.number_at(key)?)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn hash(key: Probe<'_>) -> u64 {
         FxBuildHasher.hash_one(key)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn number_at(&self, key: Probe<'_>) -> Option<u32> {
         self.numbers
             .find(Self::hash(key), |number| {
@@ -343,7 +344,7 @@ impl Records {
             .copied()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn enter(&mut self, id: &Arc<str>) -> u32 {
         self.number_of(Probe::Text(id), || Key::Text(Arc::clone(id)))
     }
@@ -376,25 +377,25 @@ impl Records {
         number
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn with(&mut self, id: &Arc<str>, change: impl FnOnce(&mut Row)) {
         let number = self.enter(id);
         self.change(number, change);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn held(&mut self, id: &str, change: impl FnOnce(&mut Row)) {
         self.held_by(Probe::Text(id), change);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn held_by(&mut self, key: Probe<'_>, change: impl FnOnce(&mut Row)) {
         if let Some(number) = self.number_at(key) {
             self.change(number, change);
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn with_key(&mut self, key: &Key, change: impl FnOnce(&mut Row)) {
         let number = self.number_of(key.probe(), || key.clone());
         self.change(number, change);
@@ -453,7 +454,7 @@ impl Records {
         (self.names, self.misnamed)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn share(&self, reads: &mut ReadSet) {
         let share = |id: &mut Arc<str>| self.intern(id);
         reads
@@ -470,7 +471,7 @@ impl Records {
             .for_each(|value| self.intern_key(value));
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     fn intern_key(&self, key: &mut Key) {
         match key {
             Key::Text(id) => self.intern(id),
@@ -484,7 +485,7 @@ impl Records {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     pub(super) fn intern(&self, id: &mut Arc<str>) {
         if let Some(Key::Text(held)) = self.get(id).map(|row| &row.id)
             && !Arc::ptr_eq(held, id)

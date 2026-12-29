@@ -110,7 +110,7 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.yaml`, Judge).
 
 - **Order of answers**: one FIFO, and a commit's settlement leaves after the publications it
   caused (`docs/spec/queries/watches.yaml`, Publish; enforced by `.ast-grep/rules/outbox-only.yml`).
-- **One watch per provider and request**, closed with its last subscriber (`docs/spec/queries/watches.yaml`, Fan).
+- **One watch per provider and request**, closed with its last subscriber (`docs/spec/queries.yaml`, Reruns).
 - **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
   holds none between effects** (`docs/spec/runtime/handlers.yaml`).
 - **Replicated runs are metered to Convex's limits; local runs are not** (`docs/spec/runtime/limits/transactions.yaml`; `docs/spec/runtime/limits/local.yaml`; `docs/spec/runtime/meta.yaml`).

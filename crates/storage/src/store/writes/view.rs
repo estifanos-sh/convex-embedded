@@ -198,7 +198,7 @@ impl Writes<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
+    /// docs/spec/queries.yaml, Offline
     pub fn sent(self, table: &str, id: &str) -> Result<Option<Object>, StorageError> {
         self.store.read(|txn| {
             let writes = txn.writes();
@@ -211,7 +211,7 @@ impl Writes<'_> {
         self.store.read(|txn| txn.writes().applied(doc))
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub fn unreleased(self, table: TableId) -> Result<bool, StorageError> {
         self.store
             .read(|txn| txn.writes().unreleased(&txn.table_name(table)?))

@@ -28,7 +28,7 @@ pub struct Returned {
 }
 
 impl Documents<'_> {
-    /// docs/spec/fields/disclosure.yaml, Manifest
+    /// docs/spec/patterns.yaml, Absent
     pub fn returned(
         &self,
         table: &str,
@@ -131,7 +131,7 @@ impl Documents<'_> {
         })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/queries.yaml, System
     pub fn system(
         &self,
         system: crate::store::system::System,

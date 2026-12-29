@@ -578,7 +578,7 @@ impl Writes<'_, '_> {
         Ok(false)
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
+    /// docs/spec/queries.yaml, Proved
     pub(crate) fn unreleased(&self, table: &str) -> Result<bool, StorageError> {
         let written = self.keys(&mut |keys, partition| {
             let Some(ordinal) = keys.name(Kind::Table, table)? else {
@@ -785,7 +785,6 @@ impl Writes<'_, '_> {
         Ok(!self.unapplied(doc)? && !self.framed(doc)?)
     }
 
-    /// docs/spec/sync/pages.yaml, Rewritten
     pub(super) fn rewritten<'r>(
         &self,
         rows: impl Iterator<Item = (&'r str, &'r str)>,
@@ -992,7 +991,6 @@ impl Writes<'_, '_> {
         })
     }
 
-    /// docs/spec/sync/pages.yaml, Hidden
     fn hidden(
         &self,
         seq: CommitSeq,

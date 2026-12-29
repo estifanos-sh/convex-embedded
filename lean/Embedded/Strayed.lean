@@ -7,7 +7,7 @@ One pagination of a device: the pages of one query under one set of arguments an
 another mount of the same query, minted another `id`, are never in it. A later page is sent a
 deployment cursor, the one a page of its list stops at (`docs/spec/sync/remote.yaml`, Later). A
 page that answers again with no journal (one whose run failed before its `paginate`,
-`docs/spec/queries/pagination.yaml`, Journal) may stop at another cursor. The page sent the cursor
+`docs/spec/queries.yaml`, Paged) may stop at another cursor. The page sent the cursor
 it left then starts where no page stops: the rows between the two are shown by neither page, or a
 row by both. A pager that sends no `id` is one pagination across its views, so two of its views
 open at once may hold a cursor for each other.

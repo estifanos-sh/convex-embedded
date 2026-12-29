@@ -1,4 +1,4 @@
-/-! docs/spec/sync/pages.yaml, Restated; docs/spec/sync/peers.yaml, Switched, Answered -/
+/-! docs/spec/sync/peers.yaml, Switched, Answered -/
 namespace Counted
 
 inductive Ev where

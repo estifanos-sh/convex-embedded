@@ -1,4 +1,4 @@
-//! docs/spec/runtime/dispatch.yaml, Cursored; docs/spec/queries/pagination.yaml, Paginated
+//! docs/spec/queries.yaml, Paged
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use super::session::{Fault, Session, authored, given, invalid, page_fault};
 use super::state::{Buffer, Call, Pins};
 use super::tracker::ReadWindow;
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(super) struct Asked<'a> {
     cursor: Option<&'a str>,
     end_cursor: Option<&'a str>,
@@ -22,8 +22,7 @@ pub(super) struct Asked<'a> {
 }
 
 impl Session<'_, '_> {
-    /// docs/spec/runtime/dispatch.yaml, Cursored
-    /// docs/spec/queries/pagination.yaml, Paginated
+    /// docs/spec/queries.yaml, Paged
     #[inline(never)]
     pub(super) fn page(
         &mut self,
@@ -88,12 +87,8 @@ impl Session<'_, '_> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored
-    /// docs/spec/queries/pagination.yaml, Paginated
-    #[expect(
-        clippy::too_many_lines,
-        reason = "docs/spec/queries/pagination.yaml, Paginated"
-    )]
+    /// docs/spec/queries.yaml, Paged
+    #[expect(clippy::too_many_lines, reason = "docs/spec/queries.yaml, Paged")]
     pub(super) fn page_rows(
         &mut self,
         head: &Head,
@@ -106,15 +101,13 @@ impl Session<'_, '_> {
             bytes: bytes_read,
             ..
         } = asked;
-        // docs/spec/queries/pagination.yaml, Split
+        // docs/spec/queries.yaml, Paged
         let pins = self.pins();
         let mut answer = Self::opened_answer(head, source, asked, &pins)?;
         let selection = head.selection(source.index());
         let fields = order_fields(selection.fields());
         let equal = &selection.range().equal;
-        // docs/spec/runtime/dispatch.yaml, Copied
         answer.name(&fields, equal);
-        // docs/spec/sync/pages.yaml, Stand
         let empty = match (&answer.start, &answer.end) {
             _ if head.exhausted => Some(true),
             (Some(Cursor::End { .. }), _) => Some(true),
@@ -135,7 +128,6 @@ impl Session<'_, '_> {
         let after = self.stood(&head.def, answer.start.as_ref(), &fields)?;
         let ending = answer.end.as_ref().map(|(_, end)| end);
         let end_key = self.stood(&head.def, ending, &fields)?;
-        // docs/spec/runtime/dispatch.yaml, Tracked
         let system = System::decode(&head.def.name);
         if let Some(system) = system {
             self.state.reads.tracker.table(system.key());
@@ -187,7 +179,7 @@ impl Session<'_, '_> {
                 proves,
             );
         }
-        // docs/spec/queries/pagination.yaml, Reached
+        // docs/spec/queries.yaml, Paged
         let reached = end_key.or_else(|| read.last.clone().filter(|_| !read.exhausted));
         if system.is_none() {
             self.state.reads.tracker.range(ReadWindow {
@@ -210,7 +202,7 @@ impl Session<'_, '_> {
             (read.read, read.scanned),
             rows.len(),
         );
-        // docs/spec/sync/pages.yaml, Sealed; docs/spec/queries/pagination.yaml, Split
+        // docs/spec/queries.yaml, Paged
         let (split, status) = if self.state.device() {
             let split = read.middle.map(|key| {
                 Cursor::At {
@@ -244,7 +236,6 @@ impl Session<'_, '_> {
         ))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn pins(&self) -> Pins {
         match &self.state.call {
             Call::Query(pins) => pins.clone(),
@@ -252,7 +243,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Cursored; docs/spec/queries/pagination.yaml, Scoped
+    /// docs/spec/queries.yaml, Paged
     pub(super) fn opened_answer(
         head: &Head,
         source: &dyn Source,
@@ -271,7 +262,6 @@ impl Session<'_, '_> {
         .map_err(|message| invalid(&message))
     }
 
-    /// docs/spec/sync/pages.yaml, Stand
     fn stood(
         &mut self,
         def: &Arc<TableDef>,
@@ -284,7 +274,6 @@ impl Session<'_, '_> {
         self.standing(def, key, fields).map(Some)
     }
 
-    /// docs/spec/sync/pages.yaml, Stand
     fn standing(
         &mut self,
         def: &Arc<TableDef>,
@@ -326,7 +315,7 @@ impl Session<'_, '_> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 fn placed(fields: &[String], key: Vec<ColValue>) -> Position {
     key.into_iter()
         .enumerate()
@@ -334,7 +323,6 @@ fn placed(fields: &[String], key: Vec<ColValue>) -> Position {
         .collect()
 }
 
-/// docs/spec/sync/pages.yaml, Stand, Sealed
 fn split_at(split: &str, scope: &str, fields: &[String], equal: &[ColValue]) -> Option<String> {
     let (sealed, stand) = cursor::hosted(split)?;
     let cursor = match stand {
@@ -358,10 +346,10 @@ fn split_at(split: &str, scope: &str, fields: &[String], equal: &[ColValue]) -> 
     Some(cursor.encode())
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 const SOFT_PAGE_ROWS: usize = 6_144;
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 fn split_status(
     (rows_limit, bytes_limit): (Option<usize>, Option<usize>),
     bounds: &Bounds,
@@ -381,7 +369,7 @@ fn split_status(
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(super) fn page_answer(
     rows: &Buffer,
     done: bool,
@@ -413,7 +401,7 @@ pub(super) fn page_answer(
     (measured(&write), rows.handing())
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 pub(super) fn measured(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
     let mut measure = Writer::measure();
     write(&mut measure);
@@ -422,7 +410,7 @@ pub(super) fn measured(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
     out.finish()
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 fn sized(held: Option<&Value>) -> Result<Option<usize>, String> {
     match held {
         None | Some(Value::Null) => Ok(None),
@@ -442,7 +430,7 @@ fn sized(held: Option<&Value>) -> Result<Option<usize>, String> {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Cursored
+/// docs/spec/queries.yaml, Paged
 #[cold]
 #[optimize(size)]
 #[inline(never)]

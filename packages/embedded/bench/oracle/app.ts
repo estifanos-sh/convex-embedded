@@ -1482,7 +1482,7 @@ const notes = {
       return await ctx.db.query("notes").paginate(paginationOpts);
     },
   }),
-  /** docs/spec/sync/pages.yaml, Unreturned: a page of rows the handler reads whole, its answer only
+  /** docs/spec/queries.yaml, Disclosed: a page of rows the handler reads whole, its answer only
    * their sum, so it returns none of them. */
   summed: replicated.query({
     args: { paginationOpts: paginationOptsValidator },
@@ -1502,7 +1502,7 @@ const notes = {
           .collect(),
       ),
   }),
-  /** docs/spec/sync/pages.yaml, Unreturned: the block `key` returned, its handler first, in place,
+  /** docs/spec/queries.yaml, Disclosed: the block `key` returned, its handler first, in place,
    * reversing its held `order` and naming the block itself in it (`field`) or adding a key the
    * row lacks (`key`). */
   ordered: replicated.query({
@@ -1555,7 +1555,7 @@ const notes = {
       return Array.from({ length: times }, () => row);
     },
   }),
-  /** docs/spec/queries/pagination.yaml, Single: a page read after a paginate the SDK refused its
+  /** docs/spec/queries.yaml, Paged: a page read after a paginate the SDK refused its
    * count, which Convex never journaled. */
   retried: replicated.query({
     args: { paginationOpts: paginationOptsValidator },
@@ -1563,7 +1563,7 @@ const notes = {
       try {
         await ctx.db.query("notes").paginate({ ...paginationOpts, numItems: -1 });
       } catch {
-        // docs/spec/queries/pagination.yaml, Single
+        // docs/spec/queries.yaml, Paged
       }
       return await ctx.db.query("notes").paginate(paginationOpts);
     },
@@ -1573,7 +1573,7 @@ const notes = {
     args: { id: v.id("notes"), pad: v.number() },
     handler: async (ctx, { id, pad }) => ({ row: await ctx.db.get(id), pad: "x".repeat(pad) }),
   }),
-  /** docs/spec/sync/pages.yaml, Sealed: the names of each note's `items` and `pad` characters
+  /** : the names of each note's `items` and `pad` characters
    * beside them, no collaborative field itself. */
   named: replicated.query({
     args: { ids: v.array(v.id("notes")), pad: v.number() },
@@ -2579,7 +2579,7 @@ const notes = {
       return seen;
     },
   }),
-  /** docs/spec/queries/pagination.yaml, Single: a page read, then a throw. */
+  /** docs/spec/queries.yaml, Paged: a page read, then a throw. */
   thrown: replicated.query({
     args: { paginationOpts: paginationOptsValidator },
     handler: async (ctx, { paginationOpts }) => {
@@ -2587,7 +2587,7 @@ const notes = {
       throw new ConvexError("thrown after its page");
     },
   }),
-  /** docs/spec/queries/pagination.yaml, Single: `thrown` called and its throw caught, then a page,
+  /** docs/spec/queries.yaml, Paged: `thrown` called and its throw caught, then a page,
    * which Convex runs since a throwing call's journal never joins its caller's. */
   caught: replicated.query({
     args: { paginationOpts: paginationOptsValidator },
@@ -2595,12 +2595,12 @@ const notes = {
       try {
         await ctx.runQuery(thrown, args);
       } catch {
-        // docs/spec/queries/pagination.yaml, Single
+        // docs/spec/queries.yaml, Paged
       }
       return await ctx.db.query("notes").paginate(args.paginationOpts);
     },
   }),
-  /** docs/spec/queries/pagination.yaml, Single: `padded`'s page, read by a nested query. */
+  /** docs/spec/queries.yaml, Paged: `padded`'s page, read by a nested query. */
   wrapped: replicated.query({
     args: { paginationOpts: paginationOptsValidator, pad: v.number() },
     handler: async (ctx, args) => await ctx.runQuery(padded, args),
@@ -2727,7 +2727,7 @@ const notes = {
       return null;
     },
   }),
-  /** docs/spec/queries/pagination.yaml, Single: a mutation's own reads are any number. */
+  /** docs/spec/queries.yaml, Paged: a mutation's own reads are any number. */
   leafed: replicated.mutation({
     args: {},
     handler: async (ctx) => {

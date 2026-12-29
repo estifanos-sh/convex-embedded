@@ -2,7 +2,7 @@
 # A page that reads nothing a reset clears
 
 The model of a page's read that calls the component only for state a reset clears
-(`docs/spec/sync/pages.yaml`, Sealed, Reduced; `docs/spec/sync/reset.md`, Refused, Epoch). Such a
+(`docs/spec/sync/pages.yaml`, Reduced; `docs/spec/sync/reset.md`, Refused, Epoch). Such a
 page refuses while a reset runs. A plain page seals no field, states no file and signs no chunk, so
 it reads the application's rows, and of the component only the pairs of ids a row's lineage names
 (`insertions`, `mints`), which a reset keeps, and answers through a reset, as a plain Convex query

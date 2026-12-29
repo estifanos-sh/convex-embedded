@@ -64,7 +64,7 @@ Trailed:
     the store's next landing token, which the field keeps while it lasts, across a reopen too, and
     showing the fold again takes another; a page that moves the row while it stands ahead takes
     none. A declared write naming a landing before the row went ahead was typed into the fold its
-    client still shows (queries/watches.yaml, Late), and is diffed there as any is (Device), never
+    client still shows (queries.yaml, Together), and is diffed there as any is (Device), never
     sent to the deployment, whose head holds text its client was not shown and the write would
     delete; for that head holds the device's own write too, one naming a landing of a span such a
     write ended, which only another client of the store does (queries/watches.yaml, Taken), is
@@ -79,7 +79,7 @@ Trailed:
     (mutations/online.yaml, Deployment), whose run reads the row as the device showed it or later,
     so every `_id` a device's read disclosed is writable, as Convex's are; out of reach the call
     waits for it (mutations/online.yaml, Offline), and with no deployment to answer it is refused
-    `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field held only as a manifest is. While such
+    `EMBEDDED_UNHELD` (patterns.yaml, Absent), as a field held only as a manifest is. While such
     a row is followed, its chunks are owed and replication reads `queued` (sync/status.yaml, Idle).
     A row no held page returns any more (sync/driver.yaml, Heard) is owed none and keeps the value it
     shows, still ahead, until a page returns the row and its chunks render
@@ -97,7 +97,7 @@ Landed:
     field keeps the landing the store stood at when its document last showed its fold (rendered,
     or committed by a write), and a call is diffed at the lesser of that and the landing it names,
     so a row filed but not yet shown (a tail that waits for more) is in no base. A transition the
-    core releases names the landing the store stands at (queries/watches.yaml, Landed), and a
+    core releases names the landing the store stands at (queries.yaml, Together), and a
     mutation names the last its client applied, so a call replayed across a core's restart or a
     tab's failover, or put back by an open while it waits (storage/outbox.md, Parked), still names
     the same rows.

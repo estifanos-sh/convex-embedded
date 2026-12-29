@@ -78,10 +78,10 @@ Performed:
   from:
     [
       queries/watches.Publish,
-      queries/watches.Landed,
       queries/watches.Taken,
       fields/base.Device,
       storage/end.Turn,
+      queries.Together,
     ]
 
 Ended:

@@ -6,9 +6,9 @@ import type { Transition } from "../lib/transition";
 import type { FunctionReference } from "./functions";
 import type { QuerySource } from "./queries";
 import type { StopOnUpdate } from "./watch";
+import type { Together } from "../../../../docs/spec/queries.yaml";
 import type { Held } from "../../../../docs/spec/sync/pages.yaml";
 import type { Detached, Watched } from "../../../../docs/spec/runtime/client.yaml";
-import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 
 export type Args = Record<string, Value | undefined>;
 
@@ -53,7 +53,7 @@ export class QueryWatch {
     }).stop;
   }
 
-  /** docs/spec/queries/pagination.yaml, Thrown */
+  /** docs/spec/queries.yaml, Paged */
   localQueryResult(): unknown {
     if (this.error !== undefined) throw this.error;
     return this.value;
@@ -106,7 +106,7 @@ export class QueryWatch {
     if (state.kind === "subscribed") void state.subscription.then((stop) => stop());
   }
 
-  /** {@link Watched} {@link TransitionLaw} */
+  /** {@link Watched} {@link Together} */
   private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
     if (this.state.kind !== "subscribed") return;
     if (transition === undefined) {

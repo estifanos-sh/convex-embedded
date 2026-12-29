@@ -1,5 +1,5 @@
 //! A publication's edits landed over the answer its subscriber holds, as a host lands them
-//! (docs/spec/queries/watches.yaml, Shared), so a bench reads every answer a watch published.
+//! (docs/spec/queries.yaml, Delivered), so a bench reads every answer a watch published.
 
 use binding::WatchEdit;
 use value::{Fault, Refusal, Value};

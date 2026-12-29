@@ -114,7 +114,7 @@ after the replay.
 ## Invariants
 
 - **One transaction, one outbox frame**; a mutation's reply and its record settle in one store
-  transaction (`docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.yaml`, Run).
+  transaction (`docs/spec/patterns.yaml`, Settled; `docs/engineering/shape.yaml`, Run).
 - **The outbox.** A commit's frame, its records and its batch, is appended forward into zeros held
   past the last frame, every fence syncs the outbox (the log's one file), an open zeroes any tail
   past the frames it read, compaction rewrites the live batches and calls when dead bytes reach the

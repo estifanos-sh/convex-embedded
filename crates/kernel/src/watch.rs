@@ -24,7 +24,7 @@ pub(crate) enum Routed {
 }
 
 impl Open {
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn watch(&mut self, turn: &mut Turn<'_>, input: CoreInput<'_>) {
         if let Some(mut trace) = turn.out.traced() {
             match &input {
@@ -100,7 +100,7 @@ impl Open {
         self.open_watch(turn, routed);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries.yaml, Loads
     pub(crate) fn scoped(&mut self, watch: u32, hosted: bool) -> bool {
         let Some(request) = self.watches.request(watch) else {
             return hosted && self.routing() && self.replicates();
@@ -135,7 +135,7 @@ impl Open {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     fn left(&mut self, turn: &mut Turn<'_>, left: Left) {
         match left {
             Left::Closed(watch) => self.open_watch(turn, Routed::Close { watch }),

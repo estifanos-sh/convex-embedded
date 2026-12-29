@@ -139,7 +139,6 @@ pub struct Query {
     pub query_id: QueryId,
     pub udf_path: UdfPath,
     pub args: SerializedArgs,
-    /// docs/spec/queries/pagination.yaml, Journal
     pub journal: Option<String>,
 }
 

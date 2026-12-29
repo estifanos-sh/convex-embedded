@@ -1,4 +1,5 @@
-//! docs/spec/runtime/kernel.yaml, Diffed; docs/spec/queries/watches.yaml, Publish, Shared
+//! docs/spec/runtime/kernel.yaml, Diffed; docs/spec/queries/watches.yaml, Publish;
+//! docs/spec/queries.yaml, Delivered
 
 use std::collections::BTreeSet;
 

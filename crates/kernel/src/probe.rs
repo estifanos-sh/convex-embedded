@@ -343,7 +343,7 @@ impl Core {
         self.open.calls.ungranted()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
+    /// docs/spec/queries.yaml, Reruns
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn examined(&self) -> u64 {

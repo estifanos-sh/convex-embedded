@@ -47,7 +47,7 @@ pub(super) enum Target<'v> {
 
 /// docs/spec/runtime/dispatch.yaml, Located
 enum Located {
-    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/storage/ids.md, Unlanded
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/patterns.yaml, Absent
     Row(Arc<TableDef>, String),
     /// docs/spec/runtime/dispatch.yaml, Located
     Answered(Vec<u8>),
@@ -175,7 +175,7 @@ impl Session<'_, '_> {
         }
         let null = || Located::Answered(vec![Tag::NULL]);
         let Some(table) = self.tabled(&aim)?.filter(|table| !table.is_empty()) else {
-            // docs/spec/storage/ids.md, Unlanded
+            // docs/spec/patterns.yaml, Absent
             self.observe(|tracker| {
                 tracker.unnamed(vec![aim.id.to_owned()]);
                 tracker.paired(aim.id);
@@ -215,7 +215,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Named; docs/spec/mutations/online.yaml, Unheld
+    /// docs/spec/patterns.yaml, Absent; docs/spec/mutations/online.yaml, Unheld
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -240,7 +240,8 @@ impl Session<'_, '_> {
                 .is_none())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld; docs/spec/mutations/online.yaml, Unheld
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/patterns.yaml, Absent;
+    /// docs/spec/fields/disclosure.yaml, Withheld; docs/spec/mutations/online.yaml, Unheld
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -272,7 +273,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Named; docs/spec/mutations/online.yaml, Unheld
+    /// docs/spec/patterns.yaml, Absent; docs/spec/mutations/online.yaml, Unheld
     fn missed(&mut self, table: &str, id: &str) -> Result<(), Fault> {
         if self.unstored(table, id)? {
             self.withhold(table, id)?;

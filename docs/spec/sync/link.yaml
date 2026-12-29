@@ -61,23 +61,6 @@ Requests:
       principles.NoLoss,
     ]
 
-Results:
-  rule: >-
-    Subscribers of one function and arguments share one query on the wire, each subscriber's id
-    unique for the query's life, and the path of each function is held once, as written and
-    canonical. A query's latest result is held as its encoding with its digest and a stamp that
-    moves only when a different result arrives, so a new connection's answers from scratch are no
-    new result and a reader finds what changed since its stamp in stamp order, never by visiting
-    every query or comparing results. An answer equal to the result held is still the deployment's
-    answer on this connection: its query is told to the reader as answered, with no value and no
-    stamp moved, which ends what a reader owes a connection's first answer (sync/peers.yaml,
-    Switched) and runs nothing again; once its one reader has taken it up only its digest is kept,
-    and one shared by readers is held once. A result reaches its subscribers only while its query is
-    in the local set, one computed before the deployment applied an unsubscribe kept apart, and a
-    refusal of a query of Embedded's own while the deployment's state is reset to this build's
-    contract reaches none, the query running again as the reset ends (sync/reset.md, Refused).
-  from: [Chains, principles.Cost, principles.Deterministic]
-
 Decoded:
   rule: >-
     A frame is read in one pass whatever the order of its fields, a function's value kept as its
@@ -126,17 +109,6 @@ Failed:
     bounded likewise; both are reported live and never kept, the durable disposition of a refused
     record being its closed code and its thrown data alone (errors/redaction.yaml, Settlement).
   from: [errors/redaction.Settlement, errors/codes.Typed, principles.Typed]
-
-Ticked:
-  rule: >-
-    A driver turn reports what it did to its host once its durable work has committed: the events
-    a host acts on, in the order the turns did them, so a host applying them in turn never sees a
-    row's invalidation overtake a result rerun before it, and the turn's counts. A later turn's tick
-    folds onto an earlier one as a host applying both would see them, its events after, its counts
-    added and its state the latest. A permanent pull failure is reported once and held without a
-    new attempt until its input changes, and holds the connection in error while its count is not
-    zero; a refusal the driver heals itself is reported and holds nothing in error.
-  from: [Driven, sync/status.Paused, principles.Events, principles.Deterministic]
 
 Stack:
   rule: >-
