@@ -19,6 +19,7 @@ use crate::keyspace::Keys;
 use crate::keyspace::codec::Record;
 use crate::keyspace::content::{Body, Content};
 use crate::store::Sent;
+use crate::types::DEVICE_PARTITION;
 use lsm::Cipher;
 use std::sync::Arc;
 
@@ -48,7 +49,6 @@ impl KeepFile {
         Self { file, cipher }
     }
 
-    /// Where the first piece of a whole file lies.
     pub(crate) const FIRST: u64 = HEADER as u64;
 
     fn reader(&self, from: [u8; 16], place: Place, at: u64, end: u64) -> Reader {
@@ -110,8 +110,7 @@ impl KeepFile {
         })
     }
 
-    /// The items of the piece at `at`, and where the next lies; a piece that does not read holds
-    /// none.
+    /// docs/spec/storage/outbox.md, Keep
     pub(crate) fn piece(
         &self,
         from: [u8; 16],
@@ -119,16 +118,18 @@ impl KeepFile {
     ) -> Result<(Vec<Vec<u8>>, u64), StorageError> {
         let mut reader = self.reader(from, Place::Keep, at, end);
         let mut items = Vec::new();
-        if let Some(laid) = reader.frame()? {
-            let mut input = value::Reader::new(laid.payload());
-            while !input.rest().is_empty() {
-                let item = input
-                    .slice()
-                    .map_err(|_| super::unreadable("a keep's piece is not its items"))?;
-                items.push(item.to_vec());
-            }
-        } else if !reader.pass()? {
-            return Ok((items, end));
+        let Some(laid) = reader.frame()? else {
+            let mut record = ItemRecord::new(DEVICE_PARTITION);
+            record.passed(from, at);
+            let next = if reader.pass()? { reader.at() } else { end };
+            return Ok((vec![record.finish()], next));
+        };
+        let mut input = value::Reader::new(laid.payload());
+        while !input.rest().is_empty() {
+            let item = input
+                .slice()
+                .map_err(|_| super::unreadable("a keep's piece is not its items"))?;
+            items.push(item.to_vec());
         }
         Ok((items, reader.at()))
     }
@@ -178,8 +179,7 @@ impl Fill<'_> {
         Ok(())
     }
 
-    /// Writes the chunks of the file `item` stands for, its content read through the kept store;
-    /// a content that does not read passes the file (docs/spec/storage/outbox.md, Keep).
+    /// docs/spec/storage/outbox.md, Keep
     pub(crate) fn chunks(
         &mut self,
         item: &[u8],
@@ -226,7 +226,7 @@ impl Fill<'_> {
     pub(crate) fn whole(mut self, sent: Sent) -> Result<(), StorageError> {
         self.lay()?;
         self.writer.flush()?;
-        // The trailer must not reach the disk before the pieces it vouches for.
+        // docs/spec/storage/outbox.md, Keep
         self.file.order().map_err(io)?;
         let mut trailer = Vec::with_capacity(TRAILER);
         trailer.extend_from_slice(&self.writer.end().to_be_bytes());
@@ -239,7 +239,7 @@ impl Fill<'_> {
     }
 }
 
-/// The record at `key` of a kept store, `None` where it does not read.
+/// docs/spec/storage/outbox.md, Keep
 fn passed<R: Record>(snapshot: &lsm::Transaction, key: &[u8]) -> Result<Option<R>, StorageError> {
     match snapshot.read(key) {
         Ok(bytes) => Ok(bytes.and_then(|bytes| R::decode(&bytes).ok())),

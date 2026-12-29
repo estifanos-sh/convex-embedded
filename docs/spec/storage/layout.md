@@ -296,7 +296,7 @@ outside every generation, and its number and the item codec are frozen with the 
 never read back for meaning, the item carrying its partition, table and row, so a keep copies values
 alone and a take derives each key again. `[Bootstrap]["took"]` → the keep file's id (16 bytes), the
 taking build's physical layout (32 bytes), the place in the file (`u64`) and the file's `sends` and
-`lift` counts (`u32`s), big-endian (outbox.md, Keep). A store whose only bootstrap key is `took`
+`lift` counts (`u32`s), big-endian (storage/outbox.md, Keep). A store whose only bootstrap key is `took`
 reads as empty.
 
 ## Revisions

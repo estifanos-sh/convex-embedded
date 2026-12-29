@@ -244,11 +244,11 @@ laid, 16464, where the frames begin, while none had; a frame a compaction lays i
 states that file's. Then come its records (Records), none in the frame an open lays (Rewritten). A
 record of kind 3, 4 or 6 is in the value codec's primitives (Coded):
 
-| Kind   | Body                                                                                    | Holds                                                                                                             |
-| ------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `0x03` | a count, then each mutation id as Coded writes one                                      | `settled`: calls never to replay, answered or cut by a migration                                                  |
-| `0x04` | the partition, a count, then each rename's two ids                                      | `bound`: renames in that partition, a device id to its insert's hosted id or a recorded insert id to its replay's |
-| `0x06` | one mutation id as Coded writes one                                                     | `cut`: a call a migration cut, laid again after its call by a compaction (storage/migration.md, Policy)           |
+| Kind   | Body                                               | Holds                                                                                                             |
+| ------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `0x03` | a count, then each mutation id as Coded writes one | `settled`: calls never to replay, answered or cut by a migration                                                  |
+| `0x04` | the partition, a count, then each rename's two ids | `bound`: renames in that partition, a device id to its insert's hosted id or a recorded insert id to its replay's |
+| `0x06` | one mutation id as Coded writes one                | `cut`: a call a migration cut, laid again after its call by a compaction (storage/migration.md, Policy)           |
 
 ## Records
 
@@ -600,7 +600,7 @@ stored on the device that is local (files/storage.yaml, Local), whose upload wai
 has named yet (fields/sealed.yaml, Attached).
 
 A kept row is one key of the store, `[Items][partition][table][row]` (storage/layout.md, Items),
-a local table's row in the device's partition (sync/auth/partitions.yaml, Partition), holding its
+a local table's row in the device's partition (patterns.yaml, Subject), holding its
 item, written and deleted by the commit that writes or deletes the row; an own insert's
 pair is one from its settlement. A commit that writes a local table's row writes the row's item, its
 values as the commit left them, one that writes a device's own `rejected` or `replaced` revision
@@ -613,7 +613,7 @@ it ended and the call it names, and the settlement of that call deletes the item
 scheduled whose row ended or expired, one that writes or lets go one of this device's own room frame
 records writes or deletes its item, and one that frames a queued push writes its item, which that
 push's settlement deletes. No commit pays a write or a sync of its own for them beyond its keys.
-A clear (sync/auth/partitions.yaml, Clear) deletes no item of its partition. A schema change that
+A clear (sync/auth/partitions.yaml, Clear) deletes of its partition's items only its files'. A schema change that
 drops a table deletes none, its rows staying kept as a restore keeps a row the schema no longer
 declares (Restored); a cutover writes, in its commit, the item of each row the candidate holds of a
 table it declares local that the schema before replicated (storage/migration.md, Policy); nor do a
@@ -622,8 +622,8 @@ migration's copy into its candidate generation and its deletion of the replaced 
 restore's writes, since what they write is what its items hold.
 
 A file is an item from the commit that makes it one of those and until the one that ends it, its
-deletion or its upload's completion. Its item outlives a `clear()`, as every item does, so the
-restore after it files the file again. Its bytes are never an item's value: a keep writes them after
+deletion, its upload's completion or a `clear()` of its partition, which deletes its bytes. Its
+bytes are never an item's value: a keep writes them after
 the item as chunk items, one arena chunk each, read from the kept store's file tables one at a time,
 and a file whose content does not read is kept without them.
 
@@ -640,17 +640,18 @@ row is an id minted of its table, then the table and the row, a minted one as it
 other a length and UTF-8 bytes, then what its kind holds. From 1.0 this codec and the items' table
 are frozen with the outbox (Frozen):
 
-| Kind   | Holds |
-| ------ | ----- |
-| `0x00` | a kept row: its creation time, then its fields in the value codec, a length and bytes |
-| `0x02` | a device's own `rejected` or `replaced` revision, its table empty and its row that of the revisions table: its creation time and fields, as a row's |
-| `0x04` | a job its device ended, its table `_scheduled_functions` and its row the job: its kind, path, arguments, due time, state, creation and update times, error and scheduling call, in the value codec, a length and bytes |
-| `0x05` | one of this device's own room frame records, its table `_rooms/` then the room and its row the author and the turn in decimal with `:` between: the store's contract id as a value-codec string, then the record as the store's `RoomFrames` lays it (storage/layout.md, RoomKeys), a length and bytes, all a length and bytes |
-| `0x07` | a queued push's room frames, its table `_pushed` and its row the mutation id: the store's contract id, then the count of its rooms, then each room's id and its frames as the store's `PushFrames` record lays them, each a length and bytes, all a length and bytes |
-| `0x09` | a kept pair, its row a device id or the hosted id its row is filed under: the other of the two, or the id a replay minted again for it, a length and UTF-8 bytes |
+| Kind   | Holds                                                                                                                                                                                                                                                                                                                                                          |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x00` | a kept row: its creation time, then its fields in the value codec, a length and bytes                                                                                                                                                                                                                                                                          |
+| `0x02` | a device's own `rejected` or `replaced` revision, its table empty and its row that of the revisions table: its creation time and fields, as a row's                                                                                                                                                                                                            |
+| `0x04` | a job its device ended, its table `_scheduled_functions` and its row the job: its kind, path, arguments, due time, state, creation and update times, error and scheduling call, in the value codec, a length and bytes                                                                                                                                         |
+| `0x05` | one of this device's own room frame records, its table `_rooms/` then the room and its row the author and the turn in decimal with `:` between: the store's contract id as a value-codec string, then the record as the store's `RoomFrames` lays it (storage/layout.md, RoomKeys), a length and bytes, all a length and bytes                                 |
+| `0x07` | a queued push's room frames, its table `_pushed` and its row the mutation id: the store's contract id, then the count of its rooms, then each room's id and its frames as the store's `PushFrames` record lays them, each a length and bytes, all a length and bytes                                                                                           |
+| `0x09` | a kept pair, its row a device id or the hosted id its row is filed under: the other of the two, or the id a replay minted again for it, a length and UTF-8 bytes                                                                                                                                                                                               |
 | `0x0A` | a kept file, its table empty and its row the file: its content type and the deployment URL it was last served at, `sealed` for a sealed file (fields/sealed.yaml, Stated) and `local` for a local one (files/storage.yaml, Local), each `0` or `1` and a length and UTF-8 bytes, its creation time, `i64`, its size, `u64`, and its content's digest, 32 bytes |
-| `0x0B` | kept keyring calls, its table empty and its row the root in hex: a count, then each entry as a call's `Seals` holds it (Seals), a length and bytes, all a length and bytes |
-| `0x0C` | one chunk of a kept file in transit, its table empty and its row the file, its key the file then `/` and its place: the place, `u64`, then the bytes, a length and bytes |
+| `0x0B` | kept keyring calls, its table empty and its row the root in hex: a count, then each entry as a call's `Seals` holds it (Seals), a length and bytes, all a length and bytes                                                                                                                                                                                     |
+| `0x0C` | one chunk of a kept file in transit, its table empty and its row the file, its key the file then `/` and its place: the place, `u64`, then the bytes, a length and bytes                                                                                                                                                                                       |
+| `0x0D` | a piece of the keep file that did not read, its table empty and its row the keep file's store id in hex, `/` and the piece's offset: nothing                                                                                                                                                                                                                   |
 
 ## Keep
 
@@ -665,22 +666,24 @@ trailer is written, and the file is whole once its trailer is synced.
 A store serves once its engine opens, replays whole and is admitted, its path is not one found
 corrupt and no emptying was asked for. Each step of an open is what it reads:
 
-| A whole keep file | The store | The open's one step |
-| ----------------- | --------- | ------------------- |
-| stands | none | make a fresh store |
-| stands | fresh, or it serves and its `took` names the file, place before the end | take the next piece: its items and `took` in one transaction |
-| stands | it serves, `took` names the file, place at the end | fence; once the fence covers the take, delete the file |
-| stands | any other | delete the store |
-| none | it serves | serve; a begun file is deleted |
-| none | it does not serve | keep it: begin a file under the store's id, write every item that reads, sync the trailer |
+| A whole keep file | The store                                                               | The open's one step                                                                       |
+| ----------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| stands            | none                                                                    | make a fresh store                                                                        |
+| stands            | fresh, or it serves and its `took` names the file, place before the end | take the next piece: its items and `took` in one transaction                              |
+| stands            | it serves, `took` names the file, place at the end                      | fence; once the fence covers the take, delete the file                                    |
+| stands            | any other                                                               | delete the store                                                                          |
+| none              | it serves                                                               | serve; a begun file is deleted                                                            |
+| none              | it does not serve                                                       | keep it: begin a file under the store's id, write every item that reads, sync the trailer |
 
 `took` is the file's id, the taking build's physical layout, the place in the file and the trailer's
 counts, a bootstrap key a store holds from its first piece until its setup, which writes the counts
-and deletes it (storage/layout.md, Items; durability.md, Marker); a store that holds `took` is one an
+and deletes it (storage/layout.md, Items; storage/durability.md, Marker); a store that holds `took` is one an
 emptying left. So a store is deleted only while a whole file stands, a file only once a fence covers
 the last transaction of its take, a store serves only once no file stands, and a store that stops
 serving in the middle of its take is deleted and the file taken again. A store found unservable
-again after an open deleted one refuses the open. A piece that does not read is passed.
+again after an open deleted one refuses the open. A piece that does not read is passed, never
+silently: the take writes in its place one item of the device's partition that no restore renders
+and every restore of that partition reports.
 
 ## Restored
 

@@ -20,7 +20,6 @@ import Spec.storage.lifecycle.End
 import Spec.storage.lifecycle.Maintained
 import Spec.storage.lifecycle.Asked
 import Spec.storage.lifecycle.Call
-import Spec.storage.lifecycle.Copied
 import Spec.sync.auth.switch.Refetch
 import Spec.sync.auth.switch.Auth
 import Spec.sync.auth.switch.Confirmation

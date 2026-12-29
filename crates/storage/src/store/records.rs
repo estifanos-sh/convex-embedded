@@ -713,6 +713,7 @@ fn items() -> Vec<Vec<u8>> {
             });
         }),
         item(&|record| record.chunk("_storage|file", 0, b"abc")),
+        item(&|record| record.passed([3; 16], 25)),
     ]
 }
 

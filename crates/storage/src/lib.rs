@@ -25,7 +25,6 @@ pub mod opfs;
 #[cfg(feature = "counters")]
 #[expect(
     clippy::must_use_candidate,
-    clippy::should_implement_trait,
     reason = "docs/engineering/shape.yaml, Types"
 )]
 pub mod outbox;

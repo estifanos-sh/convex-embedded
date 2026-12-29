@@ -305,10 +305,6 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per stage of a compaction, in the order it lays them"
-    )]
     fn region_piece(
         &self,
         region: &mut Region,

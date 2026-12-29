@@ -115,7 +115,7 @@ impl EmbeddedStore {
         Driver::open(path, &lsm::Key::new(key, seed)).err()
     }
 
-    /// docs/spec/storage/outbox.md, Keep (`lean/Embedded/Keep.lean`, `opens`)
+    /// docs/spec/storage/outbox.md, Keep
     fn opened(
         path: &str,
         selector_key: &str,
@@ -137,7 +137,6 @@ impl EmbeddedStore {
         }
         let memory = path.starts_with(":memory:");
         let asked = empty || found == Found::Corrupt;
-        // A memory store is new at every open, so there is nothing of it to keep.
         let mut empty = asked && !memory;
         let build = |driver: Driver| {
             let mut entropy = value::Entropy::new(seed);
@@ -182,7 +181,7 @@ impl EmbeddedStore {
                 let opened = Driver::open(path, &lsm::Key::new(key, salts.read()));
                 (file, keep, opened)
             };
-            let served = opened.map(&build).and_then(|store| {
+            let served = opened.map(build).and_then(|store| {
                 store.admitted(selector_key)?;
                 Ok(store)
             });
@@ -194,13 +193,14 @@ impl EmbeddedStore {
                 (Keep::Whole { from, .. }, Ok(store)) => store.lock().taker(*from)?,
                 _ => None,
             };
-            // A whole file is an emptying under way, which answers one asked for.
             empty &= !matches!(keep, Keep::Whole { .. });
             match (keep, served, place) {
-                (Keep::Whole { from, end, sent }, Ok(store), Some(at)) if at < end => {
-                    store.lock().take(&file, (from, end, sent), at)?;
-                }
-                (Keep::Whole { .. }, Ok(store), Some(_)) => {
+                (Keep::Whole { from, end, sent }, Ok(store), Some(mut at)) => {
+                    while at < end {
+                        at = store.lock().take(&file, (from, end, sent), at)?;
+                        // docs/spec/storage/maintenance.md, Called
+                        store.driver.step(store.driver.due())?;
+                    }
                     store.driver.fence(false)?;
                     file.delete()?;
                 }
@@ -578,8 +578,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| keys.took())
     }
 
-    /// Where the store takes the whole file kept from `from` next, 0 for one nothing laid out,
-    /// which takes it from the start (docs/spec/storage/outbox.md, Keep).
+    /// docs/spec/storage/outbox.md, Keep
     fn taker(&self, from: [u8; 16]) -> Result<Option<u64>, StorageError> {
         Ok(match self.took()? {
             Some(took) => (took.file == from && took.layout == StoreContract::current_layout())
@@ -594,7 +593,7 @@ impl Txn<'_> {
         file: &KeepFile,
         (from, end, sent): ([u8; 16], u64, Sent),
         at: u64,
-    ) -> Result<(), StorageError> {
+    ) -> Result<u64, StorageError> {
         let (mut items, place) = file.piece(from, (at.max(KeepFile::FIRST), end))?;
         self.driver.begin_setup()?;
         let taken = self.driver.keys(&mut |keys| {
@@ -612,7 +611,7 @@ impl Txn<'_> {
             Ok(())
         });
         match taken {
-            Ok(()) => self.commit_transaction(),
+            Ok(()) => self.commit_transaction().map(|()| place),
             Err(error) => {
                 let rolled = self.rollback();
                 Err(error.with_rollback(rolled))

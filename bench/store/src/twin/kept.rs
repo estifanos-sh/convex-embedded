@@ -745,11 +745,18 @@ fn passed(keys: u32) -> Out<bool> {
 
 /// Answers whether every line held. `args` names one case, or none for every case.
 pub(super) fn run(args: &[String]) -> bool {
-    if args.first().map(String::as_str) == Some("cleared") {
-        return cleared().unwrap_or_else(|error| {
-            println!("cleared: RED failed: {error}");
-            false
-        });
+    let rows = args.get(1).and_then(|rows| rows.parse().ok());
+    match args.first().map(String::as_str) {
+        Some("cleared") => return answered("cleared", cleared()),
+        Some("file") => return answered("file", file_case()),
+        Some("cuts") => return answered("cuts", cuts_case()),
+        Some("lost") => return answered("lost", lost_case()),
+        Some("piece") => return answered("piece", piece_case()),
+        Some("device") => return answered("device", device_case()),
+        Some("bytes") => return answered("bytes", bytes_case(rows.unwrap_or(SMALL))),
+        Some("renamed") => return answered("renamed", renamed_case()),
+        Some("keyrings") => return answered("keyrings", keyrings_case()),
+        _ => {}
     }
     if args.first().map(String::as_str) == Some("pass") {
         return [SMALL, LARGE]
@@ -823,7 +830,7 @@ const ME: Author = Author {
 };
 
 /// One replicated insert queued as `mutation`, scheduling a local job where `job`.
-fn pushed(store: &EmbeddedStore, mutation: &str, job: bool) -> Out<()> {
+fn pushed(store: &EmbeddedStore, mutation: &str, row: usize, job: bool) -> Out<()> {
     let run = store.writes().run();
     run.start(storage::RunStart {
         device: false,
@@ -843,7 +850,7 @@ fn pushed(store: &EmbeddedStore, mutation: &str, job: bool) -> Out<()> {
     .map_err(held)?;
     let write = RunWrite::Insert {
         table: "rows".to_owned(),
-        id: crate::fixture::minted("rows", usize::from(job)),
+        id: crate::fixture::minted("rows", row),
         root: true,
     };
     let value = Value::Object(Object::new()).encode();
@@ -874,8 +881,9 @@ fn pushed(store: &EmbeddedStore, mutation: &str, job: bool) -> Out<()> {
     Ok(())
 }
 
-/// The reconcile the kernel runs after a clear (docs/spec/storage/outbox.md, Reconcile).
-fn reconciled(store: &EmbeddedStore) -> Out<()> {
+/// The reconcile the kernel runs after a clear (docs/spec/storage/outbox.md, Reconcile), answering
+/// the kept items its restore wrote and those it could not read.
+fn reconciled(store: &EmbeddedStore) -> Out<(usize, usize)> {
     let outbox = store.lifecycle().outbox();
     let requeued = outbox.carry(&[], &[]).map_err(held)?;
     for call in requeued.replays {
@@ -889,8 +897,8 @@ fn reconciled(store: &EmbeddedStore) -> Out<()> {
             })
             .map_err(held)?;
     }
-    outbox.restore_all().map_err(held)?;
-    Ok(())
+    let restored = outbox.restore_all().map_err(held)?;
+    Ok((restored.written, restored.damaged))
 }
 
 fn seated(store: &EmbeddedStore) -> u64 {
@@ -925,9 +933,8 @@ fn composed(
                     (writes, motions, vec![None]),
                     ([amount; 32], true),
                     ([0; 17], [0; 32], 0),
-                    Vec::new(),
                     (
-                        &mut |header| {
+                        &mut |header: &Header| {
                             let mut bytes = value::Writer::new();
                             header.encode(&mut bytes);
                             (storage::room::digest(name, &bytes.finish()), [0; 64])
@@ -962,9 +969,7 @@ fn written_again(store: &EmbeddedStore, name: &str, before: &[(Header, [u8; 64])
         .rooms()
         .event(|event| {
             let stored = event.stored(name)?;
-            event.order((handle, name), |order| {
-                order.restore(&stored, &mut |_| Ok(())).map(drop)
-            })?
+            event.order((handle, name), |order| order.restore(&stored).map(drop))?
         })
         .map_err(held)?;
     let (header, signature) = composed(store, (handle, name), 9)?;
@@ -1006,7 +1011,7 @@ fn written_again(store: &EmbeddedStore, name: &str, before: &[(Header, [u8; 64])
 /// job has finished, the job a lease at its due time would run, each room's own frame records, and
 /// the queued pushes' room frames.
 #[derive(PartialEq, Eq)]
-struct Standing {
+struct Shown {
     local: bool,
     rejected: usize,
     finished: Option<bool>,
@@ -1016,7 +1021,7 @@ struct Standing {
 
 const ROOMS: [&str; 3] = ["r-open", "r-left", "r-push"];
 
-fn standing(store: &EmbeddedStore) -> Out<Standing> {
+fn standing(store: &EmbeddedStore) -> Out<Shown> {
     let run = store.writes().run();
     run.start(RunStart {
         device: true,
@@ -1051,7 +1056,7 @@ fn standing(store: &EmbeddedStore) -> Out<Standing> {
             Ok((records, event.pushes("r-push")?.len()))
         })
         .map_err(held)?;
-    Ok(Standing {
+    Ok(Shown {
         local,
         rejected: store
             .lifecycle()
@@ -1070,8 +1075,814 @@ fn said(green: bool, what: &str) -> bool {
     green
 }
 
+/// A path and its identity, opened as each case of the emptying rows opens it.
+struct Device {
+    db: String,
+    identity: &'static str,
+}
+
+impl Device {
+    fn new(case: &str) -> Self {
+        let dir = std::env::temp_dir().join("device-harness");
+        let db = crate::fixture::fresh(&dir, &format!("twin-{case}-{}", std::process::id()));
+        Self { db, identity: "x" }
+    }
+
+    fn launch(&self, emptied: bool) -> Result<EmbeddedStore, storage::StorageError> {
+        // A process draws its store's id from its own seed.
+        static LAUNCHED: AtomicU64 = AtomicU64::new(0);
+        let mut seed = [7; 32];
+        seed[..8].copy_from_slice(&LAUNCHED.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+        let open = if emptied {
+            EmbeddedStore::open_emptied
+        } else {
+            EmbeddedStore::open
+        };
+        open(&self.db, "", self.identity, seed, bench_trace::KEY, now)
+    }
+
+    /// The store opened, its schema prepared and `identity` stood and reconciled.
+    fn stood(&self, emptied: bool, identity: &str) -> Out<EmbeddedStore> {
+        let store = self.launch(emptied).map_err(held)?;
+        store.migration().prepare(&both_tables()).map_err(held)?;
+        stand(&store, identity)?;
+        Ok(store)
+    }
+
+    fn remove(&self) {
+        std::fs::remove_dir_all(std::path::Path::new(&self.db)).ok();
+    }
+}
+
+fn stand(store: &EmbeddedStore, identity: &str) -> Out<(usize, usize)> {
+    store.identity().write(identity, None, None).map_err(held)?;
+    reconciled(store)
+}
+
+/// The bytes a device run reads of the local row `id` under the stood identity.
+fn device_row(store: &EmbeddedStore, id: &str) -> Out<Option<Vec<u8>>> {
+    let run = store.writes().run();
+    run.start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })
+    .map_err(held)?;
+    let held_row = run.read(TABLE, id).map_err(held)?;
+    run.finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })
+    .map_err(held)?;
+    Ok(held_row.map(|held| held.row))
+}
+
+/// What a device run reads of the row `id` of `table` under the stood identity.
+fn read(store: &EmbeddedStore, table: &str, id: &str) -> Out<bool> {
+    let run = store.writes().run();
+    run.start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })
+    .map_err(held)?;
+    let held_row = run.read(table, id).map_err(held)?.is_some();
+    run.finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })
+    .map_err(held)?;
+    Ok(held_row)
+}
+
+fn local(store: &EmbeddedStore, row: u32) -> Out<bool> {
+    read(store, TABLE, &crate::fixture::minted(TABLE, row as usize))
+}
+
+fn refusal(store: &EmbeddedStore, identity: &str) -> Out<()> {
+    store
+        .lifecycle()
+        .outbox()
+        .refused(
+            &storage::Maker::Held(identity.to_owned()),
+            (
+                &format!("m-refused-{identity}"),
+                "rows:add",
+                &Value::Object(Object::new()),
+            ),
+            ("EMBEDDED_REFUSED", &Value::Object(Object::new())),
+        )
+        .map_err(held)?;
+    Ok(())
+}
+
+/// The bytes of each chunk of a file of `size` bytes.
+const PIECE: usize = 1024 * 1024;
+
+fn drawn(size: usize, at: usize) -> Vec<u8> {
+    let mut random = Random::new(u32::try_from(at).unwrap_or_default() + 7);
+    let mut piece = vec![0; size];
+    for chunk in piece.chunks_mut(4) {
+        chunk.copy_from_slice(&random.word().to_be_bytes()[..chunk.len()]);
+    }
+    piece
+}
+
+/// Stores a file of `size` bytes: local, waiting for its upload, or unnamed.
+fn filed(store: &EmbeddedStore, id: &str, size: usize, held_as: &str) -> Out<()> {
+    let stage = store.lifecycle().stage().map_err(held)?;
+    for at in 0..size.div_ceil(PIECE) {
+        let piece = drawn(PIECE.min(size - at * PIECE), at);
+        store
+            .lifecycle()
+            .append(stage.stage, &piece)
+            .map_err(held)?;
+    }
+    let input = storage::FileStoreInput {
+        storage_id: id.to_owned(),
+        content_type: Some("text/plain".to_owned()),
+        sha256: None,
+        created_time: 1,
+        updated_time: 1,
+    };
+    let files = store.files();
+    match held_as {
+        "local" => files.write_local(stage.stage, input),
+        "waiting" => files.write(stage.stage, input),
+        _ => files.keep(stage.stage, input),
+    }
+    .map_err(held)?;
+    Ok(())
+}
+
+/// Whether the file `id` reads back as the `size` bytes stored.
+fn whole(store: &EmbeddedStore, id: &str, size: usize) -> Out<bool> {
+    let Some(file) = store.files().read(id).map_err(held)? else {
+        return Ok(false);
+    };
+    let Some(body) = store.files().body(&file.sha256).map_err(held)? else {
+        return Ok(false);
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for index in 0.. {
+        out.clear();
+        if !store
+            .files()
+            .read_chunk(body.content, index, &mut out, &mut |_, _| {})
+            .map_err(held)?
+        {
+            break;
+        }
+        if out != drawn(out.len(), index as usize) {
+            return Ok(false);
+        }
+        at += out.len();
+    }
+    Ok(at == size)
+}
+
+fn line(row: &str, green: bool, what: &str) -> bool {
+    println!("{row}: {} {what}", if green { "green" } else { "RED" });
+    green
+}
+
+fn moved(before: &[Tally; 6]) -> String {
+    let after = storage::FILES.read();
+    Class::ALL
+        .iter()
+        .zip(["log", "manifest", "segment", "arena", "outbox", "keep"])
+        .map(|(&class, label)| {
+            let tally = after[class as usize].since(before[class as usize]);
+            format!("{label} written {} read {}", tally.bytes, tally.fetched)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `twin kept file`: the files an emptying and a `clear()` leave (docs/spec/storage/outbox.md,
+/// Kept, Keep), and what each holds while it moves them.
+fn file_case() -> Out<bool> {
+    let mut green = true;
+    for size in [PIECE, 5 * PIECE / 2, 64 * PIECE] {
+        let device = Device::new("file");
+        let store = device.stood(false, "x")?;
+        let ids: [String; 3] = std::array::from_fn(|at| crate::fixture::minted("_storage", at));
+        let sizes = [size, 1000, 2000];
+        for ((id, size), held_as) in ids.iter().zip(sizes).zip(["local", "waiting", "unnamed"]) {
+            filed(&store, id, size, held_as)?;
+        }
+        store.close().map_err(held)?;
+        drop(store);
+        let before = storage::FILES.read();
+        let (opened, store) = bench_trace::HEAP.measure(|| device.launch(true));
+        let store = store.map_err(held)?;
+        println!(
+            "file: {size} bytes, the open that empties: {}",
+            moved(&before)
+        );
+        store.migration().prepare(&both_tables()).map_err(held)?;
+        let before = storage::FILES.read();
+        let (restored, counted) = bench_trace::HEAP.measure(|| stand(&store, "x"));
+        let (written, damaged) = counted?;
+        println!("file: {size} bytes, the restore: {}", moved(&before));
+        println!(
+            "file: {size} bytes, heap peak above rest: the open that empties {}, the restore {}",
+            opened.peak, restored.peak
+        );
+        let held_whole = ids
+            .iter()
+            .zip(sizes)
+            .map(|(id, size)| whole(&store, id, size))
+            .collect::<Out<Vec<_>>>()?;
+        green &= line(
+            "file",
+            held_whole.iter().all(|&held| held),
+            &format!(
+                "after an emptying the local, waiting and unnamed files of {size} bytes read back: {held_whole:?}; restored {written}, unread {damaged}"
+            ),
+        );
+        store.identity().clear(&[]).map_err(held)?;
+        let (written, damaged) = reconciled(&store)?;
+        let held_whole = ids
+            .iter()
+            .zip(sizes)
+            .map(|(id, size)| {
+                store
+                    .files()
+                    .read(id)
+                    .map_err(held)
+                    .map(|file| file.is_some() && whole(&store, id, size).unwrap_or(false))
+            })
+            .collect::<Out<Vec<_>>>()?;
+        println!(
+            "file: {size} bytes, after clear(): {} of the files read back; restored {written}, unread {damaged}",
+            held_whole.iter().filter(|&&held| held).count()
+        );
+        green &= line(
+            "file",
+            damaged == 0,
+            &format!("a clear() leaves no item the restore cannot read: {damaged}"),
+        );
+        store.close().map_err(held)?;
+        device.remove();
+    }
+    Ok(green)
+}
+
+/// The rows of `0..rows` the stood store holds.
+fn present(store: &EmbeddedStore, rows: u32) -> Out<Vec<u32>> {
+    let mut present = Vec::new();
+    for row in 0..rows {
+        if local(store, row)? {
+            present.push(row);
+        }
+    }
+    Ok(present)
+}
+
+fn copied(from: &std::path::Path, to: &std::path::Path) -> Out<()> {
+    std::fs::remove_dir_all(to).ok();
+    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+    for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        std::fs::copy(entry.path(), to.join(entry.file_name()))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The writes, syncs, orders and truncates the store's files have taken.
+fn operations() -> u64 {
+    storage::FILES
+        .read()
+        .iter()
+        .map(|tally| tally.writes + tally.syncs + tally.orders + tally.truncates)
+        .sum()
+}
+
+const CUT_ROWS: u32 = 1_000;
+
+/// `twin kept cuts`: a process that ends at any write, sync, order or truncate of an emptying loses
+/// no local row and no `rejected` revision (docs/spec/storage/outbox.md, Keep).
+fn cuts_case() -> Out<bool> {
+    let device = Device::new("cuts");
+    let store = device.stood(false, "x")?;
+    for (identity, rows) in [("x", 0..CUT_ROWS / 2), ("y", CUT_ROWS / 2..CUT_ROWS)] {
+        stand(&store, identity)?;
+        for row in rows {
+            write(&store, row, true, vec![1; FIELD])?;
+        }
+        refusal(&store, identity)?;
+    }
+    stand(&store, "x")?;
+    store.close().map_err(held)?;
+    drop(store);
+    let dir = std::path::Path::new(&device.db)
+        .parent()
+        .ok_or("no directory")?
+        .to_owned();
+    let pristine = dir.with_extension("pristine");
+    copied(&dir, &pristine)?;
+    let mut green = true;
+    for cause in ["reset", "relaid", "unlaid"] {
+        let (mut cuts, mut failures) = (0_u64, Vec::new());
+        for at in 0.. {
+            copied(&pristine, &dir)?;
+            if cause != "reset" {
+                let store = device.launch(false).map_err(held)?;
+                if cause == "relaid" {
+                    store.relaid().map_err(held)?;
+                } else {
+                    store.unlaid().map_err(held)?;
+                }
+                store.close().map_err(held)?;
+            }
+            let before = operations();
+            storage::FILES.fail_after(Some(at));
+            let cut = device.launch(cause == "reset").map(drop);
+            let done = operations() - before;
+            storage::FILES.fail_after(None);
+            cuts += 1;
+            let lost = (|| -> Out<usize> {
+                let store = device.stood(false, "x")?;
+                let mut lost = 0;
+                for (identity, rows) in [("x", 0..CUT_ROWS / 2), ("y", CUT_ROWS / 2..CUT_ROWS)] {
+                    stand(&store, identity)?;
+                    for row in rows {
+                        lost += usize::from(!local(&store, row)?);
+                    }
+                    lost += usize::from(
+                        store
+                            .lifecycle()
+                            .outbox()
+                            .refused_all()
+                            .map_err(held)?
+                            .len()
+                            != 1,
+                    );
+                }
+                store.close().map_err(held)?;
+                Ok(lost)
+            })();
+            match lost {
+                Ok(0) => {}
+                Ok(lost) => failures.push(format!("cut {at}: {lost} lost")),
+                Err(error) => failures.push(format!("cut {at}: {error}")),
+            }
+            if cut.is_ok() && done < at {
+                break;
+            }
+        }
+        green &= line(
+            "cuts",
+            failures.is_empty(),
+            &format!(
+                "{cause}: {cuts} opens cut at each operation in turn, {} lost rows or failed to open{}",
+                failures.len(),
+                failures.iter().take(4).fold(String::new(), |mut all, one| {
+                    all.push_str("; ");
+                    all.push_str(one);
+                    all
+                })
+            ),
+        );
+    }
+    std::fs::remove_dir_all(&pristine).ok();
+    device.remove();
+    Ok(green)
+}
+
+const LOST_ROWS: u32 = 400;
+
+/// `twin kept lost`: a batch no segment holds that does not read loses its rows and those of every
+/// later batch, and no earlier one (docs/spec/storage/end.md, Torn).
+fn lost_case() -> Out<bool> {
+    let device = Device::new("lost");
+    let store = device.stood(false, "x")?;
+    for row in 0..LOST_ROWS {
+        write(&store, row, true, vec![1; FIELD])?;
+    }
+    store.identity().fence().map_err(held)?;
+    drop(store);
+    let paths = storage::outbox::names(&device.db);
+    let mut calls = paths
+        .iter()
+        .take(2)
+        .filter_map(|path| Some((std::fs::read(path).ok()?, path)))
+        .collect::<Vec<_>>();
+    calls.sort_by_key(|(bytes, _)| bytes.len());
+    let (mut bytes, path) = calls.pop().ok_or("no file of calls")?;
+    let last = bytes
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .ok_or("an empty file of calls")?;
+    let at = last * 3 / 5;
+    bytes[at] ^= 1;
+    std::fs::write(path, &bytes).map_err(|error| error.to_string())?;
+    let store = device.stood(false, "x")?;
+    let present = present(&store, LOST_ROWS)?;
+    let prefix = present
+        .iter()
+        .copied()
+        .eq(0..u32::try_from(present.len()).unwrap_or_default());
+    let green = line(
+        "lost",
+        prefix && !present.is_empty() && present.len() < LOST_ROWS as usize,
+        &format!(
+            "a byte flipped {} bytes before the end of the batches: rows 0..{} of {LOST_ROWS} stand, a prefix of those written: {prefix}",
+            last - at,
+            present.len()
+        ),
+    );
+    store.close().map_err(held)?;
+    device.remove();
+    Ok(green)
+}
+
+/// `twin kept device`: a local row is the device's, under every identity and through a `clear()`
+/// and an emptying, and no other account's replicated row is read (patterns.yaml, Subject, Own).
+fn device_case() -> Out<bool> {
+    let device = Device {
+        identity: "unauthenticated",
+        ..Device::new("device")
+    };
+    let store = device.stood(false, "unauthenticated")?;
+    write(&store, 0, true, vec![1; FIELD])?;
+    stand(&store, "x")?;
+    let mut green = line(
+        "device",
+        local(&store, 0)?,
+        "a row saved before sign-in reads under x",
+    );
+    pushed(&store, "m-row", 0, false)?;
+    let row = crate::fixture::minted("rows", 0);
+    if !read(&store, "rows", &row)? {
+        return Err("x holds no replicated row".to_owned());
+    }
+    store.identity().clear(&[]).map_err(held)?;
+    reconciled(&store)?;
+    green &= line("device", local(&store, 0)?, "after x's clear() it reads");
+    stand(&store, "y")?;
+    green &= line("device", local(&store, 0)?, "y reads it");
+    green &= line(
+        "device",
+        !read(&store, "rows", &row)?,
+        "y reads no replicated row of x's by its id",
+    );
+    store.close().map_err(held)?;
+    drop(store);
+    let store = device.launch(false).map_err(held)?;
+    store.relaid().map_err(held)?;
+    store.close().map_err(held)?;
+    drop(store);
+    let store = device.stood(false, "y")?;
+    green &= line(
+        "device",
+        local(&store, 0)?,
+        "after an emptying while y stands, y reads it",
+    );
+    store.close().map_err(held)?;
+    device.remove();
+    Ok(green)
+}
+
+/// `twin kept piece`: a piece of a whole keep file that no longer reads is passed and reported,
+/// every other row standing (docs/spec/storage/outbox.md, Keep).
+fn piece_case() -> Out<bool> {
+    let device = Device::new("piece");
+    let store = device.stood(false, "x")?;
+    for row in 0..CUT_ROWS {
+        write(&store, row, true, vec![1; FIELD])?;
+    }
+    store.close().map_err(held)?;
+    drop(store);
+    let dir = std::path::Path::new(&device.db)
+        .parent()
+        .ok_or("no directory")?
+        .to_owned();
+    let pristine = dir.with_extension("pristine");
+    copied(&dir, &pristine)?;
+    let keep = storage::outbox::names(&device.db)
+        .into_iter()
+        .find(|path| path.ends_with("-outbox-keep") || path.ends_with("-outbox-kept-0"))
+        .ok_or("no keep file")?;
+    let mut green = false;
+    for at in 0..1_000 {
+        copied(&pristine, &dir)?;
+        storage::FILES.fail_after(Some(at));
+        drop(device.launch(true).map(drop));
+        storage::FILES.fail_after(None);
+        let mut bytes = std::fs::read(&keep).unwrap_or_default();
+        if bytes.is_empty() {
+            continue;
+        }
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(&keep, &bytes).map_err(|error| error.to_string())?;
+        let store = device.launch(false).map_err(held)?;
+        store.migration().prepare(&both_tables()).map_err(held)?;
+        let (written, damaged) = stand(&store, "x")?;
+        let standing = present(&store, CUT_ROWS)?.len();
+        store.close().map_err(held)?;
+        if damaged > 0 {
+            green = line(
+                "piece",
+                standing < CUT_ROWS as usize && standing > 0,
+                &format!(
+                    "a byte of the keep file flipped before its take: {damaged} unread reported, {written} items restored, {standing} of {CUT_ROWS} rows standing"
+                ),
+            );
+            break;
+        }
+    }
+    std::fs::remove_dir_all(&pristine).ok();
+    device.remove();
+    if !green {
+        println!("piece: RED no flipped piece was reported");
+    }
+    Ok(green)
+}
+
+/// `twin kept bytes <rows>`: every row written four times; what the outbox holds for the kept rows
+/// at rest, and the most its files of calls held (principles.yaml, Cost).
+fn bytes_case(rows: u32) -> Out<bool> {
+    let dir: PathBuf = std::env::temp_dir().join("device-harness");
+    let name = format!("twin-bytes-{}-{rows}", std::process::id());
+    let db = crate::fixture::fresh(&dir, &name);
+    let paths = storage::outbox::names(&db);
+    let size = |path: &String| std::fs::metadata(path).map_or(0, |file| file.len());
+    let sized = |kept: bool| {
+        paths
+            .iter()
+            .filter(|path| kept != (path.ends_with("-outbox-0") || path.ends_with("-outbox-1")))
+            .map(size)
+            .sum::<u64>()
+    };
+    let mut random = Random::new(1);
+    let script = script(&mut random, rows);
+    let store = opened(&db, 0)?;
+    let (mut peak, mut item) = (0, 0);
+    for (commit, &row) in (1_usize..).zip(&script) {
+        let field = drawn(FIELD, commit);
+        item = write(&store, row, commit <= rows as usize, field)?;
+        maintain(&store)?;
+        fence(&store)?;
+        peak = peak.max(sized(false));
+    }
+    let kept = sized(true);
+    let newest = item * u64::from(rows);
+    println!(
+        "bytes: n {rows}: the outbox holds {kept} bytes outside its files of calls for kept rows, {:.2} times the {newest} bytes of their newest values; its files of calls held at most {peak}",
+        over(kept, newest)
+    );
+    let before = storage::FILES.read();
+    store.close().map_err(held)?;
+    drop(store);
+    let now = value::Time::decode(1.0, 1.8e12).unwrap_or(value::Time::ZERO);
+    let store = EmbeddedStore::open_emptied(&db, "", "identity", [9; 32], bench_trace::KEY, now)
+        .map_err(held)?;
+    println!(
+        "bytes: n {rows}: an emptying's open (keep, delete, take): {}",
+        moved(&before)
+    );
+    store.migration().prepare(&both_tables()).map_err(held)?;
+    let before = storage::FILES.read();
+    let restored = store.lifecycle().outbox().restore_all().map_err(held)?;
+    println!(
+        "bytes: n {rows}: its restore wrote {} rows: {}",
+        restored.written,
+        moved(&before)
+    );
+    let green = restored.written == rows as usize;
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(dir.join(&name)).map_err(|error| error.to_string())?;
+    Ok(line(
+        "bytes",
+        green,
+        &format!("n {rows}: every row restored"),
+    ))
+}
+
+/// A deployment's id of a row of `rows`.
+const HOSTED: &str = "j570e1r70w3ge1r70w3ge1r70w3gekrr";
+
+/// The most calls `twin kept renamed` settles while it waits for the files of calls to compact.
+const SETTLED: usize = 100_000;
+
+fn settled(store: &EmbeddedStore, mutation: &str, hosted: Option<String>) -> Out<()> {
+    let seq = store
+        .writes()
+        .seq(mutation)
+        .map_err(held)?
+        .ok_or("the call is not queued")?;
+    let outcome = storage::WriteOutcome::Applied {
+        at: value::Version::new(1),
+        receipt: storage::Receipt {
+            ids: vec![hosted],
+            ..storage::Receipt::default()
+        },
+    };
+    store
+        .writes()
+        .settle(seq, outcome, None, value::Time::ZERO)
+        .map_err(held)?;
+    Ok(())
+}
+
+/// `twin kept renamed`: a local row holding the minted id of an own insert still resolves it after
+/// the files of calls compacted and an emptying (docs/spec/storage/ids.md, Reset).
+fn renamed_case() -> Out<bool> {
+    let device = Device::new("renamed");
+    let store = device.stood(false, "x")?;
+    let minted = crate::fixture::minted("rows", 0);
+    pushed(&store, "m-row", 0, false)?;
+    let mut fields = Object::new();
+    fields.insert("to", Value::String(minted.clone()));
+    let run = store.writes().run();
+    run.start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })
+    .map_err(held)?;
+    run.write(
+        &RunWrite::Insert {
+            table: TABLE.to_owned(),
+            id: crate::fixture::minted(TABLE, 0),
+            root: true,
+        },
+        None,
+        &Value::Object(fields).encode(),
+        &mut |_| Ok(()),
+    )
+    .map_err(held)?;
+    run.finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })
+    .map_err(held)?;
+    settled(&store, "m-row", Some(HOSTED.to_owned()))?;
+    let calls: Vec<String> = storage::outbox::names(&device.db)
+        .into_iter()
+        .filter(|path| path.ends_with("-outbox-0") || path.ends_with("-outbox-1"))
+        .collect();
+    let sizes = || {
+        calls
+            .iter()
+            .map(|path| std::fs::metadata(path).map_or(0, |file| file.len()))
+            .collect::<Vec<_>>()
+    };
+    let (mut before, mut compacted) = (sizes(), 0);
+    for call in 1..=SETTLED {
+        let mutation = format!("m-{call}");
+        pushed(&store, &mutation, call + 1, false)?;
+        settled(&store, &mutation, None)?;
+        maintain(&store)?;
+        fence(&store)?;
+        let after = sizes();
+        compacted += usize::from(before.iter().zip(&after).any(|(was, is)| is < was));
+        before = after;
+        if compacted > 0 {
+            println!("renamed: the files of calls compacted after {call} settled calls");
+            break;
+        }
+    }
+    println!(
+        "renamed: the files of calls hold {} bytes",
+        before.iter().sum::<u64>()
+    );
+    store.close().map_err(held)?;
+    drop(store);
+    let store = device.launch(false).map_err(held)?;
+    store.relaid().map_err(held)?;
+    store.close().map_err(held)?;
+    drop(store);
+    let store = device.stood(false, "x")?;
+    let held_to = device_row(&store, &crate::fixture::minted(TABLE, 0))?
+        .and_then(|bytes| Value::decode(&bytes).ok())
+        .and_then(|value| match value {
+            Value::Object(object) => object.get("to").cloned(),
+            _ => None,
+        });
+    let mapping = value::RowId::decode(&minted)
+        .map(|id| store.ids().mapping("rows", id))
+        .transpose()
+        .map_err(held)?
+        .flatten()
+        .and_then(|mapping| mapping.convex_id().map(str::to_owned));
+    let holds = held_to == Some(Value::String(minted));
+    let green = line(
+        "renamed",
+        compacted > 0 && holds && mapping.as_deref() == Some(HOSTED),
+        &format!(
+            "{compacted} compactions then an emptying: the local row holds the minted id: {holds}; that id names {}",
+            mapping.as_deref().unwrap_or("nothing")
+        ),
+    );
+    store.close().map_err(held)?;
+    device.remove();
+    Ok(green)
+}
+
+/// The items the store holds, of every partition.
+fn items(store: &EmbeddedStore) -> Out<u64> {
+    let tally = store.lifecycle().maintenance().tally().map_err(held)?;
+    Ok(tally
+        .into_iter()
+        .filter(|(label, ..)| label == "Items")
+        .map(|(_, entries, ..)| entries)
+        .sum())
+}
+
+/// `twin kept keyrings`: the items resets write for one keyring call are kept by their own key
+/// (docs/spec/storage/outbox.md, Kept; docs/spec/sync/keys.yaml, Borne).
+fn keyrings_case() -> Out<bool> {
+    let device = Device::new("keyrings");
+    let mut store = device.stood(false, "x")?;
+    let root = [1; 32];
+    let mut call = Object::new();
+    call.insert("entries", Value::Array(vec![Value::Bytes(vec![2; 64])]));
+    let mut proposed = storage::KeyringsHeld::default();
+    proposed.proposed.insert(
+        root,
+        storage::KeyringProposed {
+            root,
+            append: Value::Object(call).encode(),
+            entries: Vec::new(),
+            owed: Vec::new(),
+            staged: Vec::new(),
+        },
+    );
+    let principal = store.identity().key();
+    store.keyrings().keep(&principal, &proposed).map_err(held)?;
+    let standing = |store: &EmbeddedStore| -> Out<bool> {
+        Ok(store
+            .keyrings()
+            .held(&principal)
+            .map_err(held)?
+            .proposed
+            .contains_key(&root))
+    };
+    let reset = |store: EmbeddedStore| -> Out<EmbeddedStore> {
+        store.lifecycle().outbox().keep().map_err(held)?;
+        store.close().map_err(held)?;
+        drop(store);
+        device.stood(true, "x")
+    };
+    let mut counts = Vec::new();
+    for resets in 1..=100 {
+        store = reset(store)?;
+        if [1, 10, 100].contains(&resets) {
+            counts.push((resets, items(&store)?, standing(&store)?));
+        }
+    }
+    let green = line(
+        "keyrings",
+        counts.iter().all(|&(_, held, stands)| held == 1 && stands),
+        &format!("(resets, items held, call proposed): {counts:?}"),
+    );
+    let answered = storage::KeyringsHeld {
+        answered: std::iter::once(root).collect(),
+        ..storage::KeyringsHeld::default()
+    };
+    store.keyrings().keep(&principal, &answered).map_err(held)?;
+    let gone = !standing(&store)?;
+    store = reset(store)?;
+    println!(
+        "keyrings: once answered the call is gone: {gone}; after one more reset it is proposed again: {}; items held {}",
+        standing(&store)?,
+        items(&store)?
+    );
+    store.close().map_err(held)?;
+    device.remove();
+    Ok(green)
+}
+
+/// One named case's answer, a failure printed as red.
+fn answered(name: &str, ran: Out<bool>) -> bool {
+    ran.unwrap_or_else(|error| {
+        println!("{name}: RED failed: {error}");
+        false
+    })
+}
+
 /// `twin kept cleared`: what one account's `clear()` and the reconcile after it keep
 /// (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/storage/outbox.md, Kept).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scripted device, in the order it acts"
+)]
 fn cleared() -> Out<bool> {
     let dir = std::env::temp_dir().join("device-harness");
     let db = crate::fixture::fresh(&dir, &format!("twin-cleared-{}", std::process::id()));
@@ -1081,8 +1892,8 @@ fn cleared() -> Out<bool> {
     store.identity().write("x", None, None).map_err(held)?;
     reconciled(&store)?;
     write(&store, 0, true, vec![0; FIELD])?;
-    pushed(&store, "m-queued", false)?;
-    pushed(&store, "m-job", true)?;
+    pushed(&store, "m-queued", 0, false)?;
+    pushed(&store, "m-job", 1, true)?;
     store
         .schedules()
         .cancel("job-1", 1_700_000_000_000, true)

@@ -27,8 +27,7 @@ pub(crate) fn restored(url: Option<&str>) -> FileState {
     FileState::Own { seal }
 }
 
-/// The item of the file `storage_id`, one of this device's while its mapping is local and its row
-/// stands (docs/spec/storage/outbox.md, Kept).
+/// docs/spec/storage/outbox.md, Kept
 fn filed(
     keys: &mut Keys<'_>,
     identity: &str,
@@ -90,8 +89,7 @@ fn file_size(size: u64) -> Result<i64, StorageError> {
 }
 
 impl Txn<'_> {
-    /// Writes or deletes the item of the file `storage_id` as it now stands
-    /// (docs/spec/storage/outbox.md, Kept).
+    /// docs/spec/storage/outbox.md, Kept
     #[inline(never)]
     pub(super) fn file_item(&self, storage_id: &str) -> Result<(), StorageError> {
         let local = self

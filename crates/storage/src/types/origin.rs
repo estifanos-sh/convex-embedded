@@ -8,12 +8,10 @@ use crate::room::Whose;
 /// docs/spec/sync/auth/partitions.yaml, Principal
 pub const UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
 
-/// The device's partition, which no account key names (docs/spec/sync/auth/partitions.yaml,
-/// Partition).
+/// docs/spec/patterns.yaml, Subject
 pub(crate) const DEVICE_PARTITION: &str = "";
 
-/// An account's partition key as it enters the store: never the device's
-/// (docs/spec/sync/auth/partitions.yaml, Partition).
+/// docs/spec/sync/auth/partitions.yaml, Principal
 pub(crate) fn account_key(key: &str) -> &str {
     if key.is_empty() {
         UNAUTHENTICATED_IDENTITY_KEY

@@ -166,6 +166,7 @@ fn cleared_but_own(
     keys.identity_clear(identity)?;
     keys.origin_identity_clear(identity)?;
     keys.restore_owe(identity)?;
+    keys.files_forget(identity)?;
     for (room, author, kept) in &own {
         keys.room_own_write(identity, room, *author, kept)?;
     }

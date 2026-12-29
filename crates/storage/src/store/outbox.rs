@@ -119,7 +119,6 @@ pub struct Replayed {
 
 /// docs/spec/storage/outbox.md, Restored
 pub struct Opened {
-    /// The partitions that owe a restore, the device's first, and the one being read.
     owed: Vec<String>,
     at: usize,
     after: Vec<u8>,
@@ -258,7 +257,7 @@ impl Outbox<'_> {
 
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
-        self.store.read(|txn| txn.keep_all())
+        self.store.lock().keep_all()
     }
 
     /// docs/spec/storage/outbox.md, Restored
@@ -1022,6 +1021,7 @@ impl Txn<'_> {
                     }
                 }
                 KeptItem::Chunk { .. } => {}
+                KeptItem::Passed => damaged += 1,
                 KeptItem::File {
                     id,
                     content_type,
@@ -1031,7 +1031,6 @@ impl Txn<'_> {
                     ..
                 } => {
                     let named = url.as_deref() != Some(crate::store::file::UNNAMED_URL);
-                    // The rest of the page is read again, so one step files one file.
                     after = self
                         .driver
                         .keys(&mut |keys| keys.item_key(identity, ("", &id)))?;
@@ -1278,8 +1277,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Stages the file's chunk items one at a time and files it, deleting them in that commit
-    /// (docs/spec/storage/outbox.md, Restored).
+    /// docs/spec/storage/outbox.md, Restored
     fn restore_file(
         &self,
         identity: &str,

@@ -61,9 +61,16 @@ impl Keys<'_> {
 
     /// docs/spec/storage/outbox.md, Kept
     pub(crate) fn chunks_delete(&mut self, identity: &str, file: &str) -> Result<(), StorageError> {
-        // Every chunk's row is the file's, `/`, its place; `0` follows `/`.
         let lower = self.rowed(Table::Items, identity, "", &chunk_key(file, 0))?;
         let upper = self.rowed(Table::Items, identity, "", &format!("{file}0"))?;
+        self.delete_range(lower, upper);
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Kept
+    pub(crate) fn files_forget(&mut self, identity: &str) -> Result<(), StorageError> {
+        let lower = self.rowed(Table::Items, identity, "", "_storage|")?;
+        let upper = self.rowed(Table::Items, identity, "", "_storage}")?;
         self.delete_range(lower, upper);
         Ok(())
     }

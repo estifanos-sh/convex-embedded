@@ -374,19 +374,17 @@ impl Driver {
         Self::named(&io, name, outbox, key)
     }
 
-    /// The keep file of the store at `path`, whose directory entry its creation synced
-    /// (docs/spec/storage/outbox.md, Keep).
+    /// docs/spec/storage/outbox.md, Keep; docs/spec/storage/durability.md, Names
     pub(crate) fn kept(path: &str, key: &lsm::Key) -> Result<KeepFile, StorageError> {
         let [_, _, keep] = Self::files(path, true)?;
         Ok(KeepFile::new(keep, Arc::new(lsm::Cipher::beside(key))))
     }
 
-    /// Reads every item of the store at `path` that reads into its keep file
-    /// (docs/spec/storage/outbox.md, Keep).
+    /// docs/spec/storage/outbox.md, Keep
     pub(crate) fn keep(path: &str, key: &lsm::Key) -> Result<(), StorageError> {
         // docs/spec/storage/durability.md, Names
         let [calls, other, keep] = Self::files(path, false)?;
-        let file = KeepFile::new(keep, Arc::new(lsm::Cipher::beside(key)));
+        let target = KeepFile::new(keep, Arc::new(lsm::Cipher::beside(key)));
         let outbox = Arc::new(Guarded::new(Self::outbox([calls, other], key)?));
         let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(outbox));
         let opened = Self::io(path).and_then(|io| {
@@ -396,13 +394,13 @@ impl Driver {
         let (io, kept) = match opened {
             Ok(opened) => opened,
             Err(StorageError::Layout(_) | StorageError::Engine(lsm::Error::Corrupt { .. })) => {
-                return file.begin([0; 16])?.whole(Sent::default());
+                return target.begin([0; 16])?.whole(Sent::default());
             }
             Err(error) => return Err(error),
         };
         let arenas = Arenas::open(io.as_ref(), STORE, kept.cipher()).map_err(engine)?;
         let snapshot = kept.snapshot().map_err(engine)?;
-        let mut fill = file.begin(kept.store())?;
+        let mut fill = target.begin(kept.store())?;
         let prefix = Keys::table_at(Table::Items, 0).into_bytes();
         let mut filled = Ok(());
         kept.visit(

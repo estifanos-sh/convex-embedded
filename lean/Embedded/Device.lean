@@ -1,5 +1,5 @@
 import Std.Data.HashSet
-/-! docs/spec/sync/auth/partitions.yaml, Partition; docs/spec/storage/outbox.md, Kept -/
+/-! docs/spec/patterns.yaml, Subject; docs/spec/storage/outbox.md, Kept -/
 
 namespace Embedded.Device
 

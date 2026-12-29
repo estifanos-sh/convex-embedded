@@ -14,6 +14,7 @@ const PAIR: u8 = 9;
 const FILE: u8 = 10;
 const KEYRING: u8 = 11;
 const CHUNK: u8 = 12;
+const PASSED: u8 = 13;
 /// docs/spec/storage/outbox.md, Kept
 const MINTED: u8 = 0x10;
 /// docs/spec/storage/outbox.md, Kept
@@ -25,7 +26,7 @@ pub(crate) const PUSHES: &str = "_pushed";
 pub(crate) fn framed_key((room, author, turn): (&str, u64, u64)) -> (String, String) {
     (format!("{ROOMS}{room}"), format!("{author}:{turn}"))
 }
-/// The row of a kept file's chunk (docs/spec/storage/outbox.md, Kept).
+/// docs/spec/storage/outbox.md, Kept
 pub(crate) fn chunk_key(file: &str, index: u64) -> String {
     format!("{file}/{index}")
 }
@@ -146,6 +147,11 @@ impl ItemRecord {
         self.out.bytes(bytes);
     }
 
+    /// docs/spec/storage/outbox.md, Keep
+    pub(crate) fn passed(&mut self, from: [u8; 16], at: u64) {
+        self.key(PASSED, "", &format!("{}/{at}", value::Hex::encode(&from)));
+    }
+
     #[must_use]
     pub(crate) fn finish(self) -> Vec<u8> {
         self.out.finish()
@@ -239,6 +245,7 @@ impl<'a> Item<'a> {
             JOB | FRAME | PUSHED | KEYRING => (0.0, input.slice().map_err(shape)?),
             FILE | CHUNK => (0.0, input.rest()),
             PAIR => (0.0, input.text().map_err(shape)?.as_bytes()),
+            PASSED => (0.0, &[][..]),
             _ => return Err(unreadable("an item of a kind this version does not hold")),
         };
         Ok(Self {
@@ -253,6 +260,8 @@ impl<'a> Item<'a> {
 }
 
 pub enum KeptItem {
+    /// docs/spec/storage/outbox.md, Keep
+    Passed,
     File {
         id: String,
         content_type: Option<String>,
@@ -364,6 +373,7 @@ impl KeptItem {
                 from: id,
                 to: String::from_utf8_lossy(fields).into_owned(),
             },
+            PASSED => Self::Passed,
             KEYRING => Self::Keyring {
                 entries: keyring(&id, fields)?,
             },

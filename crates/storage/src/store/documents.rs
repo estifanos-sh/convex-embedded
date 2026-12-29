@@ -36,7 +36,6 @@ fn alone(rev_id: Option<&value::Value>) -> bool {
 
 /// docs/spec/storage/outbox.md, Kept
 pub(super) enum Carry<'b> {
-    /// A local table's row, or its deletion.
     Row(Option<(f64, &'b [u8])>),
     Gone,
     Rejected(f64, &'b [u8]),
@@ -426,8 +425,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The device's partition for a table placed on the device, else the stood account's
-    /// (docs/spec/sync/auth/partitions.yaml, Partition).
+    /// docs/spec/patterns.yaml, Subject
     pub(super) fn partition(&self, table: &TableDef) -> std::sync::Arc<str> {
         match table.placement {
             TablePlacement::Device => std::sync::Arc::clone(&DEVICE),
@@ -933,7 +931,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for (&key @ (table, id), carry) in items {
-                // docs/spec/sync/auth/partitions.yaml, Partition
+                // docs/spec/patterns.yaml, Subject
                 let partition = match carry {
                     Carry::Row(_) => DEVICE_PARTITION,
                     Carry::Rejected(..) | Carry::Job(_) | Carry::Gone => &identity,
