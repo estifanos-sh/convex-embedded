@@ -27,7 +27,7 @@ pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Seen, Sender, Wrap};
 use seal::{
     Audience as Fold, Bound, Chain as Keyed, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID,
-    Key, Log, Under,
+    Key, Log, Moves, Stage, Under,
 };
 use storage::{
     KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringSender,
@@ -249,6 +249,7 @@ struct Draft {
     holder: Holder,
     link: Link,
     older: [u8; KEY_ID],
+    stage: Stage,
     own: Option<KeyringWrap>,
     wraps: BTreeMap<Digest, ([u8; 32], Value)>,
     filed: BTreeSet<Digest>,
@@ -262,6 +263,7 @@ impl Draft {
             holder,
             link,
             older,
+            stage: Stage::Live(0),
             own: None,
             wraps: BTreeMap::new(),
             filed: BTreeSet::new(),
@@ -270,8 +272,16 @@ impl Draft {
     }
 
     /// docs/spec/sync/keys.yaml, Staged
+    fn carry(&mut self, moves: &Moves) {
+        self.stage = self
+            .stage
+            .carry(moves, &|account| self.wraps.get(account).map(|(to, _)| *to));
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
     fn holds(&self, older: &[u8; KEY_ID], current: &BTreeMap<Digest, [u8; 32]>) -> bool {
         self.older == *older
+            && self.stage != Stage::Tainted
             && self
                 .wraps
                 .iter()
@@ -447,7 +457,11 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
-    fn verify(&mut self, held: &dyn Held) -> Result<(), seal::SealError> {
+    fn verify(
+        &mut self,
+        held: &dyn Held,
+        kept: &mut Option<Box<Draft>>,
+    ) -> Result<(), seal::SealError> {
         let log = if let Some(log) = &mut self.log {
             log
         } else {
@@ -457,7 +471,18 @@ impl Ring {
                 .ok_or(seal::SealError::Malformed("an empty log"))?;
             self.log.insert(Fold::open(first, held)?)
         };
-        log.extend(&self.entries, held)
+        let mut sent = self
+            .proposed
+            .as_mut()
+            .and_then(|proposed| match &mut proposed.generation {
+                Generation::Staged(staging) => Some(staging),
+                Generation::Kept | Generation::Joined(_) | Generation::Fresh(_) => None,
+            });
+        log.extend(&self.entries, held, &mut |moves| {
+            for staging in sent.as_deref_mut().into_iter().chain(kept.as_mut()) {
+                staging.carry(moves);
+            }
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Split
@@ -2165,23 +2190,16 @@ fn rescuer(code: &Code, root: &Digest) -> Result<(Enrolled, Public), seal::SealE
 
 /// docs/spec/sync/keys.yaml, Staged, Paged
 fn staging(
-    root: Option<&Digest>,
+    root: &Digest,
     stage: &(String, String),
     wraps: Vec<Value>,
-    run: Vec<Vec<u8>>,
     entries: Vec<Vec<u8>>,
 ) -> Object {
-    let mut staged = Object::with_capacity(3);
+    let mut staged = Object::with_capacity(2);
     staged.insert("key", text(&stage.0));
     staged.insert("device", text(&stage.1));
-    staged.insert(
-        "entries",
-        Value::Array(run.into_iter().map(Value::Bytes).collect()),
-    );
     let mut call = Object::with_capacity(5);
-    if let Some(root) = root {
-        call.insert("root", text(&Hex::encode(root)));
-    }
+    call.insert("root", text(&Hex::encode(root)));
     call.insert(
         "entries",
         Value::Array(entries.into_iter().map(Value::Bytes).collect()),

@@ -357,40 +357,32 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Paged
     pub(super) fn paged(
         &mut self,
-        root: Option<&Digest>,
+        root: &Digest,
         id: &[u8; KEY_ID],
         mut entries: Vec<Vec<u8>>,
-        removes: usize,
         (wraps, tail): (Vec<(Digest, Value)>, usize),
     ) -> (u64, Vec<(u64, Filed)>) {
         let (per, held) = (Appended::Staged.rows(), Appended::Key.rows());
-        let removes: Vec<Vec<u8>> = if root.is_some() && entries.len() + wraps.len() > held {
-            entries.drain(..removes.min(entries.len())).collect()
-        } else {
-            Vec::new()
-        };
-        let staged = if root.is_some() {
-            wraps
-                .len()
-                .saturating_sub(held.saturating_sub(entries.len()).max(tail))
-        } else {
-            0
-        };
-        let stage = (Hex::encode(id), Hex::encode(&self.device.key()));
-        let mut pages = Vec::with_capacity(staged.div_ceil(per) + removes.len().div_ceil(per));
-        for run in removes.chunks(per) {
-            let page = staging(root, &stage, Vec::new(), run.to_vec(), Vec::new());
-            pages.push((self.sent(page), Vec::new()));
+        let ahead: Vec<Vec<u8>> = entries
+            .drain(..entries.len().saturating_sub(held))
+            .collect();
+        for removes in ahead.chunks(Appended::Page.rows()) {
+            self.append(Some(root), None, removes.to_vec(), Vec::new(), Vec::new());
         }
+        let staged = wraps
+            .len()
+            .saturating_sub(held.saturating_sub(entries.len()).max(tail));
+        let stage = (Hex::encode(id), Hex::encode(&self.device.key()));
+        let mut pages = Vec::with_capacity(staged.div_ceil(per));
         let mut wraps = wraps.into_iter();
         for at in (0..staged).step_by(per) {
             let (wrapped, wraps): (Vec<Digest>, Vec<Value>) =
                 wraps.by_ref().take(per.min(staged - at)).unzip();
-            let page = staging(root, &stage, wraps, Vec::new(), Vec::new());
+            let page = staging(root, &stage, wraps, Vec::new());
             pages.push((self.sent(page), wrapped));
         }
         let wraps = wraps.map(|(_, row)| row).collect();
-        let call = staging(root, &stage, wraps, Vec::new(), entries);
+        let call = staging(root, &stage, wraps, entries);
         (self.sent(call), pages)
     }
 

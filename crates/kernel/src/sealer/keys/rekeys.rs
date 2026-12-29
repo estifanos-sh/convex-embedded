@@ -306,7 +306,7 @@ impl Keys {
                 .latest_recipient(&member.key)
                 .ok_or(seal::SealError::Malformed("a member's recipient"))?;
             current.insert(member.key, placed);
-            if member.key == own || placed != *public {
+            if member.key == own || newest.length > log.place(&member.key) {
                 moving.insert(member.key, (*public, newest));
             }
         }
@@ -375,9 +375,8 @@ impl Keys {
             };
             (Op::Remove { member }, None)
         }));
-        let leaving = removed.len();
         // docs/spec/sync/keys.yaml, Invited
-        let escrowed: Vec<(Digest, Public)> = if leaving == 0 {
+        let escrowed: Vec<(Digest, Public)> = if removed.is_empty() {
             log.escrows(&*self.holdings)
                 .filter(|(invite, _)| log.inviter(invite).is_none_or(|by| !out.contains(by)))
                 .filter_map(|(invite, recipient)| Some((*invite, log.public(recipient)?.clone())))
@@ -431,7 +430,8 @@ impl Keys {
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let escrows = self.escrows(entropy, &root, &escrowed, &staging.key)?;
         // docs/spec/sync/keys.yaml, Staged, Paged
-        let (appended, pages) = self.paged(Some(&root), &id, bytes, leaving, (wraps, 0));
+        let first = self.appended + 1;
+        let (appended, pages) = self.paged(&root, &id, bytes, (wraps, 0));
         if !escrows.is_empty() {
             self.counted.rooting += 1;
             let at = self.appends.partition_point(|each| each.id < appended);
@@ -439,7 +439,6 @@ impl Keys {
                 append.args.insert("escrows", Value::Array(escrows));
             }
         }
-        let first = pages.iter().map(|(page, _)| *page).fold(appended, u64::min);
         for (page, members) in pages {
             self.pages.insert(page, root);
             staging.pages.insert(page, members);
@@ -592,21 +591,31 @@ impl Keys {
         dropped
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored, Added
+    /// docs/spec/sync/keys.yaml, Anchored, Added, Unverified
     pub(super) fn add_dropped(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
         };
-        let due: Vec<((String, String), Grantee, Vec<Digest>)> = self
+        let held: Vec<((String, String), BTreeMap<Digest, String>)> = self
             .audiences
             .iter()
             .filter_map(|(name, audience)| {
+                let log = audience.ring.log.as_ref()?;
+                Some((name.clone(), self.dropped_held(name, log)))
+            })
+            .collect();
+        for user in held.iter().flat_map(|(_, dropped)| dropped.values()) {
+            self.named_user(user);
+        }
+        let due: Vec<((String, String), Grantee, Vec<Digest>)> = held
+            .into_iter()
+            .filter_map(|(name, dropped)| {
+                let audience = self.audiences.get(&name)?;
                 let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
-                let dropped = self.dropped_held(name, log);
                 if dropped.is_empty()
                     || !audience.ring.settled(log.length())
                     || log.rooted(named, &own).is_err()
-                    || !self.vouched(name, log, &own, &|_, row| Some(row.to_owned()))
+                    || !self.vouched(&name, log, &own, &|_, row| Some(row.to_owned()))
                 {
                     return None;
                 }
@@ -616,7 +625,7 @@ impl Keys {
                         .filter(|member| member.0 == root)?;
                     Some((member, self.fitting(log, named, &root)?))
                 })?;
-                Some((name.clone(), member, via))
+                Some((name, member, via))
             })
             .collect();
         let mut moved = false;

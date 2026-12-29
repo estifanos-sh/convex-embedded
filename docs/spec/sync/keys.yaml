@@ -290,8 +290,9 @@ Anchored:
     place is short of its newest dismissal owes each audience one entry naming its log past that,
     the bare `Anchor{}`, and where keyed the `Key` owed after it (Generation), which another
     member's `Anchor` naming it pays too (`any_entry_pays`). A dropped account is no member, and a
-    member's device holding its row, not pending delete, owes it the `Add` any row is owed, under
-    that `Add`'s bar (Added, Unverified; `door_opens`, `named_opens_nothing`, `added_once`). A
+    member's device holding its row, not pending delete, asks the directory for that user and owes
+    it the `Add` any row is owed, under that `Add`'s bar (Added, Unverified; `door_opens`,
+    `named_opens_nothing`, `added_once`). A
     `Remove` of a dropped account makes it gone, owed nothing (`chosen_stays`). A device signs only
     what every verifier admits.
   from: [Keyring, Generation, principles.Reach, principles.Deterministic]

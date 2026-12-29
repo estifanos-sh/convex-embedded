@@ -328,7 +328,7 @@ impl Audience {
             .first()
             .ok_or_else(|| SealError::malformed("an empty log"))?;
         let mut audience = Self::open(first, held)?;
-        audience.extend(entries, held)?;
+        audience.extend(entries, held, &mut |_| {})?;
         Ok(audience)
     }
 
@@ -379,10 +379,16 @@ impl Audience {
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Split, Staged
-    pub fn extend(&mut self, answer: &[Entry], held: &dyn Held) -> Result<(), SealError> {
+    pub fn extend(
+        &mut self,
+        answer: &[Entry],
+        held: &dyn Held,
+        carried: &mut dyn FnMut(&Moves),
+    ) -> Result<(), SealError> {
         let kept = self.chain.kept(answer)?;
         for entry in &answer[kept..] {
             let moves = self.judge(entry, held)?;
+            carried(&moves);
             self.apply(moves);
         }
         Ok(())

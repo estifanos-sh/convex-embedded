@@ -360,7 +360,7 @@ impl Keys {
         let first = self.appended + 1;
         let key_call: Vec<Vec<u8>> = bytes.pop().into_iter().collect();
         self.cut(&root, bytes, heads);
-        let (appended, _) = self.paged(Some(&root), key.id(), key_call, 0, (wraps, 0));
+        let (appended, _) = self.paged(&root, key.id(), key_call, (wraps, 0));
         let eager = Rooted {
             name: Rooter::Audience(name.clone()),
             root,
