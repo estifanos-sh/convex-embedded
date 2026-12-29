@@ -37,8 +37,8 @@ pub use self::own::{Audience, Claimed, Ours, Projection, Projector, Pushed, Wrot
 pub use self::prune::Pruned;
 pub(crate) use self::records::listed;
 pub use self::records::{
-    Answer, DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Unswitched, Verdict,
-    digest, signed_decode, signed_encode,
+    Answer, Fact, Keep, Kept, PROVED, Place, Restored, Stored, Unswitched, Verdict, digest,
+    signed_decode, signed_encode,
 };
 #[cfg(feature = "counters")]
 pub(crate) use self::records::{framed, proved};

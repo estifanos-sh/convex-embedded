@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::{
-    PeersLink, PeersPart, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersScope, PeersUser,
-};
+use binding::{PeersLink, PeersPart, PeersPlace, PeersRoom, PeersRoute, PeersScope, PeersUser};
 use remote::link::fingers::Route;
 use remote::link::room::{Author, Room as Order};
 
@@ -148,22 +146,10 @@ fn lived(at: u32, link: &Link) -> PeersLink {
 fn part(links: &BTreeMap<u32, Link>, room: &Room) -> PeersPart {
     let name = room.stream.name();
     let routes = room.stream.routes();
-    let (reported, removals) = match &room.table {
-        Some(table) => (
-            Some(audience_part(links, name, room, &routes)),
-            room.stream
-                .removals()
-                .into_iter()
-                .map(|(account, holders)| PeersRemoval {
-                    table: table.clone(),
-                    row: name.to_owned(),
-                    account,
-                    holders,
-                })
-                .collect(),
-        ),
-        None => (None, Vec::new()),
-    };
+    let reported = room
+        .table
+        .as_ref()
+        .map(|_| audience_part(links, name, room, &routes));
     PeersPart {
         scope: PeersScope {
             table: room.table.clone(),
@@ -183,7 +169,6 @@ fn part(links: &BTreeMap<u32, Link>, room: &Room) -> PeersPart {
             })
             .collect(),
         room: reported,
-        removals,
     }
 }
 

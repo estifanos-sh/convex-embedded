@@ -84,7 +84,7 @@ signed header, its signature, its writes by name), with the verdicts that name i
 beside it and, for an own frame, whether its record's answer or its verdict is owed (sync/peers.yaml,
 Unsigned), the record rewritten in
 place as the frame is decided and dropped once it holds neither. The room's signed facts (a
-membership delete, a proof of least cut, a unit's last landing) are kept the same way, each under
+proof of least cut, a unit's last landing) are kept the same way, each under
 its own key. The records the decisions since a room's last render changed are kept in the commit
 that renders the rows they moved (sync/peers.yaml, Committed). An open takes the facts again,
 then the frames in author and turn order, then the landings of the units those frames write over

@@ -39,7 +39,7 @@ pub use self::landed::{landed, units};
 pub use self::members::{Account, Members};
 pub use self::message::{FRAME, KEYS, Message, TIPS, Told, body};
 pub use self::project::{Claims, Framer, Ours, Ranker, Stood, concerned, frames};
-pub use self::types::{Claim, Deletion, Motion, Principal, statement};
+pub use self::types::{Claim, Motion, Principal, statement};
 pub use storage::room::digest;
 
 /// docs/spec/sync/peers.yaml, Projected

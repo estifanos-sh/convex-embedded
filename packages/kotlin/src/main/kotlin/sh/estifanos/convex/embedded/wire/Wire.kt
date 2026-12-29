@@ -238,8 +238,6 @@ internal data class PeersPlace(val account: Long, val device: Long)
 
 internal data class PeersRoute(val held: Long, val heard: Long, val room: String, val member: sh.estifanos.convex.embedded.wire.PeersPlace, val link: Long? = null)
 
-internal data class PeersRemoval(val table: String, val row: String, val account: Long, val holders: Long)
-
 internal data class PeersUser(val user: String, val held: Long, val heard: Long, val via: String? = null)
 
 internal data class PeersDevice(val user: String, val device: String)
@@ -250,7 +248,7 @@ internal data class PeersHead(val endpoint: Boolean, val relayed: Boolean, val l
 
 internal data class PeersScope(val row: String, val table: String? = null)
 
-internal data class PeersPart(val scope: sh.estifanos.convex.embedded.wire.PeersScope, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val room: sh.estifanos.convex.embedded.wire.PeersRoom? = null)
+internal data class PeersPart(val scope: sh.estifanos.convex.embedded.wire.PeersScope, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val room: sh.estifanos.convex.embedded.wire.PeersRoom? = null)
 
 internal sealed interface PeersReport {
   data class Whole(val head: sh.estifanos.convex.embedded.wire.PeersHead, val parts: List<sh.estifanos.convex.embedded.wire.PeersPart>) : PeersReport
@@ -1683,21 +1681,6 @@ internal fun readPeersRoute(input: Reader): PeersRoute {
   return PeersRoute(link = f_link, held = f_held, heard = f_heard, room = f_room, member = f_member)
 }
 
-internal fun writePeersRemoval(out: Writer, value: PeersRemoval) {
-  out.str(value.table)
-  out.str(value.row)
-  out.u32(value.account)
-  out.u32(value.holders)
-}
-
-internal fun readPeersRemoval(input: Reader): PeersRemoval {
-  val f_table = input.str()
-  val f_row = input.str()
-  val f_account = input.u32()
-  val f_holders = input.u32()
-  return PeersRemoval(table = f_table, row = f_row, account = f_account, holders = f_holders)
-}
-
 internal fun writePeersUser(out: Writer, value: PeersUser) {
   out.str(value.user)
   out.i64(value.held)
@@ -1778,16 +1761,14 @@ internal fun readPeersScope(input: Reader): PeersScope {
 internal fun writePeersPart(out: Writer, value: PeersPart) {
   writePeersScope(out, value.scope)
   out.list(value.routes) { v0 -> writePeersRoute(out, v0) }
-  out.list(value.removals) { v0 -> writePeersRemoval(out, v0) }
   out.option(value.room) { o0 -> writePeersRoom(out, o0) }
 }
 
 internal fun readPeersPart(input: Reader): PeersPart {
   val f_scope = readPeersScope(input)
   val f_routes = input.list { readPeersRoute(input) }
-  val f_removals = input.list { readPeersRemoval(input) }
   val f_room = input.option { readPeersRoom(input) }
-  return PeersPart(scope = f_scope, routes = f_routes, removals = f_removals, room = f_room)
+  return PeersPart(scope = f_scope, routes = f_routes, room = f_room)
 }
 
 internal fun writePeersReport(out: Writer, value: PeersReport) {

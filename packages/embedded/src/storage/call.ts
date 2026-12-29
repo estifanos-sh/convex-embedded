@@ -320,12 +320,6 @@ export interface PeersRoute {
   room: string;
   member: PeersPlace;
 }
-export interface PeersRemoval {
-  table: string;
-  row: string;
-  account: number;
-  holders: number;
-}
 export interface PeersUser {
   user: string;
   held: number;
@@ -360,7 +354,6 @@ export interface PeersScope {
 export interface PeersPart {
   scope: PeersScope;
   routes: PeersRoute[];
-  removals: PeersRemoval[];
   room?: PeersRoom;
 }
 export type PeersReport =
@@ -1463,9 +1456,6 @@ function readPeersRoute(input: Reader): PeersRoute {
   if ($link !== undefined) result.link = $link;
   return result;
 }
-function readPeersRemoval(input: Reader): PeersRemoval {
-  return { table: input.str(), row: input.str(), account: input.u32(), holders: input.u32() };
-}
 function readPeersUser(input: Reader): PeersUser {
   const result: PeersUser = { user: input.str(), held: input.i64(), heard: input.i64() };
   if (input.bool()) result.via = input.str();
@@ -1517,7 +1507,6 @@ function readPeersPart(input: Reader): PeersPart {
   const result: PeersPart = {
     scope: readPeersScope(input),
     routes: input.list(() => readPeersRoute(input)),
-    removals: input.list(() => readPeersRemoval(input)),
   };
   if (input.bool()) result.room = readPeersRoom(input);
   return result;

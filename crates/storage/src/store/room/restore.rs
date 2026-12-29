@@ -11,7 +11,7 @@ use super::key::{CellKey, UnitKey, Write};
 use super::named::Named;
 use super::own::{Claimed, Pushed};
 use super::records::{
-    DELETED, Fact, Kept, PROVED, Place, Restored, Stored, Verdict, body_decode, digest, framed,
+    Fact, Kept, PROVED, Place, Restored, Stored, Verdict, body_decode, digest, framed,
     proof_decode, proved, unread,
 };
 use crate::error::StorageError;
@@ -88,17 +88,12 @@ impl Order<'_, '_> {
 
     /// docs/spec/storage/durability.md, Savepoint;
     /// docs/spec/sync/peers.yaml, Room, Forked, Committed
-    pub fn restore(
-        &mut self,
-        stored: &Stored,
-        deleted: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
-    ) -> Result<Restored, StorageError> {
+    pub fn restore(&mut self, stored: &Stored) -> Result<Restored, StorageError> {
         let name = self.facts.name().to_owned();
         let mut proofs = BTreeSet::new();
         let mut verdicts = Vec::new();
         for (kind, entry) in &stored.facts {
             match *kind {
-                DELETED => deleted(entry)?,
                 PROVED => {
                     let proof = proof_decode(entry, &name).map_err(unread)?;
                     let author = proof.first.0.author;

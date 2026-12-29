@@ -323,8 +323,7 @@ row's:
   reopen reads what the room holds undecided and the headers its chains still need, never its
   history.
 - facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
-  and dropped as the fact goes: a membership delete by its statement's digest and an author's
-  proof of least cut by the author.
+  and dropped as the fact goes: an author's proof of least cut by the author.
 - switched: `[RoomSwitched][identity][room][table][row]` → nothing, each row whose Origin
   `RemoteProjection` standing is switched, filed under each room it landed in or was
   first shown in while a page that answered held it. Going offline reads

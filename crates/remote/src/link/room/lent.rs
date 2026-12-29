@@ -7,7 +7,7 @@ use storage::StorageError;
 use storage::room::{Event, Frame, Keep, Order, Pruned, Room};
 
 use super::draft::Draft;
-use super::message::{Message, header_bytes, undecoded};
+use super::message::header_bytes;
 use super::types::Principal;
 use super::verdicts::Rejection;
 use super::{Author, Carried, FrameId, Moved, Stream, Unit};
@@ -226,24 +226,13 @@ impl Draft<'_> {
         let seated = event.seated(stream.order);
         let work = |order: &mut Order<'_, '_>| {
             order.room.claims_mut().clear();
-            let mut deletions = Vec::new();
-            let restored = order.restore(&stored, &mut |entry| {
-                let Ok(Message::Delete { deletion }) = Message::decode(entry, &stream.name) else {
-                    return Err(undecoded());
-                };
-                deletions.push(deletion);
-                Ok(())
-            });
-            let (proofs, verdicts) = match restored {
+            let (proofs, verdicts) = match order.restore(&stored) {
                 Ok(restored) => restored,
                 Err(error) => {
                     order.facts.fail(error);
                     return Moved::default();
                 }
             };
-            for deletion in &deletions {
-                self.rehold(order, deletion);
-            }
             for author in proofs {
                 order.facts.keep(
                     &Keep {

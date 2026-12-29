@@ -172,9 +172,7 @@ Peers:
     many of the book's addresses of it are IPv4 and IPv6 (never the addresses), and its link. A
     route: the link an author's frames come over, the turn of its last frame held and the greatest a
     head or `hello` named, its scope's id and its member, the author's account and device places
-    (sync/peers.yaml, Room). A removal: a membership delete pending at this device, its audience
-    row, the room account it removes and how many of the room's member devices' frames show they
-    hold it. A room: its audience row's id and each member account but this device's alone, by the
+    (sync/peers.yaml, Room). A room: its audience row's id and each member account but this device's alone, by the
     user its verified log roots: the turns this end holds and has heard of its other devices,
     summed, and the user whose device it takes them from, none while no link carries them.
     `PeersDevice`: A device a room's `peers` report names: the user its verified account log roots

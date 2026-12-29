@@ -1,10 +1,9 @@
 //! docs/spec/sync/peers.yaml, Room
 
 use sequence::room::Header;
-use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
+use value::{Reader, Refusal, Writer};
 
 use super::{Author, Place, Record, Verdict, digest};
-use crate::link::Key;
 
 /// docs/spec/sync/peers.yaml, Verdict
 const ROOM_REJECTED: u8 = 3;
@@ -62,15 +61,6 @@ pub struct Claim {
     pub cells: Vec<Place>,
 }
 
-/// docs/spec/sync/keys.yaml, Learned; docs/spec/sync/peers.yaml, Room
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Deletion {
-    pub root: Key,
-    pub at: u32,
-    pub remover: Author,
-    pub signature: [u8; 64],
-}
-
 /// docs/spec/sync/link.yaml, Framed
 pub(super) fn author_encode(out: &mut Writer, author: Author) {
     out.u32(author.account);
@@ -82,38 +72,6 @@ pub(super) fn author_decode(input: &mut Reader<'_>) -> Result<Author, Refusal> {
         account: input.u32()?,
         device: input.u32()?,
     })
-}
-
-impl Deletion {
-    /// docs/spec/sync/peers.yaml, Room
-    #[must_use]
-    pub fn statement(name: &str, account: &Key, at: u32, remover: Author) -> Digest {
-        let mut hasher = Hasher::new(Domain::ROOM_FRAME);
-        hasher
-            .bytes(name.as_bytes())
-            .bytes(&[])
-            .fixed(account)
-            .fixed(&at.to_le_bytes())
-            .fixed(&remover.account.to_le_bytes())
-            .fixed(&remover.device.to_le_bytes());
-        hasher.finish()
-    }
-
-    pub(super) fn encode(&self, out: &mut Writer) {
-        out.raw(&self.root);
-        out.u32(self.at);
-        author_encode(out, self.remover);
-        out.raw(&self.signature);
-    }
-
-    pub(super) fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            root: input.array::<32>()?,
-            at: input.u32()?,
-            remover: author_decode(input)?,
-            signature: input.array::<64>()?,
-        })
-    }
 }
 
 /// docs/spec/sync/peers.yaml, Listed

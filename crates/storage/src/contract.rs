@@ -2,11 +2,11 @@
 pub const CURRENT_WIRE_CONTRACT_ID: &str =
     "sha256:0603a751fdea57952a0122437a69efc5c76f9a86e66d7bf62e5345a701881234";
 pub const CURRENT_LINK_CONTRACT_ID: &str =
-    "sha256:46e60a1e15a0782f2f7ec8888ff0f7e441e59bca9264e9acd03f4792fb2174d3";
+    "sha256:48825e3f26f96e76857e66885a4aa7906b3caa6a050192593dd49cc370eef0fb";
 pub const CURRENT_HOST_BRIDGE_CONTRACT_ID: &str =
-    "sha256:27b989decce92d9d56edebc7dc5a0fcd2b1ee4fcca40e31c5aff2f7e38bc72c9";
+    "sha256:1a2b78da13dc8b0466983d592748de43473dc7119347fa8dc86aaf1a9b846bd6";
 pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =
-    "sha256:ec562b2cc8f5db98231390d4426219ee6cf65a85b447066af0e8fa904ed29c2e";
+    "sha256:d1e76bb1982097365418c5730ebe6e51f873343fb3b81803b1508dd17c1c51be";
 pub const WIRE_REASON_CHARS: usize = 512;
 pub const WIRE_ENDPOINT_PUSH: &str = "embedded:push";
 pub const WIRE_TRANSPORT_MODULE: &str = "_embedded/transport";

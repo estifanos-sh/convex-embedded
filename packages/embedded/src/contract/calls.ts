@@ -331,7 +331,6 @@ export const BINDING_DECLARATION = {
         member: "PeersPlace",
       },
     },
-    PeersRemoval: { fields: { table: "str", row: "str", account: "u32", holders: "u32" } },
     PeersUser: { fields: { user: "str", held: "i64", heard: "i64", via: "str?" } },
     // docs/spec/runtime/calls.yaml, Peers
     PeersDevice: { fields: { user: "str", device: "str" } },
@@ -362,7 +361,6 @@ export const BINDING_DECLARATION = {
       fields: {
         scope: "PeersScope",
         routes: "PeersRoute[]",
-        removals: "PeersRemoval[]",
         room: "PeersRoom?",
       },
     },

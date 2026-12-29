@@ -86,8 +86,7 @@ impl Rooms {
                 room.members = std::mem::take(&mut seat.members);
             }
             room.users = std::mem::take(&mut seat.users);
-            let seed = self.signer.as_ref().map(Signer::seed);
-            self.unshown.join(follow(room, &seat, (seed, covers))?);
+            self.unshown.join(follow(room, &seat, covers)?);
             self.held.place(place, Some(&seat.scope));
             asked.insert(seat.scope);
         }
@@ -290,7 +289,7 @@ fn grow(
 fn follow(
     room: &mut Room,
     seat: &Seated,
-    (seed, covers): (Option<&seal::Seed>, Option<&dyn storage::room::Covers>),
+    covers: Option<&dyn storage::room::Covers>,
 ) -> Result<Moved, StorageError> {
     let mut moved = grow(&mut room.stream, &seat.log, covers)?;
     for root in &seat.removed {
@@ -298,15 +297,14 @@ fn follow(
             moved.join(removed);
         }
     }
-    room.stream.withhold(&seat.withheld);
-    if let Some(seed) = seed {
-        for (root, at) in &seat.deleted {
-            moved.join(
-                room.stream
-                    .deleted(root, *at, &mut |digest| seed.roomed(digest))?,
-            );
-        }
-    }
+    let deleted = seat.deleted.iter();
+    let withheld: Vec<u32> = seat
+        .withheld
+        .iter()
+        .copied()
+        .chain(deleted.filter_map(|(root, _)| room.members.place(root)))
+        .collect();
+    room.stream.withhold(&withheld);
     moved.join(
         room.stream
             .order(covers, |order, _| order.answer(seat.read))?

@@ -345,16 +345,6 @@ impl<'a> Draft<'a> {
             .copied()
             .unwrap_or_default()
     }
-
-    /// docs/spec/sync/peers.yaml, Room, Fingers
-    pub(super) fn silence(&mut self, account: u32) {
-        let stream = self.stream;
-        for (link, peer) in &stream.links {
-            if peer.author.account == account && self.connected(*link) {
-                self.edit_mut(*link).heads = Some(Heads::Idle);
-            }
-        }
-    }
 }
 
 impl Stream {

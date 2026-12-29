@@ -573,7 +573,7 @@ Committed:
   rule: >-
     A taken frame's record is kept in the commit that takes it, for an open places it again and
     renders its rows; the decisions since the last render (the frames a landing, a verdict, a
-    conviction or a cut let go, the verdicts taken or retired, the proofs and deletes held) and the
+    conviction or a cut let go, the verdicts taken or retired, the proofs held) and the
     renders of every row they and the taken frames moved are one commit (storage/durability.md,
     Marker), so no crash cuts a render off and an open renders again only the rows its undecided
     frames write; this end's own write is not rendered again where it stands, for its commit wrote
@@ -1374,8 +1374,8 @@ Room:
     (sync/sealer.yaml, Needed), named by its audience row's lineage (storage/ids.md, First) on every
     member and the deployment alike, which a successor root keeps (sync/keys.yaml, Succeeded): its
     members are the devices each member account's verified log names, of the accounts the verified
-    audience log names a member by an `Add` or an `Invited` less those it removed and those a
-    membership delete this end holds removed (sync/keys.yaml, Learned), read from the logs this end
+    audience log names a member by an `Add` or an `Invited` less those it removed and those this
+    end's keys withhold (sync/keys.yaml, Removed, Deleted), read from the logs this end
     verified alone and never from a directory
     row, so a key only entries no member device signed vouch for is never a room's
     (`lean/Embedded/Room.lean`, `injected_refused`, `foreign_from_logs`, `directory_free`). An
@@ -1417,20 +1417,15 @@ Room:
     audience names, or joined by its own `Invited` under an invite a member minted (sync/keys.yaml,
     Trusted, Added, Invited), so whatever the directory answers, a room holds a device the
     deployment holds the key of only beside an insider's act, in every copy of its log
-    (`lean/Embedded/RoomPin.lean`, `insider_floor`, `no_deployment_member`). A frame carries every
-    membership delete of the audience its author holds that its anchor's log does not order, as the
-    signed delete's 32-byte digest, the remover's own and every later carrier's alike; a relayer
-    streams the signed delete before the first frame carrying it to an end (named before namer, Link), and an
-    end crosses no frame to an account a delete it holds removed, so a removed member receives
-    nothing written after its removal reached the writer, and an end that took any frame carrying a
-    delete carries it in every frame it writes after (`lean/Embedded/RoomRemove.lean`,
-    `removal_withheld`, `writer_carries`; sync/keys.yaml, Learned). Once the anchor's log orders the
-    `Remove`, a frame no longer carries the delete and its anchor does: a relayer streams the log's
-    entries before a frame anchored past what the far end holds, and crosses no frame to an account
-    its log removed, so a frame written after its author's log ordered a removal never reaches the
-    removed member either (`ordered_withheld`). A value an end read only in a deployment's answer,
-    written after a delete it does not hold, can reach the removed member in that end's own later
-    write until the delete reaches it: frames carry deletes, answers do not. Each room is its own
+    (`lean/Embedded/RoomPin.lean`, `insider_floor`, `no_deployment_member`). An end withholds an
+    account by its own keys alone: the log it holds orders the account's `Remove`, the deployment
+    delivered it a delete of the account's membership row (sync/keys.yaml, Deleted), or its own run
+    deleted that row (sync/keys.yaml, Removed); no peer's word makes an end withhold, a frame names
+    no delete and no message carries one. An end crosses no frame to an account it withholds, and a
+    relayer streams the log's entries before a frame anchored past what the far end holds and
+    crosses none to an account its log removed, so a frame waits on its anchor's log alone and a
+    frame written after its author's log ordered a removal never reaches the removed member
+    (`lean/Embedded/RoomRemove.lean`, `reaches_only`, `no_wait`, `ordered_withheld`). Each room is its own
     session over the links of the
     device's endpoint: a link is one stream each way, and every record on it
     names its scope (Scope). An end holds a scope with a link's key while it seats the scope and the
@@ -1444,17 +1439,7 @@ Room:
     learns nothing of one; (4) ceasing to hold, or the link's end, ends the session. A record whose
     head is longer than the longest, a name of Convex's longest id, refuses the link `limit`; a
     link whose key a room's members name and no principal member holds is the rooms' alone, the
-    principal session never taking it. A membership delete travels in its signed form: the removed
-    account's root, the audience log's length when its remover's own run deleted the row, and the
-    remover's room author, signed by the remover's device key under `sync/room-frame` over the
-    room's id and an empty part no header is; an end holds a delete only where its remover is a
-    device the room's logs seat, its signature that device's, and its account one the logs seat
-    that no delete it holds already removes, so no member makes an end withhold an account by its
-    word alone and the deletes an end holds number at most the log's member accounts; the 32-byte
-    digest frames carry is that statement's. An end keeps each delete it holds with the room's
-    frames in its store, its own and one a link brought alike, until the ordered `Remove` replaces
-    it, and holds it again as the room reopens, checked as any delete, so a restart neither crosses
-    a frame to the removed account nor drops the delete from the frames it writes after. An ordered `Remove` the logs hold names the removed
+    principal session never taking it. An ordered `Remove` the logs hold names the removed
     account's root, which an end maps to the account place the logs seated it at. A room's author is `(account place, device place)`: the place in the audience log of the
     last entry at or before the frame's anchor that made the account a member, and the place in its
     account log of the device's `Add`, the anchor being the audience log's length the frame's author
@@ -1643,7 +1628,7 @@ Headed:
     counter)`, whether the record is whole, writing beyond standing plain cells of existing rows (an
     insert, a delete, a schedule or its cancel, an upload, a stored file or its delete, a held or
     collaborative field, a count), the record's id with the digest of each of its parts (Placed),
-    the membership deletes it carries (Room; sync/keys.yaml, Learned), and at most two references:
+    and at most two references:
     `prev`, its author's previous room frame, and `top`, the deepest frame of its era its author
     knew as it wrote, one it placed, one of its own or a cell's source in the answer it held. A
     reference is the named header's own `(room author, room turn, digest, era, depth)`, 60 B, copied
@@ -1998,8 +1983,8 @@ Checked:
     whose header an end lacks against what that end verified makes ends holding the same frames
     render differently (`clamp_splits`); and waiting for the header is the stall a reference no end
     holds never ends (`rev3_waits_now_places`). The window needs a member to lie, shows only offline
-    and loses no write; a membership delete held offline withholds from the liar at once
-    (sync/keys.yaml, Removed) but restarts no rank space, for a frame's era is the ordered log's at
+    and loses no write; a membership delete an end's own run made withholds from the liar at
+    once (sync/keys.yaml, Removed) but restarts no rank space, for a frame's era is the ordered log's at
     its anchor (Eras).
   from:
     [
@@ -2077,12 +2062,7 @@ Forked:
     so a reopen convicts it again, and sends it, while the logs seat the device and a far end can
     verify it, once on each room link, the convicted device's own among them before that link is refused, and
     in answer to a `hello` whose vector names the chain, a proof of a lower cut going again: its
-    frames below the cut are one copy at every end and stay; the membership
-    deletes its frames at or past the cut carried stay held, fail-closed, for each stands on its
-    remover's own signature, and every device holding one owes its `Remove` (sync/keys.yaml,
-    Inherited),
-    so a remover convicted before it appended strands none (`lean/Embedded/RoomRemove.lean`,
-    `owed_survives`); its undecided frames at or past the
+    frames below the cut are one copy at every end and stay; its undecided frames at or past the
     cut leave the offline view once, in one commit, as a `rejected` verdict takes them back
     (Released), and never return or swap (`lean/Embedded/RoomOrder.lean`, `suffix_stays`); a frame
     of another author naming one of them places, above it; and the device is no member of the room,
@@ -2107,7 +2087,7 @@ Forked:
     and heads once the `Remove` is ordered, which decides its frames in their place. What decides a
     frame is kept with the room's frames in the store in the turn it decides: each fold unit's last
     landing, its marks and its cells' sources with the op index each stands at, which a later
-    landing of the unit replaces, each verdict beside its frame, each delete held (Room); a reopen
+    landing of the unit replaces, each verdict beside its frame; a reopen
     takes them again in the order the end took them, so a frame decided before it is decided after
     it and never places again, and what a room holds, kept or in memory, and what a take or a
     joiner's `hello` streams of it grow with its undecided frames and its authors, never with its
@@ -2174,8 +2154,8 @@ Projected:
     cuts a frame, and a room stream's relayer holds only its room's frames
     (`lean/Embedded/Room.lean`, `crossing_allowed`, `projected_closed`, `stranger_nothing`). The
     room is the boundary of what crosses peer to peer: a frame crosses whole, its signed header and
-    its body, to the devices of every current member, each account the room's logs seat that no
-    membership delete or `Remove` the sending end holds removed (Room), whatever the application's
+    its body, to the devices of every current member, each account the room's logs seat that the
+    sending end does not withhold (Room), whatever the application's
     queries return to that member, so every member's devices receive every field, plain,
     collaborative and held, of every row of every table that names the audience, and of the audience
     row itself, an insert whole with its image, a move as Departed frames it. An application models
@@ -2193,13 +2173,13 @@ Projected:
     a member that joins receives the room's undecided frames and not their history. The audience
     decides a room's admission, its links, what crosses them, its keyring and its rank domain
     (fields/sealed.yaml, Audience). An end that has heard of no removal of a member streams to it
-    what it projects, until it holds the removal: an ordered `Remove`, or the membership delete a
-    frame carries, which withholds at once (Room; `lean/Embedded/Room.lean`, `stale_crosses`,
-    `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `removal_withheld`, `ordered_withheld`;
+    what it projects, until it withholds that member: its log orders the `Remove`, or its keys hold the
+    membership delete (Room; `lean/Embedded/Room.lean`, `stale_crosses`,
+    `heard_withholds`; `lean/Embedded/RoomRemove.lean`, `reaches_only`, `ordered_withheld`;
     sync/keys.yaml, Residual). Offline every end seals under the newest ordered generation until the
     deployment orders the `Remove` and its `Key`: a sealed value written offline before that is
     under the generation the removed account holds, which receives no frame of it from an end that
-    held the delete as it wrote or relayed it, and reads it only by the deployment's order, where
+    withholds it as it writes or relays it, and reads it only by the deployment's order, where
     the value commits before the `Remove` does and the account is still a member, as online Convex
     would show it, or where the deployment colludes and serves the envelope outside the
     application's queries (sync/keys.yaml, Residual).
@@ -2429,9 +2409,7 @@ Observed:
     link machine's counts, `deepest`, each room's unheld reference of greatest depth this end
     holds with the account and device it blames, the reference's author where an answer carried
     it as a source and its carrier otherwise (Checked), `convicted`, each room's convicted
-    authors, each the account and device a proof convicted, Checked, and `removals`, each
-    membership removal pending at this device with the count of the room's member devices whose
-    frames show they hold it, sync/keys.yaml, Counted, and `rooms`, each room by its audience
+    authors, each the account and device a proof convicted, Checked, and `rooms`, each room by its audience
     row's id with each member account but this device alone, named by the user its verified
     account log roots, never the deployment's word: the turns `held` and `heard` of its devices
     this end has, summed, and `via`, the user whose device it takes them from, the member itself
@@ -2441,7 +2419,7 @@ Observed:
     application reads `links`, `refused` and `rooms` as `client.peers()`, observing it while
     subscribed) is read from the structures that hold each part, and neither read nor sent while no
     reader observes it, so a host with no reader pays no walk and no byte. Its rooms are parts, each
-    a scope's routes, removals and room: the first report since the host began to observe is whole,
+    a scope's routes and room: the first report since the host began to observe is whole,
     and each after it, at the end of a turn that moved it, carries the head only where the head
     moved, the parts that moved and the scopes left, so a turn sends what it moved whatever the
     rooms held. A reader folds each onto the one before, its rooms in their scopes' order. One that
@@ -2451,18 +2429,7 @@ Observed:
     `converged`, `mixes`); a room's `deepest` is one lookup of the unheld references
     its held frames carry, an index kept as frames are held and let go, so a turn's report costs
     its members and convictions, never the frames the room holds.
-  from:
-    [
-      Members,
-      Book,
-      Tree,
-      Fingers,
-      Checked,
-      Gated,
-      sync/keys.Counted,
-      principles.Cost,
-      principles.Events,
-    ]
+  from: [Members, Book, Tree, Fingers, Checked, Gated, principles.Cost, principles.Events]
 
 Frozen:
   rule: >-

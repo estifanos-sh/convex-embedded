@@ -27,7 +27,6 @@ export class Header {
     readonly counter: bigint,
     readonly chain: Uint8Array,
     readonly whole: boolean,
-    readonly deletes: readonly Uint8Array[],
     readonly references: readonly Reference[],
     readonly digest: Uint8Array,
   ) {}
@@ -46,7 +45,6 @@ export class Header {
     const counter = new DataView(input.take(8).slice().buffer).getBigUint64(0, true);
     const chain = input.take(32).slice();
     const whole = input.bool();
-    const deletes = Array.from({ length: input.count() }, () => input.take(32).slice());
     const references = Array.from({ length: input.count() }, () => Reference.decode(input));
     input.finish();
     return new Header(
@@ -61,7 +59,6 @@ export class Header {
       counter,
       chain,
       whole,
-      deletes,
       references,
       digest,
     );

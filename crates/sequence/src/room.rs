@@ -143,7 +143,6 @@ pub struct Header {
     pub chain: [u8; 32],
     /// docs/spec/sync/peers.yaml, Headed, Superseded
     pub whole: bool,
-    pub deletes: Vec<[u8; 32]>,
     pub references: Vec<Reference>,
     pub digest: [u8; 32],
 }
@@ -239,10 +238,6 @@ impl Header {
         out.raw(&self.counter.to_le_bytes());
         out.raw(&self.chain);
         out.bool(self.whole);
-        out.count(self.deletes.len());
-        for delete in &self.deletes {
-            out.raw(delete);
-        }
         out.count(self.references.len());
         for reference in &self.references {
             reference.encode(out);
@@ -270,11 +265,6 @@ impl Header {
         let chain = input.array()?;
         let whole = input.bool()?;
         let count = input.count()?;
-        let mut deletes = input.reserve(count);
-        for _ in 0..count {
-            deletes.push(input.array()?);
-        }
-        let count = input.count()?;
         let mut references = input.reserve(count);
         for _ in 0..count {
             references.push(Reference::read(&mut input)?);
@@ -292,7 +282,6 @@ impl Header {
             counter,
             chain,
             whole,
-            deletes,
             references,
             digest,
         })

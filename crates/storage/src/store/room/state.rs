@@ -49,8 +49,6 @@ pub struct Room {
     pub(super) units: BTreeMap<UnitKey, Marks>,
     pub(super) tops: BTreeMap<Era, Tops>,
     pub(super) removed: BTreeSet<Departed>,
-    /// docs/spec/sync/peers.yaml, Room
-    pub(super) deletes: BTreeMap<[u8; 32], (u32, Vec<u8>)>,
     /// docs/spec/sync/peers.yaml, Forked
     pub(super) cuts: BTreeMap<Author, Conviction>,
     pub(super) proved: BTreeSet<Author>,
@@ -82,7 +80,6 @@ impl Room {
             units: BTreeMap::new(),
             tops: BTreeMap::new(),
             removed: BTreeSet::new(),
-            deletes: BTreeMap::new(),
             cuts: BTreeMap::new(),
             proved: BTreeSet::new(),
             moved: BTreeSet::new(),
@@ -209,7 +206,6 @@ impl Room {
         (writes, motions, values): Composed,
         (body, whole): ([u8; 32], bool),
         principal: ([u8; 17], [u8; 32], u64),
-        deletes: Vec<[u8; 32]>,
         (sign, landings): (&mut Sign<'_>, &mut dyn Snapshots),
     ) -> Frame {
         let (log, era) = self.head();
@@ -226,7 +222,6 @@ impl Room {
             counter: principal.2,
             chain: self.own.digest,
             whole,
-            deletes,
             references,
             digest: [0; 32],
         };

@@ -1780,32 +1780,6 @@ impl PeersRoute {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PeersRemoval {
-    pub table: String,
-    pub row: String,
-    pub account: u32,
-    pub holders: u32,
-}
-
-impl PeersRemoval {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.row);
-        out.u32(self.account);
-        out.u32(self.holders);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            row: input.str()?,
-            account: input.u32()?,
-            holders: input.u32()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct PeersUser {
     pub user: String,
     pub held: i64,
@@ -1964,7 +1938,6 @@ impl PeersScope {
 pub struct PeersPart {
     pub scope: PeersScope,
     pub routes: Vec<PeersRoute>,
-    pub removals: Vec<PeersRemoval>,
     pub room: Option<PeersRoom>,
 }
 
@@ -1972,9 +1945,6 @@ impl PeersPart {
     pub fn encode(&self, out: &mut Writer) {
         self.scope.encode(out);
         out.list(&self.routes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.removals, &mut |out, v0| {
             v0.encode(out);
         });
         out.option(self.room.as_ref(), &mut |out, v0| {
@@ -1986,7 +1956,6 @@ impl PeersPart {
         Ok(Self {
             scope: PeersScope::decode(input)?,
             routes: input.list(&mut |input| PeersRoute::decode(input))?,
-            removals: input.list(&mut |input| PeersRemoval::decode(input))?,
             room: input.option(&mut |input| PeersRoom::decode(input))?,
         })
     }
@@ -5810,16 +5779,6 @@ impl PeersRoute {
     }
 }
 
-impl PeersRemoval {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.slice()?;
-        input.slice()?;
-        input.u32()?;
-        input.u32()?;
-        Ok(())
-    }
-}
-
 impl PeersUser {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.slice()?;
@@ -5898,9 +5857,6 @@ impl PeersPart {
         PeersScope::skip(input)?;
         for _ in 0..input.count()? {
             PeersRoute::skip(input)?;
-        }
-        for _ in 0..input.count()? {
-            PeersRemoval::skip(input)?;
         }
         if input.bool()? {
             PeersRoom::skip(input)?;

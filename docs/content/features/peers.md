@@ -76,7 +76,10 @@ the audience, and the audience row itself, whatever your queries return to that 
 private data in a different room or table: a row or field one member must not read belongs in
 another room, or in a table that names no audience. Online, your queries still answer what the
 deployment answers; only what crosses between members' devices is decided by membership. A
-member removed from the audience receives nothing written after its removal reached the writer.
+member removed from the audience receives nothing from a device that has learned of the removal
+from the deployment or made it itself. With no deployment in reach, a member one device removed
+still receives over a link what other devices write or relay, until the deployment orders the
+removal.
 
 ## Finding peers
 

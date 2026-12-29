@@ -100,24 +100,4 @@ impl Stream {
             .filter_map(|author| Some((*author, *self.routes.get(&author.packed())?)))
             .collect()
     }
-
-    /// docs/spec/sync/peers.yaml, Observed
-    #[must_use]
-    pub fn removals(&self) -> Vec<(u32, u32)> {
-        self.room(|room| {
-            let carried: Vec<[u8; 32]> = room
-                .vector()
-                .into_iter()
-                .filter_map(|(author, past)| room.header(author, past.saturating_sub(1)))
-                .flat_map(|(header, _)| header.deletes.iter().copied())
-                .collect();
-            room.deletes()
-                .map(|(digest, account, _)| {
-                    let holders = carried.iter().filter(|held| *held == digest).count();
-                    (account, u32::try_from(holders).unwrap_or(u32::MAX))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-    }
 }

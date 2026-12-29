@@ -651,20 +651,6 @@ extension Wire {
     }
   }
 
-  struct PeersRemoval {
-    var table: String
-    var row: String
-    var account: UInt32
-    var holders: UInt32
-
-    init(table: String, row: String, account: UInt32, holders: UInt32) {
-      self.table = table
-      self.row = row
-      self.account = account
-      self.holders = holders
-    }
-  }
-
   struct PeersUser {
     var user: String
     var held: Int64
@@ -740,13 +726,11 @@ extension Wire {
   struct PeersPart {
     var scope: PeersScope
     var routes: [PeersRoute]
-    var removals: [PeersRemoval]
     var room: PeersRoom?
 
-    init(scope: PeersScope, routes: [PeersRoute], removals: [PeersRemoval], room: PeersRoom? = nil) {
+    init(scope: PeersScope, routes: [PeersRoute], room: PeersRoom? = nil) {
       self.scope = scope
       self.routes = routes
-      self.removals = removals
       self.room = room
     }
   }
@@ -2361,21 +2345,6 @@ extension Wire {
     return PeersRoute(link: f_link, held: f_held, heard: f_heard, room: f_room, member: f_member)
   }
 
-  static func writePeersRemoval(_ out: Writer, _ value: PeersRemoval) throws {
-    out.str(value.table)
-    out.str(value.row)
-    out.u32(value.account)
-    out.u32(value.holders)
-  }
-
-  static func readPeersRemoval(_ input: Reader) throws -> PeersRemoval {
-    let f_table = try input.str()
-    let f_row = try input.str()
-    let f_account = try input.u32()
-    let f_holders = try input.u32()
-    return PeersRemoval(table: f_table, row: f_row, account: f_account, holders: f_holders)
-  }
-
   static func writePeersUser(_ out: Writer, _ value: PeersUser) throws {
     out.str(value.user)
     out.i64(value.held)
@@ -2456,16 +2425,14 @@ extension Wire {
   static func writePeersPart(_ out: Writer, _ value: PeersPart) throws {
     try Wire.writePeersScope(out, value.scope)
     try out.list(value.routes) { v0 in try Wire.writePeersRoute(out, v0) }
-    try out.list(value.removals) { v0 in try Wire.writePeersRemoval(out, v0) }
     try out.option(value.room) { o0 in try Wire.writePeersRoom(out, o0) }
   }
 
   static func readPeersPart(_ input: Reader) throws -> PeersPart {
     let f_scope = try Wire.readPeersScope(input)
     let f_routes = try input.list { try Wire.readPeersRoute(input) }
-    let f_removals = try input.list { try Wire.readPeersRemoval(input) }
     let f_room = try input.option { try Wire.readPeersRoom(input) }
-    return PeersPart(scope: f_scope, routes: f_routes, removals: f_removals, room: f_room)
+    return PeersPart(scope: f_scope, routes: f_routes, room: f_room)
   }
 
   static func writePeersReport(_ out: Writer, _ value: PeersReport) throws {

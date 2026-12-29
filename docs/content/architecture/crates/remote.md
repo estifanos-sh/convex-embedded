@@ -43,27 +43,27 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 
 ## Main types
 
-| Type                     | Role                                                                                                                                                                       |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Driver`                 | `open`, `input(input, now, names, effects, out)`, `wake`, `connected`                                                                                                      |
-| `Input`                  | a command, a socket's connection, frame or close, a token, a completion, the network, what the core tells it                                                               |
-| `Effect`                 | the host's work: connect, send, receive (one frame of credit), mark, close, auth, upload, download, cancel                                                                 |
-| `Output`                 | for the caller: a landing, a call's answer, the status, the end, a refusal, query results, a log line                                                                      |
-| `Command`                | pull (push and re-run what is owed), authenticate, scope, action, mutation, subscribe, unsubscribe, close                                                                  |
-| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                                                 |
-| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                                             |
-| `PushLane`, `Settlement` | queued records out, one a call; one record's answer applied in one store transaction                                                                                       |
-| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                                                 |
-| `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                                     |
-| `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                                            |
-| `link`                   | the peer link machine: a session's links to its other members, inputs in and effects out like the driver (`docs/spec/sync/peers.yaml`)                                     |
-| `link::room`             | one room's stream: its order, its members' links, its wire (signed frames, signed deletes, proofs), withholding, heads and the witness (`docs/spec/sync/peers.yaml`, Room) |
-| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                                            |
-| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                                         |
-| `Reconnect`, `Silence`   | two of the four clocks                                                                                                                                                     |
-| `Store`                  | the store, fenced to the session's identity partition                                                                                                                      |
-| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)                             |
-| `RemoteError`            | the crate's error, with its lexicon code                                                                                                                                   |
+| Type                     | Role                                                                                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Driver`                 | `open`, `input(input, now, names, effects, out)`, `wake`, `connected`                                                                                      |
+| `Input`                  | a command, a socket's connection, frame or close, a token, a completion, the network, what the core tells it                                               |
+| `Effect`                 | the host's work: connect, send, receive (one frame of credit), mark, close, auth, upload, download, cancel                                                 |
+| `Output`                 | for the caller: a landing, a call's answer, the status, the end, a refusal, query results, a log line                                                      |
+| `Command`                | pull (push and re-run what is owed), authenticate, scope, action, mutation, subscribe, unsubscribe, close                                                  |
+| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                                 |
+| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                             |
+| `PushLane`, `Settlement` | queued records out, one a call; one record's answer applied in one store transaction                                                                       |
+| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                                 |
+| `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                     |
+| `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                            |
+| `link`                   | the peer link machine: a session's links to its other members, inputs in and effects out like the driver (`docs/spec/sync/peers.yaml`)                     |
+| `link::room`             | one room's stream: its order, its members' links, its wire (signed frames, proofs), withholding, heads and the witness (`docs/spec/sync/peers.yaml`, Room) |
+| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                            |
+| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                         |
+| `Reconnect`, `Silence`   | two of the four clocks                                                                                                                                     |
+| `Store`                  | the store, fenced to the session's identity partition                                                                                                      |
+| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)             |
+| `RemoteError`            | the crate's error, with its lexicon code                                                                                                                   |
 
 ## The endpoints
 

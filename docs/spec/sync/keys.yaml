@@ -1074,9 +1074,7 @@ Leave:
     where its host keeps a marker (Slot), and every reference is copied whole, an honest device is
     convicted nowhere (sync/peers.yaml, Checked), so this reaches a memory clone resumed twice, a
     copy that carried its key store, a store a restore resumed at an older turn on Node, Bun or a
-    browser, or a lying device alone, and the deletes the convicted device's cut frames carried stay
-    held, every device holding one owing its `Remove` (Inherited; sync/peers.yaml, Forked);
-    a fork of
+    browser, or a lying device alone; a fork of
     the account's own session convicts its device as a room's does, and its unsent writes are
     refused as a retired replica's and kept `rejected` (sync/peers.yaml, Scope). On this device it
     appends the `Remove` of itself alone, then
@@ -1521,9 +1519,7 @@ Removed:
   rule: >-
     A removed membership row's delete, by the device whose own committed run deleted it and read
     from the row as it held it before, takes effect on that device at once, online or not: it
-    withholds, the delete riding its next frame of each room of the audience whole and every later
-    frame of any member that holds the delete unordered carrying its 32-byte digest alone
-    (sync/peers.yaml, Room); and it owes a `Remove` of the user's account and a fresh generation, an
+    withholds the account on this device; and it owes a `Remove` of the user's account and a fresh generation, an
     ordered `Key` whose `prev` is the one it replaces, wrapped to every remaining account member's
     newest generation, so the removed member opens no value sealed after the deployment orders it:
     sealed fields re-key when the deployment orders the `Remove` (Generation); a keyless audience,
@@ -1545,16 +1541,16 @@ Departed:
 
 Residual:
   rule: >-
-    Until the deployment orders a `Remove` the remover, as every device that holds the delete, seals
-    to the audience under the newest ordered generation, refusing nothing for the unordered removal.
-    The residual, stated: until the deployment orders the `Remove`, a value sealed, online or
-    offline, by a device holding the delete is sealed under the generation the removed account
-    holds; the removed account receives no frame of it from any end that held the delete as it wrote
-    or relayed it, for sends withhold (`removal_withheld`, `ordered_withheld`), and reads it only by
-    the deployment's order, where the value commits before the `Remove` does, the account then still
-    a member, as online Convex would show it, or where the deployment colludes and serves the
-    envelope outside the application's queries; a value written by an end that never received the
-    delete reaches it as a member's, which no rule run at that end can prevent.
+    Until the deployment orders a `Remove` the remover seals to the audience under the newest
+    ordered generation, refusing nothing for the unordered removal. The residual, stated: until the
+    deployment orders the `Remove`, a value sealed, online or offline, to the audience is sealed
+    under a generation the removed account holds; that account receives no frame of it from an end
+    that withholds it (`lean/Embedded/RoomRemove.lean`, `reaches_only`, `ordered_withheld`), and
+    reads it from the deployment only where the value commits before the `Remove` does, the account
+    then still a member, as online Convex would show it, or where the deployment colludes and serves
+    the envelope outside the application's queries; and with no deployment in reach, a member one
+    device removed still receives over a link what other devices write or relay until the log orders
+    the removal (`untold_relays`).
   from: [Removed]
 
 Preceded:
@@ -1653,30 +1649,13 @@ Waited:
 
 Learned:
   rule: >-
-    A removal takes effect for another member's device when that device learns of it, by the
-    deployment or by a room frame, which carries every membership delete of the audience its author
-    holds that its anchor's log does not order, a delete taken meaning received, the remover's frame
-    with the delete whole and every later one the digest alone, a relayer streaming the delete
-    before the first frame carrying it, so an end that holds the frame holds the delete and every
-    frame it writes after carries it (`writer_carries`); an end crosses no frame to an account a
-    delete it holds removed, so no honest end, over any path of relays, delivers to the removed
-    member a frame written after the delete reached its author (`removal_withheld`); and once its
-    log orders the `Remove` the frame's anchor withholds in its place, a relayer streaming the log
-    before the frame and crossing no frame to an account its log removed (`ordered_withheld`).
+    A removal takes effect for another member's device when that device learns of it: by a delete
+    the deployment delivers it (Deleted), or by the ordered `Remove` in its log.
   from: [Removed, sync/peers.Room]
-
-Counted:
-  rule: >-
-    The `peers` report counts, for each removal pending at this device, the room's member devices
-    whose frames show they hold it (sync/peers.yaml, Observed). A deployment and every relay
-    together can still keep a delete from a member that meets no other, which goes on sealing under
-    the generation the removed member holds until it learns of it, a confidentiality limit that
-    count shows, as MLS's delivery service can impose.
-  from: [Learned]
 
 Deleted:
   rule: >-
-    A device that holds a membership row's delete it did not make keeps it pending whether or not
+    A device the deployment delivered a membership row's delete it did not make keeps it pending whether or not
     its log has read the user's `Add` yet, leaves the user out of the membership it renders at once,
     fail-closed, withholding as the remover does, and, while the audience's log names that row's
     user a member, seals to that audience under the newest ordered generation as the remover does,

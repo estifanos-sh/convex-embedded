@@ -239,7 +239,6 @@ impl Draft<'_> {
         let named = Self::stated(order, named);
         let name = self.stream.name();
         let body = body(name, &named);
-        let deletes: Vec<[u8; 32]> = order.room.deletes().map(|(digest, ..)| *digest).collect();
         let facts = &order.facts;
         let (writes, motions) = facts.keyed(&named)?;
         let values = named.iter().map(|write| write.value.clone()).collect();
@@ -247,7 +246,6 @@ impl Draft<'_> {
             (writes, motions, values),
             (body, whole),
             (principal.writer, principal.commit, principal.counter),
-            deletes,
             (
                 &mut |header| {
                     let digest = digest(name, &header_bytes(header));

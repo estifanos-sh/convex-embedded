@@ -2,21 +2,28 @@
 # Removal: withholding, ordering, the re-key, the keyless cleanup and the relay
 
 The executable model of `docs/spec/sync/keys.yaml` (Added, Generation, Anchored, Appended) and
-`docs/spec/sync/peers.yaml` (Room, Admitted) as revision 7 states removal: L08 as the owner's
-ruling of 2026-12-06 simplified it (a held delete withholds at once; the re-key waits for the
-deployment's order; no provisional generation), R8 and L12.
+`docs/spec/sync/peers.yaml` (Room, Admitted) as revision 7 states removal (the re-key waits for
+the deployment's order; no provisional generation), R8 and L12.
 
-* **Withheld, unordered** (`removal_withheld`, `writer_carries`): a frame names at most two frames
-  and nothing waits on them; it carries every membership delete its author holds that its anchor's
-  log does not order, the remover's whole and every later carrier's as its digest alone; a relayer
-  streams a delete before the first frame carrying it to an end (named before namer), and crosses
-  no frame to an account a delete it holds removed.
-* **Withheld, ordered** (`ordered_withheld`, `writes_withheld`; review 5, N7): once the log an
-  author holds orders a `Remove`, its frames stop carrying the delete and their anchor does: a
-  relayer streams the log to a frame's anchor before the frame, and crosses no frame to an account
-  the log it holds removed. So in every reachable network, over any relay path and in any order, a
-  removed account receives no frame written after its removal reached the frame's author, by a
-  delete or by the log, save its own.
+* **Own keys alone** (`reaches_only`, `takes`, `no_wait`, `untold_relays`; owner, 2026-12-29,
+  which ends the ruling of 2026-12-06 that a delete a peer told withholds at once): an end
+  withholds an account its log removed, one a membership delete the deployment delivered it
+  names, and one its own run removed, and no other. A frame names no delete and no message
+  carries one, so a frame waits on its anchor's log alone and that wait ends by the log; a frame
+  reaches an account only from an end that does not withhold it, and what an end wrote while it
+  withheld can reach the account through an end told nothing, until the log orders the removal.
+* **Withheld, ordered** (`ordered_withheld`; review 5, N7): a relayer streams the log to a
+  frame's anchor before the frame, and crosses no frame to an account the log it holds removed.
+  So in every reachable network, over any relay path and in any order, a removed account
+  receives no frame written after the log its author held ordered the removal, save its own.
+* **A withheld account is not held** (`Held.held_sound`, `release_whole`, `released_reaches`,
+  `now_sees`, `learns_no_more`, `hold_needed`, `signer_faults`; owner, 2026-12-29): an end holds a
+  room with a key only while its keys do not withhold the key's account. A withhold ends the
+  hold and a release is a new hold, as its logs coming to seat a key is, so the far end sees no
+  session where it saw one with no `hello`, and learns no more by it. A thing no seated key
+  signed is skipped, and only a signature failing under a seated key refuses a link. As built
+  (`Held.today_released_strands`, `today_released_silent`, `today_refuses`) a released withhold
+  left its link silent and an honest link was refused `identity`.
 * **The re-key** (`removed_excluded`, `newest_opens`): the deployment orders a `Remove` and its
   `Key`, wrapped to the remaining members and naming the generation it replaces as its one `prev`;
   no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
@@ -37,16 +44,18 @@ deployment's order; no provisional generation), R8 and L12.
 namespace Embedded
 namespace RoomRemove
 
-/-! ## Withholding -/
+/-! ## Withholding
 
-/-- A room frame: its author's account, the frames it names (at most two, never waited on), the
-membership deletes it carries, the account a membership delete in it removes, if any, and its
-anchor, the length of the log of ordered removals its author held. -/
+An end withholds an account by its own keys alone (owner, 2026-12-29): the log it holds orders the
+account's removal, the deployment delivered it a delete of the account's membership row, or its
+own run deleted that row. No peer's word makes an end withhold, a frame names no delete and no
+message carries one, so a frame waits on its anchor's log and on nothing else. -/
+
+/-- A room frame: its author's account, the frames it names (at most two, never waited on), and
+its anchor, the length of the log of ordered removals its author held. -/
 structure Frame where
   author : Nat
   refs : List Nat
-  dels : List Nat
-  del : Option Nat
   anchor : Nat
 
 structure Net where
@@ -55,6 +64,9 @@ structure Net where
   written : List Nat
   /-- The frames each account's end holds. -/
   held : Nat → List Nat
+  /-- The accounts each end's keys withhold apart from the log: those a membership delete the
+  deployment delivered it names, and those its own run removed. -/
+  told : Nat → List Nat
   /-- The deployment's ordered `Remove`s: the account each removed, in order. -/
   log : List Nat
   /-- How far each account's end holds that log. -/
@@ -62,45 +74,37 @@ structure Net where
 
 def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α := fun k' => if k' = k then v else f k'
 
-/-- The accounts an end leaves out of its rendered membership: those a delete it holds removed, and
-those the log it holds removed. -/
-def removed (n : Net) (k : Nat) : Nat → Prop :=
-  fun a => (∃ f ∈ n.held k, (n.frame f).del = some a) ∨ a ∈ n.log.take (n.len k)
-
-/-- The membership deletes an end carries: those it holds ("took" is "received", review 4, N3)
-whose removal the log it holds does not order. -/
-def deletesOf (n : Net) (k : Nat) : List Nat :=
-  (n.held k).filter fun g => match (n.frame g).del with
-    | some a => !(n.log.take (n.len k)).contains a
-    | none => false
+/-- The accounts an end withholds: those its keys were told of, and those the log it holds
+removed. -/
+def withholds (n : Net) (k : Nat) : Nat → Prop :=
+  fun a => a ∈ n.told k ∨ a ∈ n.log.take (n.len k)
 
 inductive Step : Net → Net → Prop where
-  /-- An end writes a frame naming any frames, waiting on none, carrying every unordered delete it
-  holds, anchored at the log it holds. -/
-  | write (n : Net) (k f : Nat) (refs : List Nat) (d : Option Nat) (hf : f ∉ n.written) :
-      Step n { n with frame := upd n.frame f ⟨k, refs, deletesOf n k, d, n.len k⟩,
+  /-- An end writes a frame naming any frames, waiting on none, anchored at the log it holds. -/
+  | write (n : Net) (k f : Nat) (refs : List Nat) (hf : f ∉ n.written) :
+      Step n { n with frame := upd n.frame f ⟨k, refs, n.len k⟩,
                       written := f :: n.written, held := upd n.held k (f :: n.held k) }
-  /-- An honest end relays a frame it holds to an account its rendered membership holds, having
-  streamed it each delete the frame carries and the log to the frame's anchor first (named before
-  namer); what the frame names is never waited on. -/
-  | send (n : Net) (j k f : Nat) (hj : f ∈ n.held j) (hk : ¬ removed n j k)
-      (hd : ∀ d ∈ (n.frame f).dels, d ∈ n.held k) (ha : (n.frame f).anchor ≤ n.len k) :
+  /-- An honest end relays a frame it holds to an account it does not withhold, having streamed it
+  the log to the frame's anchor first; it asks nothing else of what the far end holds. -/
+  | send (n : Net) (j k f : Nat) (hj : f ∈ n.held j) (hk : ¬ withholds n j k)
+      (ha : (n.frame f).anchor ≤ n.len k) :
       Step n { n with held := upd n.held k (f :: n.held k) }
   /-- The deployment orders a `Remove`. -/
   | order (n : Net) (a : Nat) : Step n { n with log := n.log ++ [a] }
   /-- An end takes the log's next entry, from the deployment or a link. -/
   | learn (n : Net) (k : Nat) (h : n.len k < n.log.length) :
       Step n { n with len := upd n.len k (n.len k + 1) }
+  /-- An end's keys come to hold a delete, the deployment's or its own run's, or stop holding
+  one. -/
+  | tell (n : Net) (k : Nat) (told : List Nat) : Step n { n with told := upd n.told k told }
 
 inductive Reach : Net → Prop where
-  | init : Reach ⟨fun _ => ⟨0, [], [], none, 0⟩, [], fun _ => [], [], fun _ => 0⟩
+  | init : Reach ⟨fun _ => ⟨0, [], 0⟩, [], fun _ => [], fun _ => [], [], fun _ => 0⟩
   | step {n m : Net} : Reach n → Step n m → Reach m
 
 structure Inv (n : Net) : Prop where
   held_written : ∀ k f, f ∈ n.held k → f ∈ n.written
-  closed : ∀ k f, f ∈ n.held k → ∀ d ∈ (n.frame f).dels, d ∈ n.held k
-  deletes : ∀ k f, f ∈ n.held k → ∀ d ∈ (n.frame f).dels, (n.frame d).del.isSome
-  self : ∀ k f, f ∈ n.held k → (n.frame f).del = some k → (n.frame f).author = k
+  anchored : ∀ f, f ∈ n.written → (n.frame f).anchor ≤ n.log.length
   anchor_le : ∀ k f, f ∈ n.held k → (n.frame f).anchor ≤ n.len k
   len_le : ∀ k, n.len k ≤ n.log.length
   ordered : ∀ k f, f ∈ n.held k → k ∈ n.log.take (n.frame f).anchor → (n.frame f).author = k
@@ -123,49 +127,27 @@ theorem take_mono {l : List Nat} {m n a : Nat} (h : m ≤ n) (ha : a ∈ l.take 
 theorem take_append_le {l : List Nat} {m a : Nat} (h : m ≤ l.length) :
     (l ++ [a]).take m = l.take m := List.take_append_of_le_length h
 
-theorem dels_some {n : Net} {k d : Nat} (h : d ∈ deletesOf n k) : (n.frame d).del.isSome := by
-  have := (List.mem_filter.1 h).2
-  revert this
-  cases (n.frame d).del <;> simp
-
 theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
   induction h with
-  | init => exact ⟨fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ _ h => by simp at h,
-      fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ => Nat.le_refl _,
-      fun _ _ h => by simp at h⟩
+  | init => exact ⟨fun _ _ h => by simp at h, fun _ h => by simp at h, fun _ _ h => by simp at h,
+      fun _ => Nat.le_refl _, fun _ _ h => by simp at h⟩
   | @step n m _ hs ih =>
     cases hs with
-    | write k f refs d hf =>
+    | write k f refs hf =>
       have hold : ∀ k' g, g ∈ n.held k' → g ≠ f := fun k' g hg he =>
         hf (he ▸ ih.held_written _ _ hg)
-      refine ⟨fun k' g hg => ?_, fun k' g hg d' hd' => ?_, fun k' g hg d' hd' => ?_,
-        fun k' g hg hdel => ?_, fun k' g hg => ?_, ih.len_le, fun k' g hg hk => ?_⟩
+      refine ⟨fun k' g hg => ?_, fun g hg => ?_, fun k' g hg => ?_, ih.len_le,
+        fun k' g hg hk => ?_⟩
       · dsimp only at hg ⊢
         rcases mem_held_upd.mp hg with ⟨_, rfl⟩ | hg
         · exact List.mem_cons_self
         · exact List.mem_cons_of_mem _ (ih.held_written _ _ hg)
-      · dsimp only at hg hd' ⊢
-        rw [frame_upd] at hd'
-        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · simp only [↓reduceIte, deletesOf] at hd'
-          exact mem_held_upd.mpr (Or.inr (List.mem_filter.1 hd').1)
-        · simp only [hold _ _ hg, ↓reduceIte] at hd'
-          exact mem_held_upd.mpr (Or.inr (ih.closed _ _ hg d' hd'))
-      · dsimp only at hg hd' ⊢
-        rw [frame_upd] at hd' ⊢
-        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · simp only [↓reduceIte] at hd'
-          simp only [hold _ _ (List.mem_filter.1 hd').1, ↓reduceIte]
-          exact dels_some hd'
-        · simp only [hold _ _ hg, ↓reduceIte] at hd'
-          simp only [hold _ _ (ih.closed _ _ hg d' hd'), ↓reduceIte]
-          exact ih.deletes _ _ hg d' hd'
-      · dsimp only at hg hdel ⊢
-        rw [frame_upd] at hdel ⊢
-        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · simp only [↓reduceIte]
-        · simp only [hold _ _ hg, ↓reduceIte] at hdel ⊢
-          exact ih.self _ _ hg hdel
+      · dsimp only at hg ⊢
+        rw [frame_upd]
+        rcases List.mem_cons.mp hg with rfl | hg
+        · simp only [↓reduceIte]; exact ih.len_le k
+        · have hne : g ≠ f := fun he => hf (he ▸ hg)
+          simp only [hne, ↓reduceIte]; exact ih.anchored g hg
       · dsimp only at hg ⊢
         rw [frame_upd]
         rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
@@ -176,25 +158,13 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
         rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
         · simp
         · simp only [hold _ _ hg, ↓reduceIte] at hk ⊢; exact ih.ordered _ _ hg hk
-    | send j k f hj hk hd ha =>
-      refine ⟨fun k' g hg => ?_, fun k' g hg d' hd' => ?_, fun k' g hg d' hd' => ?_,
-        fun k' g hg hdel => ?_, fun k' g hg => ?_, ih.len_le, fun k' g hg hk' => ?_⟩
+    | send j k f hj hk ha =>
+      refine ⟨fun k' g hg => ?_, ih.anchored, fun k' g hg => ?_, ih.len_le,
+        fun k' g hg hk' => ?_⟩
       · dsimp only at hg ⊢
         rcases mem_held_upd.mp hg with ⟨_, rfl⟩ | hg
         · exact ih.held_written _ _ hj
         · exact ih.held_written _ _ hg
-      · dsimp only at hg hd' ⊢
-        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · exact mem_held_upd.mpr (Or.inr (hd d' hd'))
-        · exact mem_held_upd.mpr (Or.inr (ih.closed _ _ hg d' hd'))
-      · dsimp only at hg hd' ⊢
-        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · exact ih.deletes _ _ hj d' hd'
-        · exact ih.deletes _ _ hg d' hd'
-      · dsimp only at hg hdel ⊢
-        rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
-        · exact absurd (Or.inl ⟨g, hj, hdel⟩) hk
-        · exact ih.self _ _ hg hdel
       · dsimp only at hg ⊢
         rcases mem_held_upd.mp hg with ⟨rfl, rfl⟩ | hg
         · exact ha
@@ -204,14 +174,13 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
         · exact absurd (Or.inr (take_mono (ih.anchor_le _ _ hj) hk')) hk
         · exact ih.ordered _ _ hg hk'
     | order a =>
-      refine ⟨ih.held_written, ih.closed, ih.deletes, ih.self, ih.anchor_le,
-        fun k => Nat.le_trans (ih.len_le k) (by simp), fun k g hg hk => ?_⟩
+      refine ⟨ih.held_written, fun g hg => Nat.le_trans (ih.anchored g hg) (by simp),
+        ih.anchor_le, fun k => Nat.le_trans (ih.len_le k) (by simp), fun k g hg hk => ?_⟩
       dsimp only at hg hk ⊢
       rw [take_append_le (Nat.le_trans (ih.anchor_le _ _ hg) (ih.len_le k))] at hk
       exact ih.ordered _ _ hg hk
     | learn k hl =>
-      refine ⟨ih.held_written, ih.closed, ih.deletes, ih.self, fun k' g hg => ?_, fun k' => ?_,
-        ih.ordered⟩
+      refine ⟨ih.held_written, ih.anchored, fun k' g hg => ?_, fun k' => ?_, ih.ordered⟩
       · dsimp only [upd]
         split
         · subst_vars; exact Nat.le_succ_of_le (ih.anchor_le _ _ hg)
@@ -220,46 +189,357 @@ theorem reach_inv {n : Net} (h : Reach n) : Inv n := by
         split
         · subst_vars; exact hl
         · exact ih.len_le k'
-
-/-- **Removal withheld** (L08). In every reachable network, an account's end holds no frame
-carrying a delete of that account, unless it wrote that delete itself: no honest end, over any
-path of relays and in any order, delivers to a removed member a frame written after the delete
-reached its author, and nothing waits on what a frame names. -/
-theorem removal_withheld {n : Net} (h : Reach n) {r f d : Nat} (hf : f ∈ n.held r)
-    (hd : d ∈ (n.frame f).dels) (hdel : (n.frame d).del = some r) : (n.frame d).author = r :=
-  (reach_inv h).self r d ((reach_inv h).closed r f hf d hd) hdel
+    | tell k told =>
+      exact ⟨ih.held_written, ih.anchored, ih.anchor_le, ih.len_le, ih.ordered⟩
 
 /-- **Ordered withheld** (review 5, N7). In every reachable network, an account's end holds no
-frame anchored past the log entry that removed it, save its own: once the deployment orders a
-`Remove`, the anchor carries what the delete carried, for a relayer streams the log to a frame's
-anchor first and crosses nothing to an account its log removed. -/
+frame anchored past the log entry that removed it, save its own: a relayer streams the log to a
+frame's anchor first and crosses nothing to an account its log removed. -/
 theorem ordered_withheld {n : Net} (h : Reach n) {r f : Nat} (hf : f ∈ n.held r)
     (ho : r ∈ n.log.take (n.frame f).anchor) : (n.frame f).author = r :=
   (reach_inv h).ordered r f hf ho
 
-/-- **Writes withheld.** A delete an end holds rides its next frame or is ordered in the log the
-frame is anchored at: either way `removal_withheld` or `ordered_withheld` keeps that frame from the
-removed account. -/
-theorem writes_withheld (n : Net) {k d r : Nat} (hd : d ∈ n.held k) (hdel : (n.frame d).del = some r) :
-    d ∈ deletesOf n k ∨ r ∈ n.log.take (n.len k) := by
-  by_cases ho : r ∈ n.log.take (n.len k)
-  · exact Or.inr ho
-  · left
-    refine List.mem_filter.2 ⟨hd, ?_⟩
-    rw [hdel]
-    simpa using ho
+/-- **Own keys alone.** A frame comes to an account's end only as its own write, or from an end
+that holds it and does not withhold the account: one the deployment delivered no delete of the
+account, whose own run made none, and whose log does not order the account's removal. -/
+theorem reaches_only {n m : Net} (hs : Step n m) {k f : Nat} (hm : f ∈ m.held k)
+    (hn : f ∉ n.held k) :
+    (m.frame f).author = k ∨
+      ∃ j, f ∈ n.held j ∧ k ∉ n.told j ∧ k ∉ n.log.take (n.len j) := by
+  cases hs with
+  | write k' f' refs hf =>
+    dsimp only at hm ⊢
+    rcases mem_held_upd.mp hm with ⟨rfl, rfl⟩ | hm
+    · left; simp [frame_upd]
+    · exact absurd hm hn
+  | send j k' f' hj hk ha =>
+    dsimp only at hm ⊢
+    rcases mem_held_upd.mp hm with ⟨rfl, rfl⟩ | hm
+    · exact Or.inr ⟨j, hj, fun h => hk (Or.inl h), fun h => hk (Or.inr h)⟩
+    · exact absurd hm hn
+  | order a => exact absurd hm hn
+  | learn k' hl => exact absurd hm hn
+  | tell k' told => exact absurd hm hn
 
-/-- **Writer carries** (review 4, N3). An end that holds any frame carrying a delete holds the
-delete, so every frame it writes after carries it until the log it holds orders it: a write derived
-from a frame written after a removal is withheld from the removed member as that frame is. -/
-theorem writer_carries {n : Net} (h : Reach n) {k f d : Nat} (hf : f ∈ n.held k)
-    (hd : d ∈ (n.frame f).dels) :
-    d ∈ deletesOf n k ∨ ∃ r, (n.frame d).del = some r ∧ r ∈ n.log.take (n.len k) := by
-  have hk := (reach_inv h).closed k f hf d hd
-  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.1 ((reach_inv h).deletes k f hf d hd)
-  rcases writes_withheld n hk hr with h1 | h1
-  · exact Or.inl h1
-  · exact Or.inr ⟨r, hr, h1⟩
+/-- **Nothing waits on what a frame names**: an end takes a frame from one that holds it and does
+not withhold it as soon as it holds the log to the frame's anchor, whatever else it holds. -/
+theorem takes {n : Net} {j k f : Nat} (hj : f ∈ n.held j) (hk : ¬ withholds n j k)
+    (ha : (n.frame f).anchor ≤ n.len k) : ∃ m, Step n m ∧ f ∈ m.held k :=
+  ⟨_, .send n j k f hj hk ha, mem_held_upd.mpr (Or.inl ⟨rfl, rfl⟩)⟩
+
+/-- **No frame waits**: the one wait, on the anchor's log, is ended by the log's own entries. From
+every reachable network, a frame an end holds reaches any account that end does not withhold. -/
+theorem no_wait : ∀ (d : Nat) {n : Net}, Reach n → ∀ {j k f : Nat}, f ∈ n.held j →
+    ¬ withholds n j k → (n.frame f).anchor - n.len k = d → ∃ m, Reach m ∧ f ∈ m.held k := by
+  intro d
+  induction d with
+  | zero =>
+    intro n h j k f hj hk hd
+    obtain ⟨m, hs, hm⟩ := takes hj hk (Nat.le_of_sub_eq_zero hd)
+    exact ⟨m, .step h hs, hm⟩
+  | succ d ih =>
+    intro n h j k f hj hk hd
+    have inv := reach_inv h
+    have hjk : j ≠ k := by
+      intro he
+      subst he
+      have := inv.anchor_le _ _ hj
+      omega
+    have hlt : n.len k < n.log.length := by
+      have h1 := inv.anchor_le _ _ hj
+      have h2 := inv.len_le j
+      omega
+    refine ih (.step h (.learn n k hlt)) (j := j) (k := k) (f := f) hj ?_ ?_
+    · intro hw
+      apply hk
+      simpa [withholds, upd, hjk] using hw
+    · simp [upd]; omega
+
+/-- **A release is the event**: where an end's keys stop withholding an account its log does not
+remove, every frame it holds reaches that account, the frames it wrote and took while it withheld
+among them. Nothing is kept for the wait: the end holds the room anew (`Held.release_whole`). -/
+theorem released_reaches {n : Net} (h : Reach n) {j k f : Nat} (hj : f ∈ n.held j)
+    (ho : k ∉ n.log.take (n.len j)) (told : List Nat) (ht : k ∉ told) :
+    ∃ m, Reach m ∧ f ∈ m.held k := by
+  refine no_wait _ (.step h (.tell n j told)) (j := j) (k := k) (f := f) hj ?_ rfl
+  rintro (hw | hw)
+  · exact ht (by simpa [upd] using hw)
+  · exact ho hw
+
+/-- **What answer A gives up.** A frame an end wrote while its keys withheld an account reaches
+that account through an end whose keys were told nothing: here end 0 withholds account 2, writes
+frame 0, and end 1 relays it. No rule run at end 1 can prevent it; the log's order ends it
+(`ordered_withheld`). -/
+theorem untold_relays :
+    ∃ n, Reach n ∧ 2 ∈ n.told 0 ∧ (n.frame 0).author = 0 ∧ 0 ∈ n.held 2 := by
+  let n0 : Net := ⟨fun _ => ⟨0, [], 0⟩, [], fun _ => [], fun _ => [], [], fun _ => 0⟩
+  have r1 := Reach.step Reach.init (Step.tell n0 0 [2])
+  have r2 := Reach.step r1 (Step.write _ 0 0 [] (by simp [n0]))
+  have r3 := Reach.step r2 (Step.send _ 0 1 0 (by simp [upd]) (by simp [withholds, upd, n0])
+    (by simp [upd, n0]))
+  have r4 := Reach.step r3 (Step.send _ 1 2 0 (by simp [upd]) (by simp [withholds, upd, n0])
+    (by simp [upd, n0]))
+  exact ⟨_, r4, by simp [upd], by simp [upd], by simp [upd]⟩
+
+/-! ## A session is a hold, and a withheld account is not held (F3, the released withhold)
+
+One link between an end `b` and a device of account `x`. `b` writes a frame `F`; `x` brings a
+frame `G` signed by a device `m` that `b`'s logs may not seat yet. Each end says `hello` once a
+session and streams then what the far end lacks; after it, only what it newly takes.
+
+As built (`today`), a session stands while the link does. An end that withholds the far account
+says no `hello` and streams nothing, and when its keys stop withholding nothing says the `hello`
+or streams what it skipped; a frame whose signer the logs do not seat refuses the link `identity`.
+Now (`now`) an end holds a room with a key only while its keys do not withhold the key's account:
+a withhold ends the hold, and it holds anew when they stop or when its logs come to seat a key, so
+each is a new session. -/
+
+namespace Held
+
+inductive Rule where
+  | today
+  | now
+  deriving DecidableEq
+
+inductive Ev where
+  /-- The link opens, or ends and opens again. -/
+  | link
+  /-- `b`'s keys come to withhold `x`, and stop. -/
+  | withhold
+  | release
+  /-- `b`'s logs come to seat `m`. -/
+  | entry
+  /-- `b` writes `F`; `x` comes to hold `G`. -/
+  | write
+  | brought
+  deriving DecidableEq
+
+structure S where
+  up : Bool := false
+  withheld : Bool := false
+  seated : Bool := false
+  /-- A session stands; `b` said its `hello` in it. -/
+  session : Bool := false
+  greeted : Bool := false
+  f : Bool := false
+  xf : Bool := false
+  g : Bool := false
+  bg : Bool := false
+  /-- `F` crossed to `x` while `b` withheld it; the link was refused `identity`. -/
+  leaked : Bool := false
+  refused : Bool := false
+  deriving DecidableEq, Repr
+
+/-- A session opens under `now`: both say `hello` and each streams what the other lacks; `b` takes
+`G` where its logs seat the signer and skips it where they do not. -/
+def join (s : S) : S :=
+  { s with session := true, greeted := true, xf := s.xf || s.f, bg := s.bg || (s.g && s.seated),
+           leaked := s.leaked || (s.f && s.withheld) }
+
+def step (rule : Rule) (s : S) : Ev → S
+  | .link =>
+    match rule with
+    | .now => if s.withheld then { s with up := true, session := false, greeted := false }
+              else join { s with up := true }
+    | .today =>
+      if s.withheld then { s with up := true, session := true, greeted := false, refused := false }
+      else if s.g && !s.seated then
+        { s with up := false, session := false, greeted := false, refused := true }
+      else { s with up := true, session := true, greeted := true, refused := false,
+                    xf := s.xf || s.f, bg := s.bg || s.g }
+  | .withhold =>
+    match rule with
+    | .now => { s with withheld := true, session := false, greeted := false }
+    | .today => { s with withheld := true }
+  | .release =>
+    match rule with
+    | .now => if s.up then join { s with withheld := false } else { s with withheld := false }
+    | .today => { s with withheld := false }
+  | .entry =>
+    match rule with
+    | .now => if s.session then join { s with seated := true } else { s with seated := true }
+    | .today => { s with seated := true }
+  | .write =>
+    if s.f then s
+    else match rule with
+      | .now => { s with f := true, xf := s.session }
+      | .today => { s with f := true, xf := s.session && !s.withheld }
+  | .brought =>
+    if s.g then s
+    else match rule with
+      | .now => { s with g := true, bg := s.session && s.seated }
+      | .today =>
+        if s.session && s.greeted then
+          if s.seated then { s with g := true, bg := true }
+          else { s with g := true, up := false, session := false, greeted := false,
+                        refused := true }
+        else { s with g := true }
+
+def run (rule : Rule) (events : List Ev) : S := events.foldl (step rule) {}
+
+/-- **As built, a released withhold strands what it skipped**: `b` withheld `x` as the link
+opened, wrote, and stopped withholding. Until the link ends and opens again, `x` never holds the
+frame, whatever else happens. -/
+def skipped (s : S) : Bool := s.up && !s.withheld && s.f && !s.xf && !s.greeted
+
+theorem skipped_step_all : ∀ a b c d e f g h i j k : Bool,
+    skipped ⟨a, b, c, d, e, f, g, h, i, j, k⟩ = true →
+      ∀ ev ∈ [Ev.release, .entry, .write, .brought],
+        skipped (step .today ⟨a, b, c, d, e, f, g, h, i, j, k⟩ ev) = true := by
+  decide
+
+theorem today_released_strands (es : List Ev) (hl : Ev.link ∉ es) (hw : Ev.withhold ∉ es) :
+    skipped (es.foldl (step .today) (run .today [.withhold, .link, .write, .release])) = true := by
+  suffices ∀ s, skipped s = true → skipped (es.foldl (step .today) s) = true from this _ (by decide)
+  induction es with
+  | nil => exact fun _ hs => hs
+  | cons e es ih =>
+    intro s hs
+    have h1 : e ≠ .link := fun heq => hl (heq ▸ List.mem_cons_self)
+    have h2 : e ≠ .withhold := fun heq => hw (heq ▸ List.mem_cons_self)
+    refine ih (fun hm => hl (List.mem_cons_of_mem _ hm)) (fun hm => hw (List.mem_cons_of_mem _ hm))
+      _ ?_
+    obtain ⟨a, b, c, d, e', f, g, h, i, j, k⟩ := s
+    exact skipped_step_all a b c d e' f g h i j k hs e (by cases e <;> simp_all)
+
+/-- **As built, the far end waits too**: `x` streams nothing before `b`'s `hello`, which a `b`
+that withheld it as the link opened never says. -/
+theorem today_released_silent :
+    let s := run .today [.withhold, .link, .release, .entry, .brought]
+    s.up = true ∧ s.withheld = false ∧ s.seated = true ∧ s.g = true ∧ s.bg = false := by decide
+
+/-- **F3, as built**: a frame whose signer the logs do not seat yet refuses an honest link. -/
+theorem today_refuses : (run .today [.link, .brought]).refused = true := by decide
+
+/-- What holds now in every state: a session stands exactly while the link does and `b` does not
+withhold `x`, and `b` said its `hello` in it; in it each end holds what the other does, save a frame whose signer is not seated;
+nothing crossed to a withheld account and no link was refused. -/
+def sound (s : S) : Bool :=
+  !s.leaked && !s.refused && (s.session == (s.up && !s.withheld)) && (s.greeted == s.session)
+    && (!s.xf || s.f) && (!s.bg || (s.g && s.seated))
+    && (!s.session || ((!s.f || s.xf) && (!(s.g && s.seated) || s.bg)))
+
+def events : List Ev := [.link, .withhold, .release, .entry, .write, .brought]
+
+theorem events_all (e : Ev) : e ∈ events := by cases e <;> simp [events]
+
+theorem sound_step_all : ∀ a b c d e f g h i j k : Bool,
+    sound ⟨a, b, c, d, e, f, g, h, i, j, k⟩ = true →
+      ∀ ev ∈ events, sound (step .now ⟨a, b, c, d, e, f, g, h, i, j, k⟩ ev) = true := by
+  decide
+
+/-- **Every wait ends at its event**: after any events, in any order and number, wherever the
+link stands and `b` does not withhold `x`, `x` holds what `b` wrote and `b` holds what `x` brought
+once its logs seat the signer; nothing crossed while `b` withheld, and no link was refused. -/
+theorem held_sound (es : List Ev) : sound (run .now es) = true := by
+  suffices ∀ s, sound s = true → sound (es.foldl (step .now) s) = true from this _ (by decide)
+  induction es with
+  | nil => exact fun _ h => h
+  | cons e es ih =>
+    intro s h
+    obtain ⟨a, b, c, d, e', f, g, h', i, j, k⟩ := s
+    exact ih _ (sound_step_all a b c d e' f g h' i j k h e (events_all e))
+
+theorem release_all : ∀ a b c d e f g h i j k : Bool,
+    sound ⟨a, b, c, d, e, f, g, h, i, j, k⟩ = true →
+      let s := step .now ⟨a, b, c, d, e, f, g, h, i, j, k⟩ .release
+      (!s.up || (s.session && (!s.f || s.xf) && (!(s.g && s.seated) || s.bg))) = true := by
+  decide
+
+/-- **A release ends the wait**: after any events, the moment `b`'s keys stop withholding `x` on
+a standing link a session stands, `x` holds what `b` wrote while it withheld, and `b` holds what
+`x` brought where its logs seat the signer. -/
+theorem release_whole (es : List Ev) :
+    let s := step .now (run .now es) .release
+    (!s.up || (s.session && (!s.f || s.xf) && (!(s.g && s.seated) || s.bg))) = true := by
+  have h := held_sound es
+  generalize run .now es = s at h ⊢
+  obtain ⟨a, b, c, d, e, f, g, h', i, j, k⟩ := s
+  exact release_all a b c d e f g h' i j k h
+
+/-- The two traces main strands (`today_released_strands`, `today_released_silent`), now. -/
+theorem released_ends :
+    (run .now [.withhold, .link, .write, .release]).xf = true ∧
+    (run .now [.withhold, .link, .release, .entry, .brought]).bg = true := by decide
+
+/-- What the far end sees of the room on a standing link: nothing, a session in which `b` said no
+`hello`, or a session. -/
+inductive Seen where
+  | nothing
+  | silent
+  | session
+  deriving DecidableEq
+
+def far (s : S) : Seen :=
+  if !s.session then .nothing else if s.greeted then .session else .silent
+
+/-- As built a withheld end sees a session with no `hello`, which nothing else shows it. -/
+theorem today_shows : far (run .today [.withhold, .link]) = .silent := by decide
+
+/-- **A withheld end sees no session**, after any events: what it sees is decided by whether
+the link stands and `b` holds the room with its key, and never a session without a `hello`. -/
+theorem now_sees (es : List Ev) :
+    far (run .now es) =
+      if (run .now es).up && !(run .now es).withheld then .session else .nothing := by
+  have h := held_sound es
+  generalize run .now es = s at h ⊢
+  obtain ⟨a, b, c, d, e, f, g, h', i, j, k⟩ := s
+  revert h
+  cases a <;> cases b <;> cases d <;> cases e <;> simp [sound, far]
+
+/-- What an end shows a key of a room: whether it seats the room with the key, and whether its
+keys withhold the key's account. -/
+def shown (rule : Rule) (seats withheld : Bool) : Seen :=
+  match rule, seats, withheld with
+  | _, false, _ => .nothing
+  | _, true, false => .session
+  | .today, true, true => .silent
+  | .now, true, true => .nothing
+
+/-- **A withheld end learns nothing it did not learn as built**: what it is shown now is a
+function of what it was shown then, and being withheld shows as not being seated does. -/
+theorem learns_no_more (seats withheld : Bool) :
+    shown .now seats withheld =
+      (match shown .today seats withheld with | .silent => .nothing | seen => seen) ∧
+    shown .now true true = shown .now false withheld := by
+  cases seats <;> cases withheld <;> simp [shown]
+
+/-- The hold anew at the signer's entry is needed: without it a frame skipped before the entry is
+never told again. -/
+def entryOnly (s : S) : Ev → S
+  | .entry => { s with seated := true }
+  | e => step .now s e
+
+theorem hold_needed :
+    let s := [Ev.link, .brought, .entry].foldl entryOnly {}
+    s.session = true ∧ s.seated = true ∧ s.g = true ∧ s.bg = false := by decide
+
+/-- What an end's logs say of a signer, and what it does with a thing the signer signed. -/
+inductive Signer where
+  | seated
+  | unseated
+  deriving DecidableEq
+
+inductive Took where
+  | taken
+  /-- Not taken; the link stands, and the far end tells it again at the next hold. -/
+  | skipped
+  /-- The link is refused `identity`. -/
+  | fault
+  deriving DecidableEq
+
+def took (signer : Signer) (valid : Bool) : Took :=
+  match signer, valid with
+  | .seated, true => .taken
+  | .seated, false => .fault
+  | .unseated, _ => .skipped
+
+/-- **F3**: a link is refused only for a signature that fails under a key the logs seat. -/
+theorem signer_faults (signer : Signer) (valid : Bool) :
+    took signer valid = .fault ↔ signer = .seated ∧ valid = false := by
+  cases signer <;> cases valid <;> simp [took]
+
+end Held
 
 /-! ## The re-key at the deployment's order -/
 

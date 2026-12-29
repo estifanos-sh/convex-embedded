@@ -435,7 +435,6 @@ fn room_header(turn: u32) -> sequence::room::Header {
         counter: 4,
         chain: [7; 32],
         whole: true,
-        deletes: vec![[8; 32]],
         references: vec![reference()],
         digest: [0; 32],
     }

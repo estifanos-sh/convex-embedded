@@ -1,17 +1,15 @@
 //! docs/spec/sync/link.yaml, Framed
 
 use sequence::room::Header;
-use storage::StorageError;
 use storage::room::{signed_decode, signed_encode};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
-use super::types::{Deletion, author_decode, author_encode};
+use super::types::{author_decode, author_encode};
 use super::{Author, FrameId, Named, Proof, Verdict};
 use crate::link::fingers::Head;
 use crate::link::wire::{self, Records, Tip};
 
 const HELLO: u64 = 0;
-const DELETE: u64 = 1;
 /// docs/spec/sync/peers.yaml, Forked
 pub const FRAME: u64 = 2;
 const HEADS: u64 = 3;
@@ -48,8 +46,6 @@ pub enum Message {
         log: (u32, u32),
         first: u32,
     },
-    /// docs/spec/sync/keys.yaml, Learned
-    Delete { deletion: Deletion },
     /// docs/spec/sync/peers.yaml, Projected, Forked
     Frame {
         header: Header,
@@ -91,17 +87,6 @@ pub enum Message {
         replica: wire::Replica,
         push: Box<storage::push::Push>,
     },
-}
-
-/// docs/spec/storage/end.md, Failed
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(super) fn undecoded() -> StorageError {
-    StorageError::corrupt(
-        "a kept room frame",
-        "a kept room frame does not decode".to_owned(),
-    )
 }
 
 pub(super) fn header_bytes(header: &Header) -> Vec<u8> {
@@ -163,10 +148,6 @@ impl Message {
     pub(super) fn body(&self, out: &mut Writer) {
         match self {
             Self::Hello { vector, log, first } => hello_encode(out, vector, *log, *first),
-            Self::Delete { deletion } => {
-                out.u64(DELETE);
-                deletion.encode(out);
-            }
             Self::Frame {
                 header,
                 signature,
@@ -261,9 +242,6 @@ impl Message {
                 })?,
                 log: (input.u32()?, input.u32()?),
                 first: input.u32()?,
-            },
-            DELETE => Self::Delete {
-                deletion: Deletion::decode(&mut input)?,
             },
             FRAME => {
                 let (header, signature) = signed_decode(&mut input, room)?;

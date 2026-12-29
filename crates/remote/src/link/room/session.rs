@@ -13,7 +13,6 @@ impl Draft<'_> {
     pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {
         match message {
             Message::Hello { vector, log, first } => self.hello(order, link, vector, log, first),
-            Message::Delete { deletion } => self.deleting(order, &deletion),
             Message::Frame {
                 header,
                 signature,
@@ -90,9 +89,6 @@ impl Draft<'_> {
                 first: order.room.first(),
             },
         );
-        for deletion in self.deletions(order.room) {
-            self.send(link, Message::Delete { deletion });
-        }
         let me = order.room.me();
         let shown: Vec<FrameId> = order.room.shown().filter(|id| id.author != me).collect();
         for page in shown.chunks(value::Limits::ARRAY_ITEMS) {

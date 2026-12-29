@@ -9,8 +9,6 @@ use super::fork::Proof;
 use super::named::Named;
 use crate::error::StorageError;
 
-/// docs/spec/storage/durability.md, Marker
-pub const DELETED: u8 = 0;
 /// docs/spec/sync/peers.yaml, Forked
 pub const PROVED: u8 = 1;
 
