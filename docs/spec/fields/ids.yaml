@@ -92,8 +92,12 @@ Named:
     deployment's mint, so every index up to `2^32 - 1` (sync/peers.yaml, Indexed) is spelled and
     read alike by both ports. A name past its table is refused, written or read. A view that held
     a writer under no index puts it under the index the dictionary gives it where its keys and ids
-    stand (sync/peers.yaml, Indexed).
+    stand (sync/peers.yaml, Indexed). A field holds a writer it writes as under one slot from that
+    writer's first write, so a rotation moves no key and no id.
   from: [Owner, Writer]
+  lean:
+    - Embedded.Names.Slots.rotation_keeps
+    - Embedded.Names.Slots.rekey_follows
 
 Expected:
   rule: >-
