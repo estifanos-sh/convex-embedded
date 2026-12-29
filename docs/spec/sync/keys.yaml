@@ -1110,9 +1110,7 @@ Staged:
     the staging, and it is to the member's recipient at its place. An entry ends every staging it
     falsifies, `tainted`: one that kills a node every live staging of the log, a `Remove` those that
     wrap its member, one that moves a place to a new recipient those that wrap that account, each
-    found by that account's wraps alone, a wrap keeping the count of `Key`s its log held as it was
-    filed and a live staging's being the log's own. The `Key` is judged as any entry (Anchored) and
-    ordered only while its staging is live and holds as many wraps as the log has members, then
+    asked of each live staging. The `Key` is judged as any entry (Anchored) and ordered only while its staging is live and holds as many wraps as the log has members, then
     reaping every other staging and superseding the generation before it
     (`lean/Embedded/RoomStanding.lean`, `Stage`, `death_ends_staging`, `move_ends_staging`). The
     component keeps a staging head (keyring, generation, stager's device and account, wraps staged,

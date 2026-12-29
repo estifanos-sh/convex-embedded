@@ -1,10 +1,10 @@
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { Reader } from "../lib/reader";
-import { type Op, readEntry } from "../lib/sealed";
+import { type Entry, type Op, readEntry } from "../lib/sealed";
 import type { Era } from "../sequence/room/rank";
 import { decodeNamed } from "../sequence/room/scope";
-import { Named as Logged } from "./named";
+import { Audience } from "./audience";
 import type { Signer } from "./sequenced/admissions";
 import type { Doc, QueryCtx } from "./server";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
@@ -35,12 +35,13 @@ export class Signers {
       const key = Signers.#seated(await this.#beside(tip, keyring, author.account - 1));
       return key === undefined ? undefined : { key, era: await this.#era(keyring, tip) };
     }
-    const admitted = Signers.#op(await this.#beside(tip, keyring, author.account - 1));
+    const admitted = Signers.#body(await this.#beside(tip, keyring, author.account - 1));
+    const op = admitted?.op;
     const account =
-      (admitted?.op === "root" || admitted?.op === "add") && admitted.member.kind === "account"
-        ? admitted.member.key
-        : admitted?.op === "invited"
-          ? admitted.member
+      (op?.op === "root" || op?.op === "add") && op.member.kind === "account"
+        ? op.member.key
+        : op?.op === "invited"
+          ? admitted?.anchor?.account
           : undefined;
     if (account === undefined) return undefined;
     const head = await this.ctx.db
@@ -90,7 +91,7 @@ export class Signers {
 
   /** {@link Staged} */
   async #entry(keyring: Doc<"keyrings">, at: number): Promise<Doc<"entries"> | undefined> {
-    return await new Logged(this.ctx, keyring, false).row(at);
+    return (await Audience.entry(this.ctx.db, keyring._id, at)) ?? undefined;
   }
 
   /** {@link Staged} */
@@ -119,9 +120,13 @@ export class Signers {
   }
 
   static #op(this: void, row: Doc<"entries"> | undefined): Op | undefined {
+    return Signers.#body(row)?.op;
+  }
+
+  static #body(this: void, row: Doc<"entries"> | undefined): Entry["body"] | undefined {
     if (row === undefined) return undefined;
     try {
-      return readEntry(new Reader(new Uint8Array(row.bytes))).body.op;
+      return readEntry(new Reader(new Uint8Array(row.bytes))).body;
     } catch {
       // {@link RoomLaw}
       return undefined;

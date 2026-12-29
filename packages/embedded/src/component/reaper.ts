@@ -3,7 +3,6 @@ import { type Infer, v } from "convex/values";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import { Roots } from "./roots";
-import { Standings } from "./standings";
 import type { Collection } from "./pass";
 import type { Doc, Id, MutationCtx } from "./server";
 import { Walk } from "./walk";
@@ -15,24 +14,13 @@ const REAP = Reference.encode<typeof internal.keyrings.reap>("keyrings:reap");
 const created = { created: v.number() };
 
 /** {@link Retained} */
-const held = v.union(
-  v.object({ part: v.literal("wraps"), past: v.object({ member: v.string(), ...created }) }),
-  v.object({
-    part: v.literal("entries"),
-    past: v.object({ run: v.number(), at: v.number(), ...created }),
-  }),
-);
+const held = v.object({ member: v.string(), ...created });
 
 /** {@link Retained}, {@link Gone} */
 export const reapValidator = v.union(
   v.object({
     kind: v.literal("swept"),
-    state: v.union(
-      v.literal("superseded"),
-      v.literal("reaped"),
-      v.literal("tainted"),
-      v.literal("live"),
-    ),
+    state: v.union(v.literal("superseded"), v.literal("reaped"), v.literal("tainted")),
     past: v.optional(v.object({ device: v.string(), ...created })),
     held: v.optional(v.object({ staging: v.id("stagings"), at: held })),
   }),
@@ -47,6 +35,14 @@ export const reapValidator = v.union(
   v.object({
     kind: v.literal("seats"),
     past: v.optional(v.object({ member: v.string(), ...created })),
+  }),
+  v.object({
+    kind: v.literal("nodes"),
+    past: v.optional(v.object({ at: v.number(), ...created })),
+  }),
+  v.object({
+    kind: v.literal("tenures"),
+    past: v.optional(v.object({ device: v.string(), from: v.number(), ...created })),
   }),
   v.object({
     kind: v.literal("wraps"),
@@ -75,10 +71,8 @@ type Swept = Extract<Reap, { kind: "swept" }>;
 type Held = Infer<typeof held>;
 type State = Swept["state"];
 type Dropped = Exclude<Reap, Swept>;
-type Entered = Extract<Held, { part: "entries" }>["past"];
-type Side = { readonly kind: "all" } | { readonly kind: "lt" | "gt"; readonly run: number };
 
-const STATES: readonly State[] = ["superseded", "reaped", "tainted", "live"];
+const STATES: readonly State[] = ["superseded", "reaped", "tainted"];
 
 /** {@link Retained}, {@link Staged}, {@link Gone} */
 export class Reaper {
@@ -138,10 +132,7 @@ export class Reaper {
         const inside = held?.staging === staging._id ? held.at : undefined;
         if (inside === undefined && (await this.#walk.spent()))
           return { kind: "swept", state, ...(past === undefined ? {} : { past }) };
-        const stopped =
-          state === "live"
-            ? await this.#entries(staging, [{ kind: "lt", run: staging.run }], inside)
-            : await this.#staging(staging, inside);
+        const stopped = await this.#staging(staging, inside);
         if (stopped !== undefined)
           return {
             kind: "swept",
@@ -176,138 +167,28 @@ export class Reaper {
   }
 
   /** {@link Retained} */
-  async #entries(
-    { keyring, key }: Doc<"stagings">,
-    runs: readonly Side[],
-    held: Held | undefined,
-  ): Promise<Held | undefined> {
-    const standings = new Standings(this.ctx);
-    const past = held?.part === "entries" ? held.past : undefined;
-    for (const side of runs) {
-      const within =
-        past === undefined || side.kind === "all"
-          ? past
-          : side.kind === "lt"
-            ? past.run < side.run
-              ? past
-              : "done"
-            : past.run > side.run
-              ? past
-              : undefined;
-      if (within === "done") continue;
-      const stopped = await this.#walk.delete(
-        "entries",
-        this.#staged(keyring, key, side, within),
-        (row): Held => ({
-          part: "entries",
-          past: { run: row.run ?? 0, at: row.at, created: row._creationTime },
-        }),
-        async (row) => await standings.prune(row),
-      );
-      if (stopped !== undefined) return stopped;
-    }
-    return undefined;
-  }
-
-  #staged(
-    keyring: Id<"keyrings">,
-    key: string,
-    side: Side,
-    past: Entered | undefined,
-  ): AsyncIterable<Doc<"entries">> {
-    return this.#walk.ranges("entries", "by_keyring_and_staged_and_run", [
-      past &&
-        ((q) =>
-          q
-            .eq("keyring", keyring)
-            .eq("staged", key)
-            .eq("run", past.run)
-            .eq("at", past.at)
-            .gt("_creationTime", past.created)),
-      past &&
-        ((q) => q.eq("keyring", keyring).eq("staged", key).eq("run", past.run).gt("at", past.at)),
-      (q) => {
-        const staged = q.eq("keyring", keyring).eq("staged", key);
-        const lower =
-          past !== undefined
-            ? staged.gt("run", past.run)
-            : side.kind === "gt"
-              ? staged.gt("run", side.run)
-              : staged;
-        return side.kind === "lt" ? lower.lt("run", side.run) : lower;
-      },
-    ]);
-  }
-
-  /** {@link Retained} */
   async #staging(staging: Doc<"stagings">, held: Held | undefined): Promise<Held | undefined> {
     const { keyring, key } = staging;
-    const { db } = this.ctx;
-    if (held?.part !== "entries") {
-      const stopped = await this.#walk.delete(
-        "wraps",
-        this.#wraps(staging, held?.past),
-        (wrap): Held => ({
-          part: "wraps",
-          past: { member: wrap.member, created: wrap._creationTime },
-        }),
-      );
-      if (stopped !== undefined) return stopped;
-    }
-    const taken =
-      staging.state === "superseded"
-        ? (
-            await db
-              .query("entries")
-              .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring).eq("key", key))
-              .first()
-          )?.run
-        : undefined;
-    const runs: readonly Side[] =
-      taken === undefined
-        ? [{ kind: "all" }]
-        : [
-            { kind: "lt", run: taken },
-            { kind: "gt", run: taken },
-          ];
-    const stopped = await this.#entries(staging, runs, held);
-    if (stopped !== undefined) return stopped;
-    await db.delete("stagings", staging._id);
-    return undefined;
-  }
-
-  #wraps(
-    { keyring, key, state }: Doc<"stagings">,
-    past: { readonly member: string; readonly created: number } | undefined,
-  ): AsyncIterable<Doc<"wraps">> {
-    if (state === "superseded")
-      return this.#walk.ranges("wraps", "by_keyring_and_key_and_filed_and_member", [
-        past &&
+    const stopped = await this.#walk.delete(
+      "wraps",
+      this.#walk.ranges("wraps", "by_keyring_and_key_and_member", [
+        held &&
           ((q) =>
             q
               .eq("keyring", keyring)
               .eq("key", key)
-              .eq("filed", undefined)
-              .eq("member", past.member)
-              .gt("_creationTime", past.created)),
-        (q) => {
-          const unfiled = q.eq("keyring", keyring).eq("key", key).eq("filed", undefined);
-          return past === undefined ? unfiled : unfiled.gt("member", past.member);
-        },
-      ]);
-    return this.#walk.ranges("wraps", "by_keyring_and_key_and_member", [
-      past &&
-        ((q) =>
-          q
-            .eq("keyring", keyring)
-            .eq("key", key)
-            .eq("member", past.member)
-            .gt("_creationTime", past.created)),
-      (q) =>
-        past
-          ? q.eq("keyring", keyring).eq("key", key).gt("member", past.member)
-          : q.eq("keyring", keyring).eq("key", key),
-    ]);
+              .eq("member", held.member)
+              .gt("_creationTime", held.created)),
+        (q) =>
+          held
+            ? q.eq("keyring", keyring).eq("key", key).gt("member", held.member)
+            : q.eq("keyring", keyring).eq("key", key),
+      ]),
+      (wrap): Held => ({ member: wrap.member, created: wrap._creationTime }),
+    );
+    if (stopped !== undefined) return stopped;
+    await this.ctx.db.delete("stagings", staging._id);
+    return undefined;
   }
 
   /** {@link Gone} */
@@ -349,6 +230,43 @@ export class Reaper {
           },
         ],
       ),
+      [
+        "nodes",
+        async () => {
+          const past = at?.kind === "nodes" ? at.past : undefined;
+          return await walk.delete(
+            "nodes",
+            walk.ranges(
+              "nodes",
+              "by_keyring_and_at",
+              Walk.past(["keyring", keyring], "at", past && [past.at, past.created]),
+            ),
+            (row) => ({ kind: "nodes", past: { at: row.at, created: row._creationTime } }),
+          );
+        },
+      ],
+      [
+        "tenures",
+        async () => {
+          const past = at?.kind === "tenures" ? at.past : undefined;
+          return await walk.delete(
+            "tenures",
+            walk.ranges(
+              "tenures",
+              "by_keyring_and_device_and_from",
+              Walk.paired(
+                ["keyring", keyring],
+                ["device", "from"],
+                past && [past.device, past.from, past.created],
+              ),
+            ),
+            ({ device, from, _creationTime }) => ({
+              kind: "tenures",
+              past: { device, from, created: _creationTime },
+            }),
+          );
+        },
+      ],
       [
         "wraps",
         async () => {

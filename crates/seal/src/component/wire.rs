@@ -2,7 +2,9 @@
 
 use value::{Digest, Reader, Refusal as Unread, Writer};
 
-use super::{Answer, Call, Head, Put, Ref, Refused, Tenure, answered, encoded, row, staging};
+use super::{
+    Answer, Call, Head, Put, Ref, Refused, Tenure, answered, columns, encoded, row, staging,
+};
 use crate::SealError;
 use crate::audience::{Now, Row};
 use crate::staging::Stage;
@@ -287,14 +289,19 @@ impl Put {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Staged
 fn write_staging(out: &mut Writer, id: &[u8; 16], stage: Stage) {
+    let (tag, wraps) = columns(stage);
     out.bytes(&staging(id, stage));
+    out.byte(tag);
+    out.u32(wraps);
 }
 
 fn read_staging(input: &mut Reader<'_>) -> Result<([u8; 16], Stage), Unread> {
-    let bytes = input.slice()?;
-    let mut held = Reader::new(bytes);
-    super::decode_staging(&mut held)
+    let held = input.slice()?;
+    input.byte()?;
+    input.u32()?;
+    super::decode_staging(&mut Reader::new(held))
 }
 
 impl Answer {
@@ -310,7 +317,8 @@ impl Answer {
                 out: gone,
             } => {
                 out.byte(1);
-                head.encode(out);
+                out.bytes(&encoded(&mut |out| head.encode(out)));
+                out.u32(head.count);
                 out.list(put, &mut |out, put| put.encode(out));
                 out.list(gone, &mut |out, at| out.u32(*at));
             }
@@ -320,8 +328,10 @@ impl Answer {
             }
             Self::Stands {
                 now,
+                sealer,
                 place,
                 recipient,
+                left,
             } => {
                 out.byte(3);
                 out.byte(match now {
@@ -330,8 +340,10 @@ impl Answer {
                     Some(Now::Dropped) => 2,
                     Some(Now::Gone) => 3,
                 });
+                out.bool(*sealer);
                 out.u32(*place);
                 out.option(recipient.as_ref(), &mut |out, name| out.raw(name));
+                out.option(left.as_ref(), &mut |out, at| out.u32(*at));
             }
             Self::Live(live) => {
                 out.byte(4);
@@ -357,7 +369,11 @@ fn decode_answer(input: &mut Reader<'_>) -> Result<Answer, Unread> {
     Ok(match input.tag(7)? {
         0 => Answer::Asks(input.list(&mut |input| Ref::decode(input))?),
         1 => Answer::Ordered {
-            head: Box::new(Head::decode(input)?),
+            head: {
+                let held = input.slice()?;
+                input.u32()?;
+                Box::new(Head::decode(&mut Reader::new(held))?)
+            },
             put: input.list(&mut |input| Put::decode(input))?,
             out: input.list(&mut |input| input.u32())?,
         },
@@ -372,8 +388,10 @@ fn decode_answer(input: &mut Reader<'_>) -> Result<Answer, Unread> {
                 2 => Some(Now::Dropped),
                 _ => Some(Now::Gone),
             },
+            sealer: input.bool()?,
             place: input.u32()?,
             recipient: input.option(&mut |input| input.array())?,
+            left: input.option(&mut |input| input.u32())?,
         },
         4 => Answer::Live(input.bool()?),
         5 => Answer::Tenures(input.list(&mut |input| Tenure::decode(input))?),

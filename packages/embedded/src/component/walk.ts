@@ -90,11 +90,9 @@ export class Walk {
     table: T,
     rows: AsyncIterable<Doc<T>>,
     past: (row: Doc<T>) => P,
-    each?: (row: Doc<T>) => Promise<void>,
   ): Promise<P | undefined> {
     for await (const row of rows) {
       await this.ctx.db.delete(table, row._id);
-      await each?.(row);
       if (await this.spent()) return past(row);
     }
     return undefined;

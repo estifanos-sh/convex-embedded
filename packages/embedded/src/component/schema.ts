@@ -426,6 +426,8 @@ export default defineSchema({
     generations: v.number(),
     /** docs/spec/sync/peers.yaml, Eras */
     removals: v.number(),
+    /** docs/spec/sync/keys.yaml, Paged */
+    fold: v.optional(v.bytes()),
     status: v.union(
       v.object({ kind: v.literal("staged") }),
       v.object({ kind: v.literal("keyless") }),
@@ -435,7 +437,6 @@ export default defineSchema({
     ),
     succeeds: v.optional(v.string()),
     members: v.optional(v.number()),
-    reappended: v.optional(v.number()),
   })
     .index("by_root", ["root"])
     .index("by_row", ["row"])
@@ -456,35 +457,43 @@ export default defineSchema({
     removed: v.optional(v.literal(true)),
     sealer: v.optional(v.literal(true)),
     key: v.optional(v.string()),
-    staged: v.optional(v.string()),
-    run: v.optional(v.number()),
-    /** docs/spec/sync/keys.yaml, Staged */
-    after: v.optional(v.object({ staged: v.string(), run: v.number() })),
-    /** docs/spec/sync/keys.yaml, Paged */
-    joined: v.optional(v.literal(true)),
+    /** docs/spec/sync/keys.yaml, Recipient */
+    name: v.optional(v.string()),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
-    .index("by_keyring_and_member_and_staged_and_at", ["keyring", "member", "staged", "at"])
-    .index("by_keyring_and_member_and_joined_and_at", ["keyring", "member", "joined", "at"])
+    .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
     .index("by_keyring_and_key", ["keyring", "key"])
-    .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run", "at"])
-    .index("by_keyring_and_staged_and_at", ["keyring", "staged", "at"])
+    .index("by_keyring_and_name", ["keyring", "name"])
+    .index("by_keyring_and_generations", ["keyring", "generations", "at"])
     .index("by_keyring_and_removed_and_at", ["keyring", "removed", "at"]),
-  /** docs/spec/sync/keys.yaml, Paged, Staged */
+  /** docs/spec/sync/keys.yaml, Paged */
   standings: defineTable({
     keyring: v.id("keyrings"),
     member: v.string(),
-    appended: v.union(
-      v.object({ at: v.number(), seat: v.union(v.literal("member"), v.literal("sealer")) }),
-      v.object({ at: v.number(), seat: v.literal("removed"), seated: v.optional(v.number()) }),
-    ),
-    pending: v.optional(
-      v.object({
-        from: v.number(),
-        runs: v.array(v.object({ key: v.string(), run: v.number(), at: v.number() })),
-      }),
-    ),
+    fold: v.bytes(),
   }).index("by_keyring_and_member", ["keyring", "member"]),
+  /** docs/spec/sync/keys.yaml, Anchored */
+  nodes: defineTable({
+    keyring: v.id("keyrings"),
+    at: v.number(),
+    account: v.string(),
+    device: v.string(),
+    rests: v.number(),
+    alive: v.boolean(),
+    fold: v.bytes(),
+  })
+    .index("by_keyring_and_at", ["keyring", "at"])
+    .index("by_keyring_and_signer", ["keyring", "account", "device", "alive", "rests"])
+    .index("by_keyring_and_rests", ["keyring", "rests", "alive"]),
+  /** docs/spec/sync/keys.yaml, Anchored */
+  tenures: defineTable({
+    keyring: v.id("keyrings"),
+    device: v.string(),
+    from: v.number(),
+    until: v.optional(v.number()),
+  })
+    .index("by_keyring_and_device_and_from", ["keyring", "device", "from"])
+    .index("by_keyring_and_until", ["keyring", "until"]),
   /** {@link Staged}, {@link Sealer} */
   stagings: defineTable({
     keyring: v.id("keyrings"),
@@ -493,12 +502,7 @@ export default defineSchema({
     account: v.string(),
     staged: v.number(),
     state: stagingStateValidator(),
-    run: v.number(),
-    base: v.string(),
-    from: v.number(),
-    count: v.number(),
-    sealers: v.optional(v.number()),
-    tip: v.string(),
+    fold: v.bytes(),
   })
     .index("by_keyring_and_key", ["keyring", "key"])
     .index("by_keyring_and_state_and_device", ["keyring", "state", "device"]),
@@ -523,34 +527,27 @@ export default defineSchema({
     key: v.string(),
     ...recipientValidator().fields,
     bytes: v.bytes(),
-    filed: v.optional(v.literal(true)),
-    /** {@link Staged} */
-    generations: v.number(),
-  })
-    .index("by_keyring_and_member_and_generations", ["keyring", "member", "generations"])
-    .index("by_keyring_and_key_and_member", ["keyring", "key", "member"])
-    .index("by_keyring_and_key_and_filed_and_member", ["keyring", "key", "filed", "member"]),
+  }).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
   /** {@link Invited} */
   invites: defineTable({
     keyring: v.id("keyrings"),
     invite: v.string(),
-    at: v.number(),
     key: v.string(),
     token: v.string(),
     escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
+    /** docs/spec/sync/keys.yaml, Invited */
     state: v.union(
       v.literal("open"),
       v.literal("filed"),
       v.literal("admitted"),
       v.literal("joined"),
-      v.literal("void"),
     ),
     account: v.optional(v.string()),
     user: v.optional(v.string()),
+    fold: v.bytes(),
   })
     .index("by_token", ["token"])
     .index("by_keyring_and_invite", ["keyring", "invite"])
-    .index("by_keyring_and_state", ["keyring", "state"])
     .index("by_keyring_and_user_and_state", ["keyring", "user", "state"]),
   /** docs/spec/sync/keys.yaml, Sender */
   senders: defineTable({

@@ -9,6 +9,7 @@
  */
 
 import type * as admission from "../admission.js";
+import type * as audience from "../audience.js";
 import type * as carried from "../carried.js";
 import type * as carrier from "../carrier.js";
 import type * as changer from "../changer.js";
@@ -60,7 +61,6 @@ import type * as loaded from "../loaded.js";
 import type * as loads from "../loads.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
-import type * as named from "../named.js";
 import type * as overrun from "../overrun.js";
 import type * as pass from "../pass.js";
 import type * as peeked from "../peeked.js";
@@ -104,7 +104,6 @@ import type * as signers from "../signers.js";
 import type * as staged from "../staged.js";
 import type * as stamp from "../stamp.js";
 import type * as stamped from "../stamped.js";
-import type * as standings from "../standings.js";
 import type * as status from "../status.js";
 import type * as steps from "../steps.js";
 import type * as time from "../time.js";
@@ -124,6 +123,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
   admission: typeof admission;
+  audience: typeof audience;
   carried: typeof carried;
   carrier: typeof carrier;
   changer: typeof changer;
@@ -175,7 +175,6 @@ const fullApi: ApiFromModules<{
   loads: typeof loads;
   meter: typeof meter;
   model: typeof model;
-  named: typeof named;
   overrun: typeof overrun;
   pass: typeof pass;
   peeked: typeof peeked;
@@ -219,7 +218,6 @@ const fullApi: ApiFromModules<{
   staged: typeof staged;
   stamp: typeof stamp;
   stamped: typeof stamped;
-  standings: typeof standings;
   status: typeof status;
   steps: typeof steps;
   time: typeof time;

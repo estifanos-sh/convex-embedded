@@ -252,6 +252,7 @@ impl Store {
                 now,
                 place,
                 recipient,
+                ..
             } => Ok((now, place, recipient)),
             _ => Err("a standing's answer".into()),
         }

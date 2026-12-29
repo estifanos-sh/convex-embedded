@@ -9,7 +9,7 @@ use value::{Digest, Reader, Refusal as Unread, Writer};
 pub use crate::audience::Row;
 use crate::audience::{Audience, Now, Refusal, Succession, lengths};
 use crate::key::KEY_ID;
-use crate::layout::{Entry, Member, Name, Op, Seen};
+use crate::layout::{Entry, Kind, Member, Name, Op, Seen};
 use crate::log::{Held, History, tenures};
 use crate::staging::Stage;
 use crate::{Moves, SealError, suite};
@@ -322,16 +322,21 @@ pub enum Put {
 pub fn staging(id: &[u8; KEY_ID], stage: Stage) -> Vec<u8> {
     encoded(&mut |out| {
         out.raw(id);
-        let (tag, wraps) = match stage {
-            Stage::Live(wraps) => (0, wraps),
-            Stage::Keyed => (1, 0),
-            Stage::Superseded => (2, 0),
-            Stage::Reaped => (3, 0),
-            Stage::Tainted => (4, 0),
-        };
+        let (tag, wraps) = columns(stage);
         out.byte(tag);
         out.u32(wraps);
     })
+}
+
+/// docs/spec/sync/keys.yaml, Staged
+const fn columns(stage: Stage) -> (u8, u32) {
+    match stage {
+        Stage::Live(wraps) => (0, wraps),
+        Stage::Keyed => (1, 0),
+        Stage::Superseded => (2, 0),
+        Stage::Reaped => (3, 0),
+        Stage::Tainted => (4, 0),
+    }
 }
 
 fn decode_staging(input: &mut Reader<'_>) -> Result<([u8; KEY_ID], Stage), Unread> {
@@ -405,8 +410,11 @@ pub enum Answer {
     },
     Stands {
         now: Option<Now>,
+        sealer: bool,
         place: u32,
         recipient: Option<[u8; 32]>,
+        /// docs/spec/sync/keys.yaml, Anchored
+        left: Option<u32>,
     },
     Live(bool),
     Tenures(Vec<Tenure>),
@@ -473,8 +481,10 @@ fn stands(lent: &Rc<Lent>, head: &Head, account: &Digest) -> Result<Answer, Refu
     let audience = Audience::lend(head, lent)?;
     Ok(Answer::Stands {
         now: audience.now(account),
+        sealer: audience.kind(account) == Some(Kind::Sealer),
         place: audience.place(account),
         recipient: audience.latest_recipient(account).copied(),
+        left: audience.left(account),
     })
 }
 

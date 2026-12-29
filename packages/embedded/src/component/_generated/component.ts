@@ -202,11 +202,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replaces?: string;
           root?: string;
           senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
-          stage?: { device: string; entries: Array<ArrayBuffer>; key: string };
+          stage?: { device: string; key: string };
           unlineaged?: true;
           wraps: Array<{
             bytes: ArrayBuffer;
-            filed?: true;
             key: string;
             kind: "device" | "link" | "recovery" | "account";
             member: string;
@@ -266,16 +265,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   kind: "entries";
                 }
               | { args: { member: string; root: string }; kind: "wrap" }
-              | {
-                  args: {
-                    after: string;
-                    count: number;
-                    key: string;
-                    root: string;
-                    token?: string;
-                  };
-                  kind: "recipients";
-                }
               | {
                   args: {
                     after: string;
@@ -1130,15 +1119,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             replaces?: string;
             root?: string;
             senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
-            stage?: {
-              device: string;
-              entries: Array<ArrayBuffer>;
-              key: string;
-            };
+            stage?: { device: string; key: string };
             unlineaged?: true;
             wraps: Array<{
               bytes: ArrayBuffer;
-              filed?: true;
               key: string;
               kind: "device" | "link" | "recovery" | "account";
               member: string;
@@ -1460,15 +1444,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 key: string;
                 sender: string;
               }>;
-              stage?: {
-                device: string;
-                entries: Array<ArrayBuffer>;
-                key: string;
-              };
+              stage?: { device: string; key: string };
               unlineaged?: true;
               wraps: Array<{
                 bytes: ArrayBuffer;
-                filed?: true;
                 key: string;
                 kind: "device" | "link" | "recovery" | "account";
                 member: string;

@@ -1228,6 +1228,19 @@ impl Audience {
         Some(recipient)
     }
 
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[cfg(feature = "component")]
+    pub(crate) fn left(&self, account: &Digest) -> Option<u32> {
+        match self.word(account)? {
+            Word {
+                stance: Stance::Removed,
+                at,
+                ..
+            } => Some(at),
+            word => self.node(word.rests)?.dead,
+        }
+    }
+
     #[must_use]
     pub fn kind(&self, account: &Digest) -> Option<Kind> {
         let standing = self.stand(account)?;
