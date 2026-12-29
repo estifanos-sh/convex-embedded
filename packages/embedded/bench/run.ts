@@ -282,8 +282,8 @@ const chunkParity = async (prefix: string, say: string[]): Promise<string[]> => 
   ];
 };
 
-/** The audience fold (`bench-core standing oracle`) and its staging (`bench-core standing staged`)
- * against the Lean oracles of who stands (`lean/Oracle/Standing.lean`, `lean/Oracle/Staged.lean`),
+/** The audience fold (`bench-core standing oracle`) and its staging (`bench-core standing staged`),
+ * each also through the component's module over lent rows (`--lent`), against the Lean oracles of who stands (`lean/Oracle/Standing.lean`, `lean/Oracle/Staged.lean`),
  * each over its named traces and a drawn one. Answers each red gate. */
 const standingParity = (prefix: string): string[] =>
   (
@@ -297,6 +297,7 @@ const standingParity = (prefix: string): string[] =>
     oracle.draw(1, 100, drawn);
     const ports: Port[] = [
       { name: "rust", program: built("bench-core"), args: ["standing", verb] },
+      { name: "lent", program: built("bench-core"), args: ["standing", verb, "--lent"] },
     ];
     return [
       ["named", join(workspace.root, `lean/fixtures/${domain}.json`)],
