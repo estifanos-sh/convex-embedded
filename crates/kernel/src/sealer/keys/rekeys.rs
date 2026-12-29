@@ -40,10 +40,18 @@ impl Keys {
             .as_ref()
             .ok_or(seal::SealError::Malformed("an account log"))?;
         let anchor = self.position(&own.root)?;
-        if !self.admits(log, &anchor) {
+        let op = Op::Add {
+            member: Member {
+                kind: if sealer { Kind::Sealer } else { Kind::Account },
+                key: member.0,
+            },
+            seen: Some(self.seen_of(&member.0)?),
+            via,
+            public: None,
+        };
+        if !self.admits(log, &anchor, op.clone()) {
             return Ok(false);
         }
-        let seen = self.seen_of(&member.0)?;
         // docs/spec/sync/keys.yaml, Generation
         let wrap = match (sealer, id) {
             (false, Some(id)) => {
@@ -62,19 +70,7 @@ impl Keys {
             _ => None,
         };
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(
-            &mut entries,
-            Some(&anchor),
-            vec![Op::Add {
-                member: Member {
-                    kind: if sealer { Kind::Sealer } else { Kind::Account },
-                    key: member.0,
-                },
-                seen: Some(seen),
-                via,
-                public: None,
-            }],
-        )?;
+        let bytes = self.signed(&mut entries, Some(&anchor), vec![op])?;
         let wraps: Vec<_> = wrap
             .iter()
             .map(|(id, wrap)| Self::wrap_row(id, Kind::Account, &member.0, &member.1, wrap))
@@ -217,7 +213,7 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account log"))?
             .root;
         let anchor = self.position(&own)?;
-        if !self.admits(log, &anchor) {
+        if !self.admits(log, &anchor, Op::Anchor { seen: Vec::new() }) {
             return Ok(false);
         }
         let ops: Vec<Op> = removed
@@ -277,9 +273,6 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("a tip"))?;
         let held = audience.ring.length();
         let anchor = self.position(&own)?;
-        if !self.admits(log, &anchor) {
-            return Ok(false);
-        }
         // docs/spec/sync/keys.yaml, Anchored, Generation
         let mut current: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
         let mut moving: BTreeMap<Digest, ([u8; 32], Seen)> = BTreeMap::new();
@@ -337,6 +330,10 @@ impl Keys {
                 tip: seen.tip,
             })
             .collect();
+        // docs/spec/sync/keys.yaml, Anchored
+        if !self.admits(log, &anchor, Op::Anchor { seen: seen.clone() }) {
+            return Ok(false);
+        }
         // docs/spec/sync/keys.yaml, Generation, Paged
         let anchors = !seen.is_empty() || removed.is_empty() && anchor.length > log.place(&own);
         if anchors && removed.len() + 1 + current.len() >= Appended::Key.rows() {
@@ -559,11 +556,12 @@ impl Keys {
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(false);
         };
-        if !self.admits(log, &anchor) {
+        let op = Op::Anchor { seen };
+        if !self.admits(log, &anchor, op.clone()) {
             return Ok(false);
         }
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), vec![Op::Anchor { seen }])?;
+        let bytes = self.signed(&mut entries, Some(&anchor), vec![op])?;
         self.proposed(
             Ringed::Audience(name),
             (&entries, bytes),

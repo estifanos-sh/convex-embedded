@@ -119,7 +119,7 @@ impl Keys {
             return Ok(false);
         };
         let anchor = self.position(&own)?;
-        if !self.admits(log, &anchor) {
+        if !self.admits(log, &anchor, Op::Anchor { seen: Vec::new() }) {
             return Ok(false);
         }
         let root = audience

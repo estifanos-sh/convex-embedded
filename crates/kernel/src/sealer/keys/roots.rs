@@ -128,14 +128,9 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
-    pub(super) fn admits(&self, log: &Fold, anchor: &Anchor) -> bool {
-        Entry::signed(
-            &self.device,
-            *log.tip(),
-            Some(anchor.clone()),
-            Op::Anchor { seen: Vec::new() },
-        )
-        .is_ok_and(|probe| log.judge(&probe, &*self.holdings).is_ok())
+    pub(super) fn admits(&self, log: &Fold, anchor: &Anchor, op: Op) -> bool {
+        Entry::signed(&self.device, *log.tip(), Some(anchor.clone()), op)
+            .is_ok_and(|probe| log.judge(&probe, &*self.holdings).is_ok())
     }
 
     /// docs/spec/sync/keys.yaml, Anchored

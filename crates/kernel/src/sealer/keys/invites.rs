@@ -563,7 +563,7 @@ impl Keys {
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(None);
         };
-        if !self.admits(log, &anchor) {
+        if !self.admits(log, &anchor, Op::Anchor { seen: Vec::new() }) {
             return Ok(None);
         }
         let root = audience
