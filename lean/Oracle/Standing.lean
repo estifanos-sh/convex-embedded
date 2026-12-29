@@ -11,8 +11,9 @@ A trace is a list of sequences, each `name`, `accounts` (each account's log, old
 account nor an account twice; an index names an entry of the log, not a candidate. `check` prints
 one line a sequence: the verdict of every candidate, `admitted` or `refused`, and after each
 admitted one each account's standing, its place and the generation of its recipient there, then
-the kept count of members (`docs/spec/sync/keys.yaml, Anchored, Recipient`). `bench-core standing
-oracle` prints the same lines from the Rust fold.
+the count of admitted accounts, the log's `shaken` and the fallen accounts
+(`docs/spec/sync/keys.yaml, Anchored, Recipient, Staged`). `bench-core standing oracle` prints the
+same lines from the Rust fold.
 
 An account log is `["seat", d]`, `["dismiss", d]`, `["reset", keep]` or `["rotate"]`. Each opens
 `seat 0`, `rotate`, `seat 0`: the root, the first generation and the recovery member a `reset` is
@@ -75,12 +76,32 @@ def between (d : Draw) (lo hi : Nat) : Draw × Nat :=
 def lengthAfter (logs : Nat → List AOp) (es : List Entry) (d : Draw) (a : Nat) : Draw × Nat :=
   between d (max BASE (place es a)) (logs a).length
 
+/-- Each account and length that, named after `es`, leaves `signer` on a dead path. -/
+def drops (logs : Nat → List AOp) (es : List Entry) (signer : Nat) : List (Nat × Nat) :=
+  match (stand es).of signer with
+  | none => []
+  | some (_, p) =>
+    (List.range ACCOUNTS).flatMap fun a =>
+      let lo := max BASE (place es a)
+      ((List.range ((logs a).length + 1)).filter fun l =>
+        lo < l && p.any fun q =>
+          dismissedIn (logs q.1) q.2.2 (max (place es q.1) (if q.1 == a then l else 0)) q.2.1).map
+        fun l => (a, l)
+
+/-- The devices each account dismissed by its place, with a length at which each was seated. -/
+def dismissed (logs : Nat → List AOp) (es : List Entry) : List (Nat × Nat × Nat) :=
+  (List.range ACCOUNTS).flatMap fun a =>
+    (List.range DEVICES).flatMap fun d =>
+      if seated (logs a) (place es a) d then []
+      else (((List.range (place es a)).filter fun l => BASE ≤ l && seated (logs a) l d).map
+        fun l => (a, d, l))
+
 /-- One candidate entry after `es`, admitted or not. -/
 def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Entry := Id.run do
   let mut d := d
   let st := replay .closed logs es
   let members := (List.range ACCOUNTS).filter (st.now · == some .member)
-  let (d', kind) := d.next 13
+  let (d', kind) := d.next 16
   d := d'
   let invites := (List.range es.length).filter st.live
   let (d', pick) := d.next (if kind == 9 || kind == 10 then ACCOUNTS else members.length)
@@ -102,6 +123,29 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
   | 3 | 4 => return (d, entry (.remove m))
   | 5 | 6 => return (d, entry .invite)
   | 7 | 8 => return (d, entry .key)
+  | 13 | 14 =>
+    let found := drops logs es signer
+    let (d', i) := d.next found.length
+    d := d'
+    let (d', side) := d.next 2
+    d := d'
+    match found[i]? with
+    | none => return (d, entry .invite)
+    | some (a, l) =>
+      if a == signer then
+        let holding := (List.range DEVICES).filter (seated (logs signer) l)
+        let (d', device) := d.next holding.length
+        d := d'
+        return (d, ⟨signer, holding.getD device 0, l,
+          if side == 0 then .anchor [] else .add m seen⟩)
+      else return (d, entry (if side == 0 then .anchor [(a, l)] else .add a l))
+  | 15 =>
+    let found := dismissed logs es
+    let (d', i) := d.next found.length
+    d := d'
+    match found[i]? with
+    | none => return (d, entry .key)
+    | some (a, device, l) => return (d, ⟨a, device, l, .key⟩)
   | 11 | 12 =>
     let (d', count) := d.next 3
     d := d'
@@ -132,7 +176,7 @@ def formed (e : Entry) : Bool :=
     !seen.any (·.1 == e.account) && (seen.map (·.1)).eraseDups.length == seen.length
   | _ => true
 
-def admitted (logs : Nat → List AOp) (es : List Entry) (e : Entry) : Bool :=
+def taken (logs : Nat → List AOp) (es : List Entry) (e : Entry) : Bool :=
   formed e && admits .closed logs es e
 
 /-- The next candidates: the first refused ones drawn, then the admitted entry, none in `TRIES`
@@ -144,7 +188,7 @@ def next (logs : Nat → List AOp) (es : List Entry) (d : Draw) :
   for _ in [0:TRIES] do
     let (d', e) := candidate logs es d
     d := d'
-    if admitted logs es e then return (d, drawn.push e, some e)
+    if taken logs es e then return (d, drawn.push e, some e)
     if drawn.size < REFUSALS then drawn := drawn.push e
   return (d, drawn, none)
 
@@ -241,10 +285,12 @@ def nowJson : Option Now → Json
 
 def stateJson (logs : Nat → List AOp) (es : List Entry) : Json :=
   let st := replay .closed logs es
+  let s := stand es
   Json.arr (((List.range ACCOUNTS).map fun a =>
     Json.arr #[nowJson (st.now a), toJson (place es a),
       match recipient logs es a with | some g => toJson g | none => Json.null]) ++
-    [toJson (kept logs es).total]).toArray
+    [toJson (admitted es), toJson (shaken .whole logs es),
+      toJson ((List.range ACCOUNTS).filter (s.fallen logs es))]).toArray
 
 def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
   for s in ← liftExcept j.getArr? do
@@ -258,7 +304,7 @@ def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
     let mut verdicts : Array Json := #[]
     let mut states := #[]
     for e in entries do
-      if admitted w es e then
+      if taken w es e then
         es := e :: es
         verdicts := verdicts.push "admitted"
         states := states.push (stateJson w es)
