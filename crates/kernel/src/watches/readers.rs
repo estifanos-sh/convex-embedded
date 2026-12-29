@@ -135,27 +135,27 @@ struct Counted {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-struct Positioned<'a>(&'a Arc<ReadWindow>);
+struct Unordered<T>(T);
 
-impl Ord for Positioned<'_> {
+impl<T> Ord for Unordered<T> {
     fn cmp(&self, _: &Self) -> Ordering {
         Ordering::Equal
     }
 }
 
-impl PartialOrd for Positioned<'_> {
+impl<T> PartialOrd for Unordered<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl PartialEq for Positioned<'_> {
+impl<T> PartialEq for Unordered<T> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
-impl Eq for Positioned<'_> {}
+impl<T> Eq for Unordered<T> {}
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -163,33 +163,29 @@ enum Entry<'a> {
     Table(&'a str),
     Whole(&'a str),
     WholeField(&'a str, &'a str),
-    Row(Role, &'a str, &'a Arc<str>),
-    Field(&'a str, &'a Arc<str>, &'a str),
+    Row(Role, &'a str, &'a Arc<str>, Unordered<&'a [u32]>),
     Point(&'a str, &'a str, &'a Arc<Match>, &'a Key),
-    Window(usize, Positioned<'a>),
+    Window(usize, Unordered<&'a Arc<ReadWindow>>),
 }
 
 impl ReadSet {
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn filings<'a>(&'a self, moved: &'a BTreeSet<&str>) -> impl Iterator<Item = Entry<'a>> {
+    fn filings<'a>(
+        &'a self,
+        moved: &'a BTreeMap<&str, Vec<u32>>,
+    ) -> impl Iterator<Item = Entry<'a>> {
         let mut read: Vec<&str> = tables(self).collect();
         read.sort_unstable();
         read.dedup();
-        let docs = move || {
-            self.docs
-                .iter()
-                .filter(|(table, _)| moved.contains(table.as_str()))
-        };
         let whole = self.whole.iter().flat_map(move |table| {
             named(self, table).map(move |field| Entry::WholeField(table, field))
         });
-        let rows = docs()
-            .flat_map(|(table, ids)| ids.iter().map(move |id| Entry::Row(Role::Read, table, id)));
-        let fields = docs().flat_map(move |(table, ids)| {
-            ids.iter().flat_map(move |id| {
-                named(self, table).map(move |field| Entry::Field(table, id, field))
-            })
-        });
+        let rows = (self.docs.iter())
+            .filter_map(move |(table, ids)| Some((table, ids, moved.get(table.as_str())?)))
+            .flat_map(|(table, ids, fields)| {
+                ids.iter()
+                    .map(move |id| Entry::Row(Role::Read, table, id, Unordered(fields.as_slice())))
+            });
         let points = self.points.iter().flat_map(|point| {
             point
                 .values
@@ -202,11 +198,12 @@ impl ReadSet {
             .chain(self.whole.iter().map(|table| Entry::Whole(table)))
             .chain(whole)
             .chain(rows)
-            .chain((self.unnamed.iter()).map(|id| Entry::Row(Role::Unnamed, "", id)))
-            .chain((self.paired.iter()).map(|id| Entry::Row(Role::Paired, "", id)))
-            .chain(fields)
+            .chain(
+                (self.unnamed.iter()).map(|id| Entry::Row(Role::Unnamed, "", id, Unordered(&[]))),
+            )
+            .chain((self.paired.iter()).map(|id| Entry::Row(Role::Paired, "", id, Unordered(&[]))))
             .chain(points)
-            .chain(windows.map(|(at, window)| Entry::Window(at, Positioned(window))))
+            .chain(windows.map(|(at, window)| Entry::Window(at, Unordered(window))))
     }
 }
 
@@ -248,13 +245,27 @@ impl Readers {
                     || named(old, table).ne(named(new, table))
             })
             .collect();
-        for side in sides(old.filings(&moved), new.filings(&moved), Ord::cmp) {
+        let [before, after] = [old, new].map(|reads| {
+            (moved.iter())
+                .map(|table| {
+                    let fields = named(reads, table).map(|field| self.field(field));
+                    (*table, fields.collect())
+                })
+                .collect::<BTreeMap<&str, Vec<u32>>>()
+        });
+        for side in sides(old.filings(&before), new.filings(&after), Ord::cmp) {
             match side {
                 Side::Gone(at) => self.unfile(reader, &at),
                 Side::Came(at) => self.file(reader, &at),
                 Side::Both(Entry::Window(at, was), Entry::Window(_, now)) if was.0 != now.0 => {
                     self.unfile(reader, &Entry::Window(at, was));
                     self.file(reader, &Entry::Window(at, now));
+                }
+                Side::Both(Entry::Row(role, _, id, was), Entry::Row(.., now)) if was.0 != now.0 => {
+                    self.records.with(id, |row| {
+                        row.unfile(was.0, role, reader);
+                        row.file(now.0, role, reader);
+                    });
                 }
                 Side::Both(..) => {}
             }
@@ -282,16 +293,14 @@ impl Readers {
                     .or_default()
                     .insert(reader);
             }
-            Entry::Row(role, _, id) => self.records.with(id, |row| row.hold(role, reader)),
-            Entry::Field(_, id, field) => {
-                let number = self.field(field);
-                self.records
-                    .with(id, |row| row.file(&[number], Role::Read, reader));
-            }
+            Entry::Row(role, _, id, Unordered(fields)) => self.records.with(id, |row| {
+                row.hold(role, reader);
+                row.file(fields, role, reader);
+            }),
             Entry::Point(table, field, residual, value) => {
                 self.add_point(reader, (table, field, residual), value);
             }
-            Entry::Window(at, Positioned(window)) => self.add_window(reader, at, window),
+            Entry::Window(at, Unordered(window)) => self.add_window(reader, at, window),
         }
     }
 
@@ -309,16 +318,14 @@ impl Readers {
                     self.whole_fields.remove(table);
                 }
             }
-            Entry::Row(role, _, id) => self.records.held(id, |row| row.drop(role, reader)),
-            Entry::Field(_, id, field) => {
-                let number = self.field(field);
-                self.records
-                    .held(id, |row| row.unfile(&[number], Role::Read, reader));
-            }
+            Entry::Row(role, _, id, Unordered(fields)) => self.records.held(id, |row| {
+                row.drop(role, reader);
+                row.unfile(fields, role, reader);
+            }),
             Entry::Point(table, field, residual, value) => {
                 self.delete_point(reader, (table, field, residual), value);
             }
-            Entry::Window(at, Positioned(window)) => self.delete_window(reader, at, window),
+            Entry::Window(at, Unordered(window)) => self.delete_window(reader, at, window),
         }
     }
 
