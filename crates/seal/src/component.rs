@@ -679,6 +679,7 @@ fn judged(
             place: *place,
             row: encoded(&mut |out| out.u32(at)),
         }));
+        put.extend(moves.written(at));
         let account = *moves.signer();
         let spoken = moves.spoken();
         audience.apply(moves);

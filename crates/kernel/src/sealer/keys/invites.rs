@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Entry, Kind, Name, Op, Public, Wrap};
+use seal::layout::{Kind, Name, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation, Log};
 use storage::{KeyringAttempt, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
+use super::run::Run;
 use super::{
     Fold, Found, Generation, Keys, Ringed, Tended, args, bytes_of, encoded, fixed, text, wrap_of,
 };
@@ -563,14 +564,20 @@ impl Keys {
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(None);
         };
-        if !self.admits(log, &anchor, Op::Anchor { seen: Vec::new() }) {
+        let recipient = invitation.holder()?.published().clone();
+        let tail = (log, audience.ring.entries.last());
+        let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
+        let invite = Op::Invite {
+            key,
+            recipient: recipient.clone(),
+        };
+        if !run.push(invite, None)? {
             return Ok(None);
         }
         let root = audience
             .ring
             .root()
             .ok_or(seal::SealError::Malformed("a root"))?;
-        let recipient = invitation.holder()?.published().clone();
         let escrow = match (log.key(), audience.opened.last_key_value()) {
             (Some((id, _)), Some((_, (newest, _)))) if newest.id() == id => {
                 self.counted.wrapped += 1;
@@ -583,12 +590,7 @@ impl Keys {
             .ring
             .tip()
             .ok_or(seal::SealError::Malformed("a tip"))?;
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(
-            &mut entries,
-            Some(&anchor),
-            vec![Op::Invite { key, recipient }],
-        )?;
+        let (entries, bytes) = run.signed();
         let mut registered = Object::with_capacity(2);
         registered.insert("token", text(token));
         if let Some((id, wrap)) = &escrow {
@@ -1193,6 +1195,13 @@ impl Keys {
             .cloned()
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let anchor = self.position(own)?;
+        let proof = entering.invitation.prove(&invite, own)?;
+        let tail = (log, audience.ring.entries.last());
+        let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
+        // docs/spec/sync/keys.yaml, Invited
+        if !run.push(Op::Invited { invite, proof }, None)? {
+            return Ok(Some(false));
+        }
         let wraps = match (
             log.key(),
             entering
@@ -1211,13 +1220,7 @@ impl Keys {
                 vec![Self::wrap_row(&id, Kind::Account, own, &public, &wrap)]
             }
         };
-        let proof = entering.invitation.prove(&invite, own)?;
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(
-            &mut entries,
-            Some(&anchor),
-            vec![Op::Invited { invite, proof }],
-        )?;
+        let (entries, bytes) = run.signed();
         let id = self.proposed(
             Ringed::Audience(&name),
             (&entries, bytes),

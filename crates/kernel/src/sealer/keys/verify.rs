@@ -940,39 +940,20 @@ impl Keys {
         if succeeds.root != *log.root() || log.digests().get(kept - 1) != Some(&succeeds.tip) {
             return;
         }
-        // docs/spec/sync/keys.yaml, Reappended
-        let verified = usize::try_from(log.length()).unwrap_or(usize::MAX);
-        let mut touched: BTreeMap<Digest, bool> = BTreeMap::new();
-        let mut keys = 0_u32;
-        for entry in audience
+        // docs/spec/sync/keys.yaml, Succeeded
+        let Some(prefix) = audience
             .ring
             .entries
-            .get(kept..verified)
-            .unwrap_or_default()
-        {
-            match &entry.body.op {
-                Op::Add { member, .. } if member.kind == Kind::Account => {
-                    touched.entry(member.key).or_insert(false);
-                }
-                Op::Invited { .. } => {
-                    let joiner = entry.body.anchor.as_ref().map(|anchor| anchor.account);
-                    if let Some(joiner) = joiner {
-                        touched.entry(joiner).or_insert(false);
-                    }
-                }
-                Op::Remove { member } if member.kind == Kind::Account => {
-                    touched.entry(member.key).or_insert(true);
-                }
-                Op::Key { .. } => keys = keys.saturating_add(1),
-                _ => {}
-            }
-        }
-        let member = |key: &Digest| {
-            touched.get(key).copied().unwrap_or_else(|| {
-                log.members()
-                    .any(|member| member.kind == Kind::Account && member.key == *key)
-            })
+            .get(..kept)
+            .and_then(|entries| seal::Audience::verify(entries, &*self.holdings).ok())
+        else {
+            return;
         };
+        let stood: BTreeSet<Digest> = prefix
+            .members()
+            .filter(|member| member.kind == Kind::Account)
+            .map(|member| member.key)
+            .collect();
         let Some(Op::Root {
             member: creator, ..
         }) = next.ring.entries.first().map(|entry| &entry.body.op)
@@ -981,16 +962,15 @@ impl Keys {
         };
         let own = self.account.as_ref().map(|account| account.root);
         let resolve: Resolve<'_> = &|_, row| Some(row.to_owned());
-        if !member(&creator.key)
+        if !stood.contains(&creator.key)
             || (own != Some(creator.key) && !self.trusted(name, log, &creator.key, resolve))
         {
             return;
         }
-        let derived = self.derived(audience, (log, kept), &touched, next, &creator.key);
-        let generations = log
+        let derived = self.derived(audience, (log, kept), stood, next, &creator.key);
+        let generations = prefix
             .newest()
-            .map_or_default(|newest| newest.saturating_add(1))
-            .saturating_sub(keys);
+            .map_or_default(|newest| newest.saturating_add(1));
         let (successions, base) = log.succession();
         let stated = successions
             .checked_add(1)
@@ -1040,16 +1020,10 @@ impl Keys {
         &self,
         audience: &Audience,
         (log, kept): (&Fold, usize),
-        touched: &BTreeMap<Digest, bool>,
+        stood: BTreeSet<Digest>,
         next: &Audience,
         creator: &Digest,
     ) -> Option<BTreeSet<Digest>> {
-        let member = |key: &Digest| {
-            touched.get(key).copied().unwrap_or_else(|| {
-                log.members()
-                    .any(|member| member.kind == Kind::Account && member.key == *key)
-            })
-        };
         let mut adds = BTreeSet::new();
         let added = next
             .ring
@@ -1059,7 +1033,7 @@ impl Keys {
             .all(|entry| match &entry.body.op {
                 Op::Add { member: added, .. } => {
                     adds.insert(added.key);
-                    member(&added.key)
+                    stood.contains(&added.key)
                 }
                 _ => true,
             });
@@ -1073,12 +1047,9 @@ impl Keys {
             .chain(audience.ring.apart())
             .filter_map(|signer| log.signs_for(&*self.holdings, signer))
             .collect();
-        let left: BTreeSet<Digest> = log
-            .members()
-            .filter(|each| each.kind == Kind::Account)
-            .map(|each| each.key)
-            .chain(touched.keys().copied())
-            .filter(|key| member(key) && key != creator && !adds.contains(key))
+        let left: BTreeSet<Digest> = stood
+            .into_iter()
+            .filter(|key| key != creator && !adds.contains(key))
             .collect();
         (added && left.is_subset(&apart)).then_some(left)
     }

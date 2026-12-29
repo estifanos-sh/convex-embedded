@@ -1,15 +1,14 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
-use crate::handlers::Appended;
 use crate::sealer::Seatings;
 
 use super::verify::awaited;
 
-use seal::Now;
+use seal::{Item, Now};
 
 use super::{
-    BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Hex, Holder, KEY_ID, Key,
-    KeyringOwed, KeyringProposed, KeyringWrap, Keys, Name, Object, Op, Owed, Proposed, Reheld,
+    BTreeMap, BTreeSet, Claim, Debt, Digest, Entry, Filed, Fold, Generation, Hex, Holder, KEY_ID,
+    Key, KeyringOwed, KeyringProposed, KeyringWrap, Keys, Name, Object, Op, Owed, Proposed, Reheld,
     Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
     settled, staging, text, wrap_of,
 };
@@ -342,16 +341,19 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Borne, Paged
-    pub(super) fn cut(&mut self, root: &Digest, mut entries: Vec<Vec<u8>>, heads: usize) -> u64 {
-        let mut adds = entries.split_off(heads.min(entries.len())).into_iter();
+    pub(super) fn cut(
+        &mut self,
+        root: &Digest,
+        mut entries: Vec<Vec<u8>>,
+        (heads, adds): (usize, Vec<usize>),
+    ) -> u64 {
+        let mut rest = entries.split_off(heads.min(entries.len())).into_iter();
         let mut appended = self.append(None, None, entries, Vec::new(), Vec::new());
-        loop {
-            let page: Vec<Vec<u8>> = adds.by_ref().take(Appended::Page.rows()).collect();
-            if page.is_empty() {
-                return appended;
-            }
+        for len in adds {
+            let page = rest.by_ref().take(len).collect();
             appended = self.append(Some(root), None, page, Vec::new(), Vec::new());
         }
+        appended
     }
 
     /// docs/spec/sync/keys.yaml, Paged
@@ -360,29 +362,27 @@ impl Keys {
         root: &Digest,
         id: &[u8; KEY_ID],
         mut entries: Vec<Vec<u8>>,
-        (wraps, tail): (Vec<(Digest, Value)>, usize),
+        claims: Vec<(Claim, Value)>,
+        (removes, claimed): Plan,
     ) -> (u64, Vec<(u64, Filed)>) {
-        let (per, held) = (Appended::Staged.rows(), Appended::Key.rows());
-        let ahead: Vec<Vec<u8>> = entries
-            .drain(..entries.len().saturating_sub(held))
-            .collect();
-        for removes in ahead.chunks(Appended::Page.rows()) {
-            self.append(Some(root), None, removes.to_vec(), Vec::new(), Vec::new());
+        for len in removes {
+            let page = entries.drain(..len.min(entries.len())).collect();
+            self.append(Some(root), None, page, Vec::new(), Vec::new());
         }
-        let staged = wraps
-            .len()
-            .saturating_sub(held.saturating_sub(entries.len()).max(tail));
         let stage = (Hex::encode(id), Hex::encode(&self.device.key()));
-        let mut pages = Vec::with_capacity(staged.div_ceil(per));
-        let mut wraps = wraps.into_iter();
-        for at in (0..staged).step_by(per) {
-            let (wrapped, wraps): (Vec<Digest>, Vec<Value>) =
-                wraps.by_ref().take(per.min(staged - at)).unzip();
-            let page = staging(root, &stage, wraps, Vec::new());
-            pages.push((self.sent(page), wrapped));
+        let staged = claimed.len().saturating_sub(1);
+        let mut pages = Vec::with_capacity(staged);
+        let mut claims = claims.into_iter();
+        for len in claimed.into_iter().take(staged) {
+            let (accounts, page): (Vec<Digest>, Vec<(Claim, Value)>) = claims
+                .by_ref()
+                .take(len)
+                .map(|row| (*row.0.account(), row))
+                .unzip();
+            let page = staging(root, &stage, page, Vec::new());
+            pages.push((self.sent(page), accounts));
         }
-        let wraps = wraps.map(|(_, row)| row).collect();
-        let call = staging(root, &stage, wraps, entries);
+        let call = staging(root, &stage, claims.collect(), entries);
         (self.sent(call), pages)
     }
 
@@ -1011,5 +1011,28 @@ impl Ledger {
 
     pub(super) fn len(&self) -> usize {
         self.debts.len()
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Paged
+pub(super) type Plan = (Vec<usize>, Vec<usize>);
+
+/// docs/spec/sync/keys.yaml, Paged
+pub(super) fn planned(
+    folds: (Option<&Fold>, Option<&Fold>),
+    own: &Digest,
+    removes: &[&Op],
+    claims: &[Claim],
+    key: &Op,
+) -> Plan {
+    let ahead = removes.iter().copied().map(Item::Entry);
+    let claimed = claims.iter().map(Item::Claim).chain([Item::Entry(key)]);
+    if seal::pages(folds, own, ahead.clone().chain(claimed.clone())).len() == 1 {
+        (Vec::new(), vec![claims.len() + 1])
+    } else {
+        (
+            seal::pages(folds, own, ahead),
+            seal::pages(folds, own, claimed),
+        )
     }
 }

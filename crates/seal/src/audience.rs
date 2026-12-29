@@ -89,7 +89,7 @@ const REACH: usize = (Limits::INDEX_RANGES - CALL - ADD - NODE) / (2 * NODE);
 
 /// docs/spec/sync/keys.yaml, Paged
 #[derive(Clone, Copy)]
-pub enum Sent<'a> {
+pub enum Item<'a> {
     Entry(&'a Op),
     Claim(&'a Claim),
 }
@@ -232,6 +232,8 @@ struct Whole {
     fell: BTreeMap<u32, u32>,
     /// docs/spec/sync/keys.yaml, Anchored
     dropped: BTreeMap<Digest, u32>,
+    /// docs/spec/sync/keys.yaml, Anchored
+    before: BTreeMap<Digest, u32>,
     removals: BTreeMap<Digest, u32>,
     /// docs/spec/sync/keys.yaml, Generation
     removing: BTreeSet<Digest>,
@@ -812,7 +814,6 @@ impl Audience {
             places.push((account, seen.length));
             if let Ok(log) = read(held, &account, &seen) {
                 log.recipient_at(seen.length);
-                log.tenure(&entry.body.signer, seen.length);
             }
             self.after(&account, &[], &none);
         }
@@ -890,7 +891,7 @@ impl Audience {
             let Some(log) = held.account(&account) else {
                 continue;
             };
-            if to <= place || !log.severed(place, to) || !self.had(&account) {
+            if place == 0 || to <= place || !log.severed(place, to) || !self.had(&account) {
                 continue;
             }
             fallen.push((account, to));
@@ -1103,6 +1104,78 @@ impl Audience {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Paged
+pub fn pages<'a>(
+    (fold, prior): (Option<&Audience>, Option<&Audience>),
+    signer: &Digest,
+    rows: impl IntoIterator<Item = Item<'a>>,
+) -> Vec<usize> {
+    let mut walked = BTreeSet::new();
+    let (mut pages, mut total): (Vec<usize>, usize) = (Vec::new(), 0);
+    for sent in rows {
+        let mut next = total + ranges((fold, prior), sent, &mut walked);
+        if pages.is_empty() || next > Limits::INDEX_RANGES {
+            walked.clear();
+            next = CALL
+                + NODE
+                + walk(fold, signer, &mut walked)
+                + ranges((fold, prior), sent, &mut walked);
+            pages.push(0);
+        }
+        total = next;
+        if let Some(page) = pages.last_mut() {
+            *page += 1;
+        }
+    }
+    pages
+}
+
+/// docs/spec/sync/keys.yaml, Paged
+type Walked = BTreeSet<(usize, u32)>;
+
+/// docs/spec/sync/keys.yaml, Paged
+fn walk(of: Option<&Audience>, account: &Digest, walked: &mut Walked) -> usize {
+    of.and_then(|of| Some((of, of.word(account)?)))
+        .map_or_default(|(of, word)| {
+            let log = std::ptr::from_ref(of).addr();
+            of.path(word.rests)
+                .filter(|(at, _)| walked.insert((log, *at)))
+                .count()
+                * NODE
+        })
+}
+
+/// docs/spec/sync/keys.yaml, Paged
+fn ranges(
+    (fold, prior): (Option<&Audience>, Option<&Audience>),
+    sent: Item<'_>,
+    walked: &mut Walked,
+) -> usize {
+    match sent {
+        Item::Entry(Op::Add { member, .. }) => match prior {
+            Some(old) => ADD + 2 + walk(Some(old), &member.key, walked),
+            None => ADD + walk(fold, &member.key, walked),
+        },
+        Item::Entry(Op::Remove { member }) if fold.is_some_and(|fold| fold.chose(&member.key)) => {
+            1 + walk(fold, &member.key, walked)
+        }
+        Item::Entry(Op::Remove { .. }) => 1,
+        Item::Entry(Op::Anchor { seen }) => {
+            1 + seen
+                .iter()
+                .map(|each| ADD + 1 + walk(fold, &each.account, walked))
+                .sum::<usize>()
+        }
+        Item::Entry(_) => 2,
+        Item::Claim(Claim::Left(_)) => NODE,
+        Item::Claim(claim) => {
+            let account = claim.account();
+            let known = fold.filter(|fold| fold.kind(account).is_some());
+            2 + walk(known.or(prior), account, walked)
+        }
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Trusted
 fn based(member: Digest, by: Digest, via: &[Digest]) -> Vec<Digest> {
     let mut basis: Vec<Digest> = via
@@ -1218,7 +1291,10 @@ impl Audience {
                 public,
                 link,
             } => {
-                self.keep(|whole| whole.removing.clear());
+                self.keep(|whole| {
+                    whole.removing.clear();
+                    whole.before.clear();
+                });
                 self.chain.push(id, name, &public, link);
             }
             Said::Succeeds(succession) => self.succeeds = Some(succession),
@@ -1251,9 +1327,13 @@ impl Audience {
         for (account, named) in places {
             let member = self.member(&account);
             let standing = self.standing(account);
-            if named.0.length > standing.place() {
+            let place = standing.place();
+            if named.0.length > place {
                 let recipient = named.1;
                 standing.at = Some(named);
+                self.keep(|whole| {
+                    whole.before.entry(account).or_insert(place);
+                });
                 if member {
                     self.keep(|whole| {
                         whole
@@ -1449,50 +1529,23 @@ impl Audience {
         self.shaken
     }
 
-    /// docs/spec/sync/keys.yaml, Paged
-    pub fn reads<'a>(
-        &'a self,
-        prior: Option<&'a Self>,
-        signer: &Digest,
-        call: impl IntoIterator<Item = Sent<'a>> + 'a,
-    ) -> impl Iterator<Item = usize> + 'a {
-        let mut walked = BTreeSet::new();
-        let mut walk = move |of: &Self, account: &Digest| {
-            let log = std::ptr::from_ref(of).addr();
-            of.word(account).map_or_default(|word| {
-                of.path(word.rests)
-                    .filter(|(at, _)| walked.insert((log, *at)))
-                    .count()
-                    * NODE
-            })
-        };
-        let start = CALL + walk(self, signer);
-        call.into_iter().scan(start, move |total, sent| {
-            *total += match sent {
-                Sent::Entry(Op::Add { member, .. }) => match prior.filter(|_| self.heir()) {
-                    Some(old) => ADD + 2 + walk(old, &member.key),
-                    None => ADD + walk(self, &member.key),
-                },
-                Sent::Entry(Op::Remove { member }) if self.chose(&member.key) => {
-                    1 + walk(self, &member.key)
-                }
-                Sent::Entry(Op::Remove { .. }) => 1,
-                Sent::Entry(Op::Anchor { seen }) => {
-                    1 + seen
-                        .iter()
-                        .map(|each| ADD + 1 + walk(self, &each.account))
-                        .sum::<usize>()
-                }
-                Sent::Entry(_) => 2,
-                Sent::Claim(Claim::Left(_)) => NODE,
-                Sent::Claim(claim) => 2 + walk(self, claim.account()),
-            };
-            Some(*total)
-        })
+    /// docs/spec/sync/keys.yaml, Staged
+    #[must_use]
+    pub fn rests(&self, account: &Digest) -> Option<u32> {
+        Some(self.word(account)?.rests)
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub fn place_at_key(&self, account: &Digest) -> u32 {
+        self.whole()
+            .and_then(|whole| whole.before.get(account).copied())
+            .unwrap_or_else(|| self.place(account))
     }
 
     /// docs/spec/sync/keys.yaml, Staged, Succeeded
-    pub(crate) fn admits(&self, account: &Digest) -> bool {
+    #[must_use]
+    pub fn admits(&self, account: &Digest) -> bool {
         self.stand(account).is_some_and(|standing| {
             standing.kind == Kind::Account
                 && standing

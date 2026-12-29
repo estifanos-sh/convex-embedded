@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use storage::StorageError;
 
 use super::{
-    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Fold, Found,
+    Account, Anchor, Audience, BTreeMap, Claim, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, KEY_ID, Key, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member,
     Name, Object, Op, Ordered, Owed, Resolve, Ring, Rooted, Rooter, Seen, Signed, Successor,
     Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_name, owing,
@@ -16,6 +16,9 @@ use super::{
 type Rootings = BTreeMap<((String, String), bool), Vec<(Grantee, Owed)>>;
 /// docs/spec/sync/keys.yaml, Borne
 type Carriers = BTreeMap<(String, String), (String, String)>;
+
+/// docs/spec/sync/keys.yaml, Staged
+type Claimed = (Vec<(Claim, Value)>, Option<KeyringWrap>);
 
 /// docs/spec/sync/keys.yaml, Borne
 pub(crate) enum Barred {
@@ -93,6 +96,51 @@ impl Keys {
         Value::Object(row)
     }
 
+    /// docs/spec/sync/keys.yaml, Staged
+    pub(super) fn claim_rows(
+        &mut self,
+        entropy: &mut Entropy,
+        (root, key): (Digest, &Key),
+        claims: Vec<Claim>,
+        kept: &mut BTreeMap<Digest, ([u8; 32], Value)>,
+    ) -> Result<Claimed, seal::SealError> {
+        let own = self.account.as_ref().map(|account| account.root);
+        let (id, mut own_wrap) = (*key.id(), None);
+        let mut rows = Vec::with_capacity(claims.len());
+        for claim in claims {
+            let row = match claim {
+                Claim::Wrap(member, recipient) => {
+                    if let Some((_, row)) = kept.get(&member) {
+                        row.clone()
+                    } else {
+                        let public = self.holdings.public(&member, &recipient)?;
+                        let wrap = seal::wrap(entropy, &root, &public, key)?;
+                        self.counted.wrapped += 1;
+                        if Some(member) == own {
+                            own_wrap = Some(Self::keyring_wrap(root, id, member, recipient, &wrap));
+                        }
+                        let row = Self::wrap_row(&id, Kind::Account, &member, &recipient, &wrap);
+                        kept.insert(member, (recipient, row.clone()));
+                        row
+                    }
+                }
+                Claim::Mark(member) => Self::claim_row(&id, &member, "mark"),
+                Claim::Left(member) => Self::claim_row(&id, &member, "left"),
+            };
+            rows.push((claim, row));
+        }
+        Ok((rows, own_wrap))
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    fn claim_row(id: &[u8; KEY_ID], member: &[u8; 32], claim: &str) -> Value {
+        let mut row = Object::with_capacity(3);
+        row.insert("key", text(&Hex::encode(id)));
+        row.insert("member", text(&Hex::encode(member)));
+        row.insert("claim", text(claim));
+        Value::Object(row)
+    }
+
     /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn signed(
         &self,
@@ -100,37 +148,17 @@ impl Keys {
         anchor: Option<&Anchor>,
         ops: Vec<Op>,
     ) -> Result<Vec<Vec<u8>>, seal::SealError> {
-        self.carried(
-            entries,
-            anchor,
-            ops.into_iter().map(|op| (op, None)).collect(),
-        )
-    }
-
-    /// docs/spec/sync/keys.yaml, Reappended
-    pub(super) fn carried(
-        &self,
-        entries: &mut Vec<Entry>,
-        anchor: Option<&Anchor>,
-        ops: Vec<(Op, Option<Seen>)>,
-    ) -> Result<Vec<Vec<u8>>, seal::SealError> {
         let mut out = Vec::with_capacity(ops.len());
-        for (op, from) in ops {
+        for op in ops {
             let prev = match entries.last() {
                 Some(last) => last.digest()?,
                 None => [0; 32],
             };
-            let entry = Entry::reappended(&self.device, prev, anchor.cloned(), op, from)?;
+            let entry = Entry::signed(&self.device, prev, anchor.cloned(), op)?;
             out.push(encoded(&entry, Entry::encode));
             entries.push(entry);
         }
         Ok(out)
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
-    pub(super) fn admits(&self, log: &Fold, anchor: &Anchor, op: Op) -> bool {
-        Entry::signed(&self.device, *log.tip(), Some(anchor.clone()), op)
-            .is_ok_and(|probe| log.judge(&probe, &*self.holdings).is_ok())
     }
 
     /// docs/spec/sync/keys.yaml, Anchored

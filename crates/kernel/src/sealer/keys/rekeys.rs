@@ -2,13 +2,21 @@
 
 use seal::Now;
 
-use crate::handlers::Appended;
-
+use super::owed::planned;
+use super::run::Run;
 use super::{
-    Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Fold, Generation, Grantee,
-    KEY_ID, Key, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Ringed, Seen, Value, keyed,
-    ordinal,
+    Account, Anchor, BTreeMap, BTreeSet, Claim, Digest, Draft, Entropy, Entry, Fold, Generation,
+    Grantee, KEY_ID, Key, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Ringed, Seen,
+    Value, keyed, ordinal,
 };
+
+/// docs/spec/sync/keys.yaml, Removed
+fn removal(log: &Fold, key: Digest) -> Op {
+    let kind = log.kind(&key).unwrap_or(Kind::Account);
+    Op::Remove {
+        member: Member { kind, key },
+    }
+}
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Added, Sealer
@@ -49,7 +57,9 @@ impl Keys {
             via,
             public: None,
         };
-        if !self.admits(log, &anchor, op.clone()) {
+        let tail = (log, audience.ring.entries.last());
+        let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
+        if !run.push(op, None)? {
             return Ok(false);
         }
         // docs/spec/sync/keys.yaml, Generation
@@ -69,8 +79,7 @@ impl Keys {
             }
             _ => None,
         };
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), vec![op])?;
+        let (entries, bytes) = run.signed();
         let wraps: Vec<_> = wrap
             .iter()
             .map(|(id, wrap)| Self::wrap_row(id, Kind::Account, &member.0, &member.1, wrap))
@@ -213,20 +222,17 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account log"))?
             .root;
         let anchor = self.position(&own)?;
-        if !self.admits(log, &anchor, Op::Anchor { seen: Vec::new() }) {
-            return Ok(false);
+        let tail = (log, audience.ring.entries.last());
+        let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
+        // docs/spec/sync/keys.yaml, Anchored
+        let mut removed = removed.to_vec();
+        removed.sort_by_key(|key| *key == own);
+        for key in removed {
+            if !run.push(removal(log, key), None)? {
+                return Ok(false);
+            }
         }
-        let ops: Vec<Op> = removed
-            .iter()
-            .map(|key| Op::Remove {
-                member: Member {
-                    kind: log.kind(key).unwrap_or(Kind::Account),
-                    key: *key,
-                },
-            })
-            .collect();
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), ops)?;
+        let (entries, bytes) = run.signed();
         self.proposed(
             Ringed::Audience(name),
             (&entries, bytes),
@@ -275,7 +281,7 @@ impl Keys {
         let anchor = self.position(&own)?;
         // docs/spec/sync/keys.yaml, Anchored, Generation
         let mut current: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
-        let mut moving: BTreeMap<Digest, ([u8; 32], Seen)> = BTreeMap::new();
+        let mut moving: Vec<Anchor> = Vec::new();
         for member in log
             .members()
             .filter(|member| member.kind == Kind::Account && !removed.contains(&member.key))
@@ -289,7 +295,7 @@ impl Keys {
                 return Ok(false);
             }
             let account = self.holdings.accounts.get(&member.key);
-            let (Some((_, public)), Some(newest)) = (
+            let (Some(_), Some(newest)) = (
                 account.and_then(|account| account.key()),
                 account.and_then(seal::Log::seen),
             ) else {
@@ -299,45 +305,22 @@ impl Keys {
                 .latest_recipient(&member.key)
                 .ok_or(seal::SealError::Malformed("a member's recipient"))?;
             current.insert(member.key, placed);
-            if member.key == own || newest.length > log.place(&member.key) {
-                moving.insert(member.key, (*public, newest));
+            if member.key != own && newest.length > log.place(&member.key) {
+                moving.push(Anchor {
+                    account: member.key,
+                    length: newest.length,
+                    tip: newest.tip,
+                });
             }
         }
-        let places = |moving: &BTreeMap<Digest, ([u8; 32], Seen)>| {
-            std::iter::once((own, anchor.length))
-                .chain(
-                    moving
-                        .iter()
-                        .map(|(member, (_, seen))| (*member, seen.length)),
-                )
-                .collect::<Vec<(Digest, u32)>>()
-        };
-        let dropped = log.drops(&*self.holdings, &places(&moving));
-        moving.retain(|member, _| !dropped.contains(member));
-        let out = log.drops(&*self.holdings, &places(&moving));
-        current.retain(|member, _| !out.contains(member));
-        for (member, (public, _)) in &moving {
-            if let Some(to) = current.get_mut(member) {
-                *to = *public;
-            }
-        }
-        let seen: Vec<Anchor> = moving
-            .iter()
-            .filter(|(member, _)| **member != own)
-            .map(|(member, (_, seen))| Anchor {
-                account: *member,
-                length: seen.length,
-                tip: seen.tip,
-            })
-            .collect();
         // docs/spec/sync/keys.yaml, Anchored
-        if !self.admits(log, &anchor, Op::Anchor { seen: seen.clone() }) {
-            return Ok(false);
-        }
-        // docs/spec/sync/keys.yaml, Generation, Paged
-        let anchors = !seen.is_empty() || removed.is_empty() && anchor.length > log.place(&own);
-        if anchors && removed.len() + 1 + current.len() >= Appended::Key.rows() {
-            return self.anchor_only(name, &own, seen);
+        let places: Vec<(Digest, u32)> = std::iter::once((own, anchor.length))
+            .chain(moving.iter().map(|each| (each.account, each.length)))
+            .collect();
+        let dropped = log.drops(&*self.holdings, &places);
+        moving.retain(|each| !dropped.contains(&each.account));
+        if !moving.is_empty() || anchor.length > log.place(&own) {
+            return self.anchor_only(name, &own, moving);
         }
         let older_id = *older.id();
         let kept = audience
@@ -361,40 +344,67 @@ impl Keys {
             ),
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };
-        let mut ops: Vec<(Op, Option<Seen>)> = anchors
-            .then_some((Op::Anchor { seen }, None))
-            .into_iter()
-            .collect();
-        ops.extend(removed.iter().map(|key| {
-            let member = Member {
-                kind: log.kind(key).unwrap_or(Kind::Account),
-                key: *key,
-            };
-            (Op::Remove { member }, None)
-        }));
+        let key_op = Op::Key {
+            id,
+            recipient: public,
+            prev: Some(link),
+        };
+        let mut run = Run::new(
+            &self.device,
+            &*self.holdings,
+            (log, audience.ring.entries.last()),
+            anchor,
+        );
+        for key in removed {
+            if !run.push(removal(log, *key), None)? {
+                return Ok(false);
+            }
+        }
+        if !run.push(key_op.clone(), from)? {
+            return Ok(false);
+        }
         // docs/spec/sync/keys.yaml, Invited
         let escrowed: Vec<(Digest, Public)> = if removed.is_empty() {
             log.escrows(&*self.holdings)
-                .filter(|(invite, _)| log.inviter(invite).is_none_or(|by| !out.contains(by)))
                 .filter_map(|(invite, recipient)| Some((*invite, log.public(recipient)?.clone())))
                 .collect()
         } else {
             Vec::new()
         };
-        ops.push((
-            Op::Key {
-                id,
-                recipient: public,
-                prev: Some(link),
-            },
-            from,
-        ));
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.carried(&mut entries, Some(&anchor), ops)?;
+        // docs/spec/sync/keys.yaml, Staged
+        let mut marks: Vec<Digest> = audience
+            .ring
+            .named
+            .iter()
+            .copied()
+            .filter(|member| log.fallen(member) && !removed.contains(member))
+            .collect();
+        marks.sort_by_key(|member| log.rests(member));
+        let mut members: Vec<(Digest, [u8; 32])> = current.into_iter().collect();
+        members.sort_by_key(|(member, _)| log.rests(member));
+        let filed = kept.map(|kept| &kept.filed);
+        let claims: Vec<Claim> = marks
+            .into_iter()
+            .map(Claim::Mark)
+            .chain(
+                members
+                    .into_iter()
+                    .map(|(member, recipient)| Claim::Wrap(member, recipient)),
+            )
+            .filter(|claim| filed.is_none_or(|filed| !filed.contains(claim.account())))
+            .collect();
+        let (entries, bytes) = run.signed();
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("a fresh generation"))?
             .digest()?;
+        let removals: Vec<&Op> = entries
+            .iter()
+            .skip(1)
+            .map(|entry| &entry.body.op)
+            .take(removed.len())
+            .collect();
+        let plan = planned((Some(log), None), &own, &removals, &claims, &key_op);
         let kept = self
             .audiences
             .get_mut(name)
@@ -410,31 +420,15 @@ impl Keys {
             (None, Some(kept)) => kept,
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };
-        let mut wraps = Vec::with_capacity(current.len());
-        for (&member, recipient) in &current {
-            if staging.filed.contains(&member) {
-                continue;
-            }
-            if let Some((_, row)) = staging.wraps.get(&member) {
-                wraps.push((member, row.clone()));
-                continue;
-            }
-            let public = self.holdings.public(&member, recipient)?;
-            let wrap = seal::wrap(entropy, &root, &public, &staging.key)?;
-            self.counted.wrapped += 1;
-            if member == own {
-                staging.own = Some(Self::keyring_wrap(root, id, own, *recipient, &wrap));
-            }
-            let row = Self::wrap_row(&id, Kind::Account, &member, recipient, &wrap);
-            staging.wraps.insert(member, (*recipient, row.clone()));
-            wraps.push((member, row));
-        }
+        let (rows, drawn) =
+            self.claim_rows(entropy, (root, &staging.key), claims, &mut staging.wraps)?;
+        staging.own = drawn.or_else(|| staging.own.take());
         let stored = keyed(&bytes);
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let escrows = self.escrows(entropy, &root, &escrowed, &staging.key)?;
         // docs/spec/sync/keys.yaml, Staged, Paged
         let first = self.appended + 1;
-        let (appended, pages) = self.paged(&root, &id, bytes, (wraps, 0));
+        let (appended, pages) = self.paged(&root, &id, bytes, rows, plan);
         if !escrows.is_empty() {
             self.counted.rooting += 1;
             let at = self.appends.partition_point(|each| each.id < appended);
@@ -527,13 +521,18 @@ impl Keys {
             .iter()
             .filter_map(|(name, audience)| {
                 let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
-                (u64::from(log.place(&own)) < dismissal
+                let keyed = matches!(named, Name::Row { keyed: true, .. });
+                // docs/spec/sync/keys.yaml, Anchored
+                let at = if keyed {
+                    log.place_at_key(&own)
+                } else {
+                    log.place(&own)
+                };
+                (at > 0
+                    && u64::from(at) < dismissal
                     && audience.ring.settled(log.length())
                     && log.rooted(named, &own).is_ok())
-                .then(|| {
-                    let keyed = matches!(named, Name::Row { keyed: true, .. });
-                    (name.clone(), keyed)
-                })
+                .then(|| (name.clone(), keyed))
             })
             .collect();
         let mut moved = false;
@@ -562,12 +561,12 @@ impl Keys {
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(false);
         };
-        let op = Op::Anchor { seen };
-        if !self.admits(log, &anchor, op.clone()) {
+        let tail = (log, audience.ring.entries.last());
+        let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
+        if !run.push(Op::Anchor { seen }, None)? {
             return Ok(false);
         }
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), vec![op])?;
+        let (entries, bytes) = run.signed();
         self.proposed(
             Ringed::Audience(name),
             (&entries, bytes),

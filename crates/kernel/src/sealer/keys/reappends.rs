@@ -1,7 +1,8 @@
 //! docs/spec/sync/keys.yaml, Reappended
 
+use super::run::Run;
 use super::{
-    Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, Fold, Generation, Keys, Kind, Member, Op,
+    Audience, BTreeMap, BTreeSet, Digest, Entropy, Fold, Generation, Keys, Kind, Member, Op,
     Ringed, Seen,
 };
 
@@ -119,9 +120,6 @@ impl Keys {
             return Ok(false);
         };
         let anchor = self.position(&own)?;
-        if !self.admits(log, &anchor, Op::Anchor { seen: Vec::new() }) {
-            return Ok(false);
-        }
         let root = audience
             .ring
             .root()
@@ -141,7 +139,9 @@ impl Keys {
             })
             .collect();
         let mut moved: BTreeMap<Digest, bool> = BTreeMap::new();
-        let mut run: Vec<(Op, Seen)> = Vec::new();
+        let tail = (log, audience.ring.entries.last());
+        let mut run = Run::new(&self.device, &*self.holdings, tail, anchor.clone());
+        let mut count = 0_u64;
         let mut wrapped: Vec<Digest> = Vec::new();
         let mut dropped = [0_u64; Dropped::COUNT];
         let mut keyed = None;
@@ -247,6 +247,17 @@ impl Keys {
                 Op::Key { .. } => Err(Some(Dropped::Rotated)),
                 _ => Err(Some(Dropped::Kind)),
             };
+            // docs/spec/sync/keys.yaml, Anchored
+            let step = match step {
+                Ok((op, wrap)) if run.push(op.clone(), Some(from.clone()))? => Ok((op, wrap)),
+                Ok(_) => {
+                    if run.is_empty() {
+                        run = Run::new(&self.device, &*self.holdings, tail, anchor.clone());
+                    }
+                    Err(Some(Dropped::Signer))
+                }
+                Err(why) => Err(why),
+            };
             match step {
                 Ok((op, wrap)) => {
                     match &op {
@@ -255,7 +266,7 @@ impl Keys {
                         _ => None,
                     };
                     wrapped.extend(wrap);
-                    run.push((op, from));
+                    count += 1;
                 }
                 // docs/spec/sync/sealer.yaml, Counted
                 Err(_) if !run.is_empty() => break,
@@ -296,13 +307,7 @@ impl Keys {
             self.counted.wrapped += 1;
             wraps.push(Self::wrap_row(&id, Kind::Account, member, recipient, &wrap));
         }
-        let count = u64::try_from(run.len()).unwrap_or(u64::MAX);
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.carried(
-            &mut entries,
-            Some(&anchor),
-            run.into_iter().map(|(op, from)| (op, Some(from))).collect(),
-        )?;
+        let (entries, bytes) = run.signed();
         self.proposed(
             Ringed::Audience(name),
             (&entries, bytes),

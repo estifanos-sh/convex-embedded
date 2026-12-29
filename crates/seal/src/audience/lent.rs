@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use value::{Reader, Refusal as Unread, Writer};
 
-use super::{Audience, Invite, Kept, Node, Row, Signer, Stance, Stand, Word};
+use super::{Audience, Invite, Kept, Moves, Node, Row, Signer, Stance, Stand, Word};
 use crate::SealError;
 use crate::component::{Head, Lent, Put, Ref, encoded, row as decoded};
 use crate::layout::{Entry, Kind, Seen};
@@ -103,14 +103,7 @@ impl Audience {
     pub(crate) fn written(&self, lent: &Lent) -> Vec<Put> {
         let held: BTreeMap<Ref, &[u8]> = lent
             .fold()
-            .filter_map(|(row, bytes)| match row {
-                Row::Member(_) | Row::Invite(_) => Some((Ref::Fold(*row), bytes)),
-                Row::Node(_) | Row::Signed(..) => {
-                    let (at, _) = decoded(bytes, decode_node).ok()?;
-                    Some((Ref::Fold(Row::Node(at)), bytes))
-                }
-                Row::SignedBy(_) | Row::Id(_) | Row::Name(_) => None,
-            })
+            .map(|(row, bytes)| (Ref::Fold(*row), bytes))
             .collect();
         let moved = |row: Row, bytes: &[u8]| held.get(&Ref::Fold(row)).copied() != Some(bytes);
         let mut put = Vec::new();
@@ -123,18 +116,6 @@ impl Audience {
                 });
             }
         }
-        for (at, node) in &self.nodes {
-            let row = encoded(&mut |out| encode_node((*at, node), out));
-            if moved(Row::Node(*at), &row) {
-                put.push(Put::Node {
-                    at: *at,
-                    account: node.by.account,
-                    device: node.by.device,
-                    rests: node.rests,
-                    row,
-                });
-            }
-        }
         for (entry, invite) in &self.invites {
             let row = encoded(&mut |out| encode_invite(invite, out));
             if moved(Row::Invite(*entry), &row) {
@@ -142,6 +123,19 @@ impl Audience {
             }
         }
         put
+    }
+}
+
+impl Moves {
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(crate) fn written(&self, at: u32) -> Option<Put> {
+        self.node.as_ref().map(|node| Put::Node {
+            at,
+            account: node.by.account,
+            device: node.by.device,
+            rests: node.rests,
+            row: encoded(&mut |out| encode_node((at, node), out)),
+        })
     }
 }
 

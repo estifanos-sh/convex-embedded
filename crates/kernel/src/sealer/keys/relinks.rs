@@ -1,10 +1,16 @@
 //! docs/spec/sync/keys.yaml, Linked, Succeeded
 
+use seal::Item;
+
+use super::owed::planned;
 use super::{
-    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Key,
+    Account, BTreeMap, BTreeSet, Claim, Code, Digest, Entropy, Entry, Generation, Grantee, Key,
     KeyringEntry, Keys, Kind, Member, Name, Op, Owed, Ringed, Rooted, Rooter, Successor, Value,
     audience_name,
 };
+
+/// docs/spec/sync/keys.yaml, Succeeded
+type Heir = (Op, BTreeMap<Digest, Vec<Digest>>, Vec<Digest>);
 
 /// docs/spec/sync/keys.yaml, Linked
 pub(crate) struct Shown {
@@ -183,7 +189,11 @@ impl Keys {
                 successions: successions.saturating_add(1),
                 generations: base.saturating_add(generations),
             };
-            successors.push(((name.clone(), keyed), members, (succeeds, bases)));
+            let left: Vec<Digest> = apart
+                .into_iter()
+                .filter(|account| log.admits(account))
+                .collect();
+            successors.push(((name.clone(), keyed), members, (succeeds, bases, left)));
         }
         let moved = !successors.is_empty();
         for ((name, keyed), members, succeeds) in successors {
@@ -249,7 +259,7 @@ impl Keys {
         account: Digest,
         members: &[(Digest, [u8; 32])],
         owed: Vec<Owed>,
-        succeeds: Option<(Op, BTreeMap<Digest, Vec<Digest>>)>,
+        succeeds: Option<Heir>,
     ) -> Result<Option<Digest>, seal::SealError> {
         let Some((own_public, own)) = self
             .holdings
@@ -278,8 +288,9 @@ impl Keys {
         }];
         // docs/spec/sync/keys.yaml, Borne
         let heads = 1 + usize::from(succeeds.is_some());
-        let (succeeds, bases) = succeeds.unzip();
-        let bases = bases.unwrap_or_default();
+        let (succeeds, bases, left) =
+            succeeds.map_or_default(|(succeeds, bases, left)| (Some(succeeds), bases, left));
+        let successor = succeeds.is_some();
         ops.extend(succeeds);
         for root in joined.keys().filter(|root| **root != own) {
             ops.push(Op::Add {
@@ -292,6 +303,29 @@ impl Keys {
                 public: None,
             });
         }
+        // docs/spec/sync/keys.yaml, Succeeded
+        let prior = self
+            .audiences
+            .get(name)
+            .filter(|_| successor)
+            .and_then(|audience| Some((audience.ring.log.as_ref()?, &audience.ring.named)));
+        let mut marks: Vec<Digest> = prior
+            .into_iter()
+            .flat_map(|(log, named)| named.iter().filter(|member| log.fallen(member)).copied())
+            .collect();
+        marks.sort_by_key(|member| prior.and_then(|(log, _)| log.rests(member)));
+        let prior = prior.map(|(log, _)| log);
+        let claims: Vec<Claim> = left
+            .into_iter()
+            .map(Claim::Left)
+            .chain(marks.into_iter().map(Claim::Mark))
+            .chain(
+                joined
+                    .iter()
+                    .map(|(member, published)| Claim::Wrap(*member, *published)),
+            )
+            .collect();
+        let adds = seal::pages((None, prior), &own, ops.iter().skip(heads).map(Item::Entry));
         let anchor = self.position(&account)?;
         let mut entries = Vec::new();
         let mut bytes = self.signed(&mut entries, Some(&anchor), ops)?;
@@ -312,7 +346,7 @@ impl Keys {
                 })
                 .collect();
             let first = self.appended + 1;
-            let appended = self.cut(&root, bytes, heads);
+            let appended = self.cut(&root, bytes, (heads, adds));
             let calls = self.calls_since(first);
             let rooting = |owed| Rooted {
                 name: Rooter::Audience(name.clone()),
@@ -330,27 +364,15 @@ impl Keys {
         }
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
-        bytes.extend(self.signed(
-            &mut entries,
-            Some(&anchor),
-            vec![Op::Key {
-                id: *key.id(),
-                recipient: holder.published().clone(),
-                prev: None,
-            }],
-        )?);
-        let mut wraps = Vec::with_capacity(joined.len());
-        let mut own_wrap = None;
-        for (member, published) in &joined {
-            let public = self.holdings.public(member, published)?;
-            let wrap = seal::wrap(entropy, &root, &public, &key)?;
-            self.counted.wrapped += 1;
-            if *member == own {
-                own_wrap = Some(Self::keyring_wrap(root, *key.id(), own, *published, &wrap));
-            }
-            let row = Self::wrap_row(key.id(), Kind::Account, member, published, &wrap);
-            wraps.push((*member, row));
-        }
+        let key_op = Op::Key {
+            id: *key.id(),
+            recipient: holder.published().clone(),
+            prev: None,
+        };
+        let plan = planned((None, prior), &own, &[], &claims, &key_op);
+        bytes.extend(self.signed(&mut entries, Some(&anchor), vec![key_op])?);
+        let (rows, own_wrap) =
+            self.claim_rows(entropy, (root, &key), claims, &mut BTreeMap::new())?;
         let stored = super::keyed(&bytes);
         let wrap = own_wrap.ok_or(seal::SealError::Malformed("a root's own wrap"))?;
         let tip = entries
@@ -359,8 +381,8 @@ impl Keys {
             .digest()?;
         let first = self.appended + 1;
         let key_call: Vec<Vec<u8>> = bytes.pop().into_iter().collect();
-        self.cut(&root, bytes, heads);
-        let (appended, _) = self.paged(&root, key.id(), key_call, (wraps, 0));
+        self.cut(&root, bytes, (heads, adds));
+        let (appended, _) = self.paged(&root, key.id(), key_call, rows, plan);
         let eager = Rooted {
             name: Rooter::Audience(name.clone()),
             root,

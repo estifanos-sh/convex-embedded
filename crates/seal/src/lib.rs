@@ -20,7 +20,7 @@ mod suite;
 mod text;
 mod wrap;
 
-pub use audience::{Audience, Moves, Now, Refusal, Row, Sent, Succession};
+pub use audience::{Audience, Item, Moves, Now, Refusal, Row, Succession, pages};
 pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{

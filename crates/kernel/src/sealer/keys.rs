@@ -13,6 +13,7 @@ mod relinks;
 mod removals;
 mod roots;
 mod rows;
+mod run;
 mod seals;
 mod senders;
 mod tips;
@@ -26,8 +27,8 @@ use remote::link::room;
 pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Seen, Sender, Wrap};
 use seal::{
-    Audience as Fold, Bound, Chain as Keyed, Code, Device, Entropy, HANDLE, Held, History, Holder,
-    KEY_ID, Key, Log, Logs, Stage, Under,
+    Audience as Fold, Bound, Chain as Keyed, Claim, Code, Device, Entropy, HANDLE, Held, History,
+    Holder, KEY_ID, Key, Log, Logs, Stage, Under,
 };
 use storage::{
     KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringSender,
@@ -2181,19 +2182,27 @@ fn rescuer(code: &Code, root: &Digest) -> Result<(Enrolled, Public), seal::SealE
 fn staging(
     root: &Digest,
     stage: &(String, String),
-    wraps: Vec<Value>,
+    rows: Vec<(Claim, Value)>,
     entries: Vec<Vec<u8>>,
 ) -> Object {
     let mut staged = Object::with_capacity(2);
     staged.insert("key", text(&stage.0));
     staged.insert("device", text(&stage.1));
-    let mut call = Object::with_capacity(5);
+    let (wraps, claims): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|(claim, _)| matches!(claim, Claim::Wrap(..)));
+    let listed =
+        |rows: Vec<(Claim, Value)>| Value::Array(rows.into_iter().map(|(_, row)| row).collect());
+    let mut call = Object::with_capacity(6);
     call.insert("root", text(&Hex::encode(root)));
     call.insert(
         "entries",
         Value::Array(entries.into_iter().map(Value::Bytes).collect()),
     );
-    call.insert("wraps", Value::Array(wraps));
+    call.insert("wraps", listed(wraps));
+    if !claims.is_empty() {
+        call.insert("claims", listed(claims));
+    }
     call.insert("senders", Value::Array(Vec::new()));
     call.insert("stage", Value::Object(staged));
     call

@@ -53,57 +53,6 @@ fn arguments_text(name: &str, bytes: usize) -> String {
     )
 }
 
-/// docs/spec/sync/keys.yaml, Paged
-#[derive(Clone, Copy)]
-pub(crate) enum Appended {
-    Page,
-    Staged,
-    Key,
-}
-
-impl Appended {
-    /// docs/spec/sync/keys.yaml, Paged
-    const ROW: usize = 4;
-    /// docs/spec/sync/keys.yaml, Paged
-    const CALL: usize = 5;
-    /// docs/spec/sync/keys.yaml, Paged
-    const REWRITE: usize = 1;
-    /// docs/spec/sync/keys.yaml, Paged, Succeeded
-    const SUCCEEDS: usize = 2;
-    /// docs/spec/sync/keys.yaml, Paged, Succeeded
-    const PREFIX: usize = 4;
-    /// docs/spec/sync/keys.yaml, Paged, Staged
-    const STAGING: usize = 3;
-    /// docs/spec/sync/keys.yaml, Paged, Staged
-    const GENERATION: usize = 1;
-    /// docs/spec/sync/keys.yaml, Paged
-    const TIP: usize = 1;
-    /// docs/spec/sync/keys.yaml, Paged
-    const ROWED: usize = 3;
-
-    /// docs/spec/sync/keys.yaml, Paged
-    const fn own(self) -> usize {
-        match self {
-            Self::Page => Self::CALL + Self::REWRITE + Self::SUCCEEDS,
-            Self::Staged => Self::CALL + Self::STAGING + Self::GENERATION,
-            Self::Key => {
-                Self::CALL
-                    + Self::REWRITE
-                    + Self::TIP
-                    + Self::STAGING
-                    + Self::ROWED
-                    + Self::SUCCEEDS
-                    + Self::PREFIX
-            }
-        }
-    }
-
-    /// docs/spec/sync/keys.yaml, Paged
-    pub(crate) const fn rows(self) -> usize {
-        (Limits::INDEX_RANGES - self.own()) / Self::ROW
-    }
-}
-
 const fn field(name: &str, value: usize) -> usize {
     name.len() + 1 + value
 }

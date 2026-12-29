@@ -17,8 +17,6 @@ mod keys;
 mod load;
 pub(crate) mod meter;
 
-pub(crate) use meter::Appended;
-
 mod nest;
 mod open;
 mod page;
