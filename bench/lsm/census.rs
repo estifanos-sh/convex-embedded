@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use super::state::Job;
-use super::{Batch, Engine, Opened, Options, STEP, Transaction};
+use super::{Batch, Engine, Kept, Opened, Options, STEP, Transaction};
 use crate::log::Journal;
+use crate::segment::Segment;
 use crate::{Error, Io};
 
 impl Batch {
@@ -20,6 +21,29 @@ impl Transaction {
     #[must_use]
     pub const fn staged_bytes(&self) -> usize {
         self.overlay.staged_bytes()
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Counted
+type Placed = (String, u64, u32, Vec<u8>);
+
+impl Kept {
+    /// docs/spec/storage/lsm.yaml, Opened, Journaled, Passed
+    pub fn spooled(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
+        let journal: Arc<dyn Journal> = Arc::new(crate::spool::Spool::open(
+            io.as_ref(),
+            &format!("{name}.log.spool"),
+        )?);
+        let options = Options {
+            reserved: 1,
+            ..Options::default()
+        };
+        Self::open(io, name, options, &crate::cipher::bench(), &journal)
+    }
+
+    #[must_use]
+    pub fn cached(&self) -> usize {
+        self.engine.cache.bytes()
     }
 }
 
@@ -142,6 +166,20 @@ impl Engine {
                 bound,
             ]
         }))
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    pub fn blocks(&self) -> Result<Vec<Placed>, Error> {
+        let version = self.pin()?;
+        version
+            .segments
+            .iter()
+            .flat_map(|segment| (0..segment.blocks()).map(move |number| (segment, number)))
+            .map(|(segment, number)| {
+                let (at, size, first) = segment.placed(number)?;
+                Ok((Segment::name(&self.name, segment.id), at, size, first))
+            })
+            .collect()
     }
 
     pub fn logs(&self) -> Result<[u64; 2], Error> {

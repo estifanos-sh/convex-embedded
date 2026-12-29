@@ -21,9 +21,11 @@ mod census;
 mod clear;
 mod commit;
 mod flush;
+mod kept;
 mod plan;
 mod state;
 
+pub use kept::{Kept, Passed, Replayed};
 use state::{Asked, Claim, Clear, Files, Fold, Frozen, Journaled, Life, Published, Unnamed};
 pub(crate) use state::{Hide, Opened};
 
@@ -169,12 +171,16 @@ impl Stored {
     }
 }
 
+/// docs/spec/storage/segments.md, Sorted
+type Settle = fn(&mut Mem, usize, u64, &mut Below<'_>) -> Result<(), Error>;
+
 /// docs/spec/storage/lsm.yaml, Opened
-struct Replayed {
+struct Recovered {
     live: Mem,
     log: Log,
     fold: Fold,
     stamp: u64,
+    replayed: Replayed,
 }
 
 /// docs/spec/storage/end.md, Torn
@@ -255,19 +261,42 @@ impl Engine {
         key: &Key,
         journal: &Arc<dyn Journal>,
     ) -> Result<Self, Error> {
+        match Self::logged(io, name, options, key, journal, Mem::settle)? {
+            (engine, Replayed::Whole, _) => Ok(engine),
+            (_, Replayed::Holed { at }, _) => Err(torn(at)),
+        }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/end.md, Torn
+    fn logged(
+        io: Arc<dyn Io>,
+        name: &str,
+        options: Options,
+        key: &Key,
+        journal: &Arc<dyn Journal>,
+        settle: Settle,
+    ) -> Result<(Self, Replayed, [u8; 16]), Error> {
         let (slots, manifest, cipher, fresh) = Self::keyed(io.as_ref(), name, key)?;
+        let store = manifest.store;
         let cache = Rc::new(Cache::new(options.cache));
         let segments = manifest
             .segments
             .iter()
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Rc::new))
             .collect::<Result<Rc<[_]>, _>>()?;
-        let Replayed {
+        let Recovered {
             live,
             log,
             fold,
             stamp,
-        } = Self::replayed(journal, &manifest, &segments, options.filtered, fresh)?;
+            replayed,
+        } = Self::replayed(
+            journal,
+            &manifest,
+            &segments,
+            (options.filtered, settle),
+            fresh,
+        )?;
         let running = Box::new(Opened {
             live,
             log,
@@ -289,7 +318,7 @@ impl Engine {
             hide: Hide::Unasked,
         });
         let current = Published::Reads(Rc::new(running.version(options.filtered)));
-        Ok(Self {
+        let engine = Self {
             name: name.to_owned(),
             options,
             cache,
@@ -308,7 +337,8 @@ impl Engine {
             idled: Cell::new(0),
             operations: Cell::new(0),
             io,
-        })
+        };
+        Ok((engine, replayed, store))
     }
 
     /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/end.md, Torn
@@ -316,9 +346,9 @@ impl Engine {
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
         segments: &[Rc<Segment>],
-        filtered: fn(&[u8]) -> bool,
+        (filtered, settle): (fn(&[u8]) -> bool, Settle),
         fresh: bool,
-    ) -> Result<Replayed, Error> {
+    ) -> Result<Recovered, Error> {
         let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
         let mut frozen = manifest.frozen.map(|_| (Mem::default(), 0u64));
         let mut live = Mem::default();
@@ -326,9 +356,9 @@ impl Engine {
         let mut stamp = 0;
         let mut next = from;
         let mut durable = from;
-        let mut apply = |sequence: u64, synced: u64, payload: &[u8]| -> Result<(), Error> {
+        let mut apply = |sequence: u64, synced: u64, payload: &[u8]| -> Result<Replayed, Error> {
             let (true, Ok(ops)) = (sequence == next, crate::frame::ops(payload)) else {
-                return Err(torn(next));
+                return Ok(Replayed::Holed { at: next });
             };
             let span = Log::spanned(payload.len()) as u64;
             let (into, below) = match &mut frozen {
@@ -351,24 +381,37 @@ impl Engine {
                 Self::replay(into, op, &mut along, &mut stamp);
             }
             // docs/spec/storage/segments.md, Sorted
-            into.settle(before, stamp, &mut Below::new(below, segments, filtered))
-                .map_err(Error::sorted)?;
+            settle(
+                into,
+                before,
+                stamp,
+                &mut Below::new(below, segments, filtered),
+            )
+            .map_err(Error::sorted)?;
             next += 1;
             durable = durable.max(synced);
-            Ok(())
+            Ok(Replayed::Whole)
         };
-        let mut applied = Ok(());
-        if !fresh {
+        let mut applied = Ok(Replayed::Whole);
+        let walked = if fresh {
+            Ok(())
+        } else {
             journal.replay(&manifest.store, from, &mut |sequence, synced, payload| {
-                if applied.is_ok() {
+                if matches!(applied, Ok(Replayed::Whole)) {
                     applied = apply(sequence, synced, payload);
                 }
-            })?;
-        }
-        applied?;
-        if next < manifest.first {
-            return Err(torn(next));
-        }
+            })
+        };
+        // docs/spec/storage/end.md, Torn
+        let cut = match walked {
+            Ok(()) => false,
+            Err(Error::Corrupt { .. }) => true,
+            Err(error) => return Err(error),
+        };
+        let replayed = match applied? {
+            Replayed::Whole if cut || next < manifest.first => Replayed::Holed { at: next },
+            replayed => replayed,
+        };
         let mut log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
         let fold = match manifest.frozen.zip(frozen) {
             Some(((generation, _), (mut mem, bytes))) => {
@@ -384,11 +427,12 @@ impl Engine {
             }
             None => Fold::Rest,
         };
-        Ok(Replayed {
+        Ok(Recovered {
             live,
             log,
             fold,
             stamp,
+            replayed,
         })
     }
 

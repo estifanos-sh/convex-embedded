@@ -46,7 +46,8 @@ pub use checksum::of as checksum;
 pub use cipher::bench as bench_key;
 pub use cipher::{Cipher, Data, Key, Kind, NONCE, Stream, TAG};
 pub use engine::{
-    Admit, Batch, Counters, Engine, Options, Order, Point, Row, STEP, Step, Transaction, Visit,
+    Admit, Batch, Counters, Engine, Kept, Options, Order, Passed, Point, Replayed, Row, STEP, Step,
+    Transaction, Visit,
 };
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]

@@ -761,6 +761,15 @@ impl Scratch {
         (&self.runs.lower, &self.runs.upper)
     }
 
+    /// docs/spec/storage/lsm.yaml, Passed
+    pub(crate) fn failed(&mut self, segments: &[Rc<Segment>]) -> Result<Option<Span>, Error> {
+        self.lanes
+            .iter_mut()
+            .zip(segments)
+            .find_map(|(lane, segment)| lane.failed().map(|number| segment.span(number)))
+            .transpose()
+    }
+
     /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn release(&mut self) {
         self.lanes.iter_mut().for_each(Lane::release);

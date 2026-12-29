@@ -15,6 +15,7 @@ use crate::frame::{Item, Source, length};
 use crate::index::{Closed, Ended, PART, Part, Placed, Table};
 use crate::probe::Probe;
 use crate::range::Ranges;
+use crate::version::Span;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
@@ -1378,6 +1379,33 @@ impl Segment {
         self.table.bytes()
     }
 
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) fn blocks(&self) -> usize {
+        self.table.blocks
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) fn placed(&self, number: usize) -> Result<(u64, u32, Vec<u8>), Error> {
+        let mut held = None;
+        let part = self.holding(number, &mut held, Admit::Pass)?;
+        Ok((part.at(number), part.size(number), part.first(number)))
+    }
+
+    /// docs/spec/storage/lsm.yaml, Passed
+    pub(crate) fn span(&self, number: usize) -> Result<Span, Error> {
+        let mut held = None;
+        let first = self.holding(number, &mut held, Admit::Pass)?.first(number);
+        let next = if number + 1 < self.table.blocks {
+            self.holding(number + 1, &mut held, Admit::Pass)?
+                .first(number + 1)
+        } else {
+            [self.table.last(), &[0]].concat()
+        };
+        Ok((first.into(), next.into()))
+    }
+
     /// docs/spec/storage/segments.md, Weight
     pub(crate) fn weight(&self) -> u64 {
         self.work.saturating_add(self.hidden)
@@ -1863,6 +1891,8 @@ struct Reader {
     part: Option<Arc<Part>>,
     /// docs/spec/storage/lsm.yaml, Scanned
     unpacked: [Option<(usize, Arc<Block>)>; 2],
+    /// docs/spec/storage/lsm.yaml, Passed
+    failed: Option<usize>,
 }
 
 impl Reader {
@@ -1897,6 +1927,11 @@ impl Lane {
     /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn reset(&mut self, sources: usize) {
         self.reader.reset(sources);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Passed
+    pub(crate) fn failed(&mut self) -> Option<usize> {
+        self.reader.failed.take()
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -1979,10 +2014,13 @@ impl Blocks<'_> {
             .get_mut(from..from + held.size as usize)
             .ok_or_else(past_read)?;
         if held.sealed {
-            Block::unseal(segment, number, held.at, bytes)?;
+            Block::unseal(segment, number, held.at, bytes)
+                .inspect_err(|_| reader.failed = Some(number))?;
             held.sealed = false;
         }
-        let block = segment.admit(number, bytes, self.admit, self.read)?;
+        let block = segment
+            .admit(number, bytes, self.admit, self.read)
+            .inspect_err(|_| reader.failed = Some(number))?;
         reader.unpacked.rotate_right(1);
         reader.unpacked[0] = Some((number, Arc::clone(&block)));
         Ok(block)

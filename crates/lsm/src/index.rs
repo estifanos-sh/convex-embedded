@@ -489,6 +489,16 @@ impl Part {
     }
 
     /// docs/spec/storage/lsm.yaml, Firsts
+    pub(crate) fn first(&self, number: usize) -> Vec<u8> {
+        let local = number - self.number;
+        [
+            self.firsts.prefix(&self.bytes),
+            self.firsts.suffix(&self.bytes, local),
+        ]
+        .concat()
+    }
+
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn order(&self, number: usize, key: &[u8]) -> Ordering {
         self.firsts.order(&self.bytes, number - self.number, key)
     }

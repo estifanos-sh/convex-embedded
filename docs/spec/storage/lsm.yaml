@@ -23,13 +23,14 @@ Failures:
   rule: >-
     Every failure leaves the engine as its typed `Error`, never a panic, which crosses a binding as
     nothing: a file the platform failed, `Io`, or refused for want of space, `Full` (errors/codes.yaml,
-    Storage); bytes that do not open or parse, `Corrupt`, wherever they are met; a format bound
-    crossed, `Limit`, with nothing written (storage/segments.md, Lengths); a commit whose frame the
-    journal cut after a failed write, `Withdrawn`, not applied, though a crash before the next sync
-    may keep it; a failed durable sync, or a failure after a frame landed, `Indeterminate`, which
-    ends the instance so that later calls answer `Ended` (storage/end.md, Sync), as a commit's sort
-    that meets `Corrupt` ends it answering `Corrupt` (storage/end.md, Corrupt); and a commit past
-    a close's target, or any read once closed, `Fenced`.
+    Storage); bytes that do not open or parse, `Corrupt`, wherever they are met, save a data block a
+    kept store's scan meets (Passed); a format bound crossed, `Limit`, with nothing written
+    (storage/segments.md, Lengths); a commit whose frame the journal cut after a failed write,
+    `Withdrawn`, not applied, though a crash before the next sync may keep it; a failed durable
+    sync, or a failure after a frame landed, `Indeterminate`, which ends the instance so that later
+    calls answer `Ended` (storage/end.md, Sync), as a commit's sort that meets `Corrupt` ends it
+    answering `Corrupt` (storage/end.md, Corrupt); and a commit past a close's target, or any read
+    once closed, `Fenced`.
   from:
     [
       principles.Typed,
@@ -337,6 +338,16 @@ Scanned:
       storage/segments.Amplification,
       principles.Cost,
     ]
+
+Passed:
+  rule: >-
+    A kept store's scan visits, ascending, every key in its bounds whose newest version reads, and
+    no key from the first key of a data block that does not read to the next block's first, or
+    through its segment's last key: no older version and no deleted row stands in for a lost one. A
+    read the platform fails is `Io`, never passed, and a segment's table or partition unit that
+    does not read is `Corrupt`. The scan admits nothing to the cache, and the replay that opens a
+    kept store sorts nothing, so it reads no block (storage/segments.md, Sorted).
+  from: [principles.NoLoss, principles.Typed, storage/segments.Sorted]
 
 Merged:
   rule: >-

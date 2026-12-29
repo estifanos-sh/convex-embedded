@@ -3,11 +3,15 @@
 //! in processes that end every so many commits (docs/spec/principles.yaml, Cost). `twin kept
 //! <rows> <commits a process> <seed>` runs one case.
 
+use std::collections::BTreeMap;
+use std::ops::{Bound, ControlFlow};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use lsm::counted::{Class, Tally};
+use lsm::counted::{Class, Counted, Counts, Tally};
+use lsm::{Next, Order, Wake};
 use storage::outbox::AROUND;
 use storage::{
     EmbeddedStore, RunEffects, RunFinish, RunStart, RunWrite, StoreSchema, TableDef, TablePlacement,
@@ -547,8 +551,211 @@ fn lines(rows: u32, lives: Option<usize>, done: &[(Case, Vec<Ran>)]) -> bool {
     green
 }
 
+/// The bytes of each key of the `pass` row.
+const WIDE: usize = 200;
+
+static PASSED_IO: Counts = Counts::new();
+
+fn keyed(prefix: u8, at: u32) -> Vec<u8> {
+    let mut key = vec![0; WIDE];
+    key[0] = prefix;
+    key[1..5].copy_from_slice(&at.to_be_bytes());
+    key
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a harness: every store error becomes its report"
+)]
+fn stated(error: lsm::Error) -> String {
+    error.to_string()
+}
+
+/// `keys` keys under `[1]` and as many under `[2]`, each written twice in a drawn order, folded and
+/// merged to rest, and closed.
+fn filled(io: Arc<dyn lsm::Io>, keys: u32, random: &mut Random) -> Out<()> {
+    let engine = Rc::new(lsm::Engine::open(io, "pass").map_err(stated)?);
+    let mut writes: Vec<(u8, u32)> = [1, 2]
+        .into_iter()
+        .flat_map(|prefix| (0..keys).chain(0..keys).map(move |at| (prefix, at)))
+        .collect();
+    for at in (1..writes.len()).rev() {
+        writes.swap(at, random.word() as usize % (at + 1));
+    }
+    let mut versions = [vec![0_u8; keys as usize], vec![0_u8; keys as usize]];
+    for chunk in writes.chunks(500) {
+        let mut txn = engine.transaction();
+        for &(prefix, at) in chunk {
+            let version = &mut versions[usize::from(prefix - 1)][at as usize];
+            *version += 1;
+            txn.write(
+                keyed(prefix, at),
+                [&at.to_be_bytes()[..], &[*version]].concat(),
+            );
+        }
+        txn.commit(false).map_err(stated)?;
+    }
+    let maintenance = engine.maintenance();
+    while let Next::Step { budget } = maintenance.wake(Wake::Idle).map_err(stated)? {
+        maintenance.step(budget).map_err(stated)?;
+    }
+    engine.close().map_err(stated)
+}
+
+/// A store of the `pass` row with one byte of one data block of its largest segment flipped.
+struct Flipped {
+    io: Arc<dyn lsm::Io>,
+    /// The keys of the flipped block: from its first key to the next block's.
+    lost: [Vec<u8>; 2],
+    segments: usize,
+    files: u64,
+}
+
+fn flipped(keys: u32) -> Out<Flipped> {
+    let io: Arc<dyn lsm::Io> = Arc::new(Counted::new(Arc::new(lsm::MemoryIo::new()), &PASSED_IO));
+    let mut random = Random::new(1);
+    filled(Arc::clone(&io), keys, &mut random)?;
+    let engine = lsm::Engine::open(Arc::clone(&io), "pass").map_err(stated)?;
+    let blocks = engine.blocks().map_err(stated)?;
+    let mut of: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (at, block) in blocks.iter().enumerate() {
+        of.entry(&block.0).or_default().push(at);
+    }
+    let segments = of.len();
+    let largest = of
+        .values()
+        .max_by_key(|held| held.len())
+        .ok_or("no segment holds a block")?;
+    let inside: Vec<usize> = largest
+        .windows(2)
+        .filter(|pair| blocks[pair[0]].3[0] == 1 && blocks[pair[1]].3[0] == 1)
+        .map(|pair| pair[0])
+        .collect();
+    let chosen = inside[random.word() as usize % inside.len()];
+    let (ref name, at, size, ref first) = blocks[chosen];
+    let lost = [first.clone(), blocks[chosen + 1].3.clone()];
+    let names = io.names().map_err(stated)?;
+    let mut files = 0;
+    for name in names.iter().filter(|name| name.contains(".segment.")) {
+        files += io.open(name).map_err(stated)?.size().map_err(stated)?;
+    }
+    drop(engine);
+    let file = io.open(name).map_err(stated)?;
+    let target = at + 8 + u64::from(random.word() % (size - 24));
+    let mut byte = [0];
+    file.read(target, &mut byte).map_err(stated)?;
+    file.write(target, &[byte[0] ^ 1]).map_err(stated)?;
+    Ok(Flipped {
+        io,
+        lost,
+        segments,
+        files,
+    })
+}
+
+fn fetched() -> u64 {
+    PASSED_IO.read()[Class::Segment as usize].fetched
+}
+
+/// What an ordinary `visit` of `[2]` reads and admits.
+fn ordinary(flipped: &Flipped, keys: u32) -> Out<()> {
+    let engine = Rc::new(lsm::Engine::open(Arc::clone(&flipped.io), "pass").map_err(stated)?);
+    let (read, misses) = (fetched(), engine.counters().misses);
+    let mut visited = 0;
+    engine
+        .snapshot()
+        .map_err(stated)?
+        .visit(
+            Bound::Included(&[2]),
+            Bound::Excluded(&[3]),
+            Order::Asc,
+            usize::MAX,
+            &mut |_, _| {
+                visited += 1;
+                ControlFlow::Continue(())
+            },
+        )
+        .map_err(stated)?;
+    let cached = engine.resident().map_err(stated)?[1];
+    println!(
+        "pass: {} n {keys}, an ordinary visit of [2] beside the flipped block: {visited} keys, {} bytes read, {} blocks and units missed, {cached} bytes cached",
+        if visited == keys { "green" } else { "RED" },
+        fetched() - read,
+        engine.counters().misses - misses,
+    );
+    Ok(())
+}
+
+/// What `visit` over one prefix passed, showed and read: whether it showed every key of the prefix
+/// but those of `lost`, each with its last value, and how many ranges it passed.
+fn scanned(kept: &lsm::Kept, prefix: u8, keys: u32, lost: &[Vec<u8>; 2]) -> Out<bool> {
+    let mut seen = vec![false; keys as usize];
+    let mut wrong = 0_u32;
+    let (read, cached) = (fetched(), kept.cached());
+    let (heap, passed) = bench_trace::HEAP.measure(|| {
+        kept.visit(
+            Bound::Included(&[prefix]),
+            Bound::Excluded(&[prefix + 1]),
+            &mut |key, value| {
+                let at = u32::from_be_bytes([key[1], key[2], key[3], key[4]]);
+                let inside = *key >= *lost[0] && *key < *lost[1];
+                let newest = value == [&at.to_be_bytes()[..], &[2]].concat();
+                wrong +=
+                    u32::from(inside || !newest || std::mem::replace(&mut seen[at as usize], true));
+                ControlFlow::Continue(())
+            },
+        )
+    });
+    let passed = passed.map_err(stated)?;
+    let missing = (0..keys)
+        .filter(|&at| {
+            let key = keyed(prefix, at);
+            !seen[at as usize] && (key < lost[0] || key >= lost[1])
+        })
+        .count();
+    let shown = seen.iter().filter(|&&seen| seen).count();
+    let ranges = u64::from(prefix == lost[0][0]);
+    let green = wrong == 0 && missing == 0 && passed.ranges == ranges && kept.cached() == cached;
+    println!(
+        "pass: {} n {keys}, the kept visit of [{prefix}] showed {shown} keys, {wrong} wrong, {missing} missing outside the flipped block, {} ranges passed; {} bytes read; the cache holds {} bytes more; heap peak {} above rest",
+        if green { "green" } else { "RED" },
+        passed.ranges,
+        fetched() - read,
+        kept.cached() - cached,
+        heap.peak,
+    );
+    Ok(green)
+}
+
+fn passed(keys: u32) -> Out<bool> {
+    let flipped = flipped(keys)?;
+    let kept = lsm::Kept::spooled(Arc::clone(&flipped.io), "pass").map_err(stated)?;
+    println!(
+        "pass: n {keys}, {} segments hold {} bytes; the store replayed whole: {}",
+        flipped.segments,
+        flipped.files,
+        kept.replayed() == lsm::Replayed::Whole,
+    );
+    let mut green = scanned(&kept, 1, keys, &flipped.lost)?;
+    green &= scanned(&kept, 2, keys, &flipped.lost)?;
+    drop(kept);
+    ordinary(&flipped, keys)?;
+    Ok(green)
+}
+
 /// Answers whether every line held. `args` names one case, or none for every case.
 pub(super) fn run(args: &[String]) -> bool {
+    if args.first().map(String::as_str) == Some("pass") {
+        return [SMALL, LARGE]
+            .map(|keys| {
+                passed(keys).unwrap_or_else(|error| {
+                    println!("pass: RED n {keys}: {error}");
+                    false
+                })
+            })
+            .into_iter()
+            .all(|green| green);
+    }
     lsm::counted::PHASES.get_or_init(|| (entered, exited));
     let named_case: Vec<u32> = args.iter().filter_map(|arg| arg.parse().ok()).collect();
     let (cases, seeds) = match named_case[..] {
