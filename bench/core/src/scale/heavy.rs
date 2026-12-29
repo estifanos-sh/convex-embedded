@@ -31,11 +31,21 @@ fn queued(effect: &CoreEffect) -> bool {
         .is_ok_and(|frame| frame["type"] == "Mutation" || frame["type"] == "Action")
 }
 
+/// The socket's process, waited on as its [`Socket`] drops, so none stays a zombie.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.0.wait().ok();
+    }
+}
+
 /// The deployment's socket: the process running it, and the frames the core sent it by type.
 pub(super) struct Socket {
-    _child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    /// Declared after `input`, whose close ends the process.
+    _process: Process,
     current: u32,
     /// The sockets cores dialed that the deployment opened.
     pub(super) connects: u32,
@@ -99,9 +109,9 @@ impl Socket {
         let input = child.stdin.take().ok_or("the socket has no stdin")?;
         let output = BufReader::new(child.stdout.take().ok_or("the socket has no stdout")?);
         Ok(Self {
-            _child: child,
             input,
             output,
+            _process: Process(child),
             current: 0,
             connects: 0,
             sent: BTreeMap::new(),

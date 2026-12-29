@@ -13,7 +13,9 @@
 //! nothing new. Its cases are a space made under the list of spaces and a page's title, a
 //! collaborative field whose push waits on its keys, edited under the page, and the bench
 //! application's title another client started, edited under a page whose answers bring none of it,
-//! the first alone or every one. One `gate` line.
+//! the first alone or every one. The reads are swept by one process a processor, each
+//! `swept <notes pack> <bench pack> <deployment socket> <dir> <first> <stride>`:
+//! [`storage::UNREAD`] is one a process. One `gate` line.
 //!
 //! The `said: sender` gate (docs/spec/sync/keys.yaml, Withheld; docs/spec/sync/remote.yaml, Turn):
 //! a write sealed under a sender record the device has just drawn settles once the deployment
@@ -23,7 +25,7 @@
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState, Sourced, TickEvent};
 use std::cell::RefCell;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Child, Command, ExitCode, Stdio};
 use value::{Object, Value};
 
 use super::device::{Driven, WALL_MS, request};
@@ -596,10 +598,9 @@ fn unshown(
 
 type Case = fn(&str, &str, &Path, Option<u64>) -> Result<(String, bool), String>;
 
-/// The `landed` gate's line: whether every failed read of each case ends as its control does.
-fn swept([notes, bench]: [&str; 2], program: &str, dir: &Path) -> bool {
-    storage::PHASES.get_or_init(|| (entered, left));
-    let cases: [(&str, Case, &str, &str); 4] = [
+/// Each case of the `landed` gate: its name, itself, the pack it runs and what its control shows.
+fn cases([notes, bench]: [&str; 2]) -> [(&str, Case, &str, &str); 4] {
+    [
         (
             "created",
             created,
@@ -624,33 +625,115 @@ fn swept([notes, bench]: [&str; 2], program: &str, dir: &Path) -> bool {
             bench,
             "settled [\"notes:retitleOpen Rejected Some(\\\"EMBEDDED_REJECTED\\\") rows 1\"], shows [\"Ok(Some(String(\\\"mine\\\")))\"], pushed 1,",
         ),
-    ];
+    ]
+}
+
+/// One share of the sweep: for each case, how it ended with the `first`th read failed and each
+/// `stride`th after, up to the first that never came.
+type Share = [Vec<Result<String, String>>; 4];
+
+/// `swept`: prints the [`Share`] of `first` and `stride`.
+pub(super) fn share(args: &[String]) -> ExitCode {
+    let [notes, bench, program, dir, first, stride] = args else {
+        eprintln!(
+            "usage: bench-core scale swept <notes pack> <bench pack> <deployment socket> <dir> \
+             <first> <stride>"
+        );
+        return ExitCode::FAILURE;
+    };
+    let (Ok(first), Ok(stride)) = (first.parse::<u64>(), stride.parse::<usize>()) else {
+        eprintln!("swept: {first} and {stride} are not two counts");
+        return ExitCode::FAILURE;
+    };
+    storage::PHASES.get_or_init(|| (entered, left));
+    let share: Share = cases([notes, bench]).map(|(name, case, pack, _)| {
+        (first..)
+            .step_by(stride)
+            .map_while(|n| {
+                let at = Path::new(dir).join(format!("{name}-{n}"));
+                super::device::entropy_reset();
+                let ran = case(pack, program, &at, Some(n));
+                #[expect(clippy::unused_result_ok, reason = "a harness's scratch store")]
+                std::fs::remove_dir_all(&at).ok();
+                match ran {
+                    Ok((_, true)) => None,
+                    Ok((outcome, false)) => Some(Ok(outcome)),
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .collect()
+    });
+    println!("{}", serde_json::json!(share));
+    ExitCode::SUCCESS
+}
+
+/// What a share that answered nothing stands for: each case's first read it owed, failed with why.
+fn lost(why: &str) -> Share {
+    std::array::from_fn(|_| vec![Err(why.to_owned())])
+}
+
+/// Every [`Share`], each swept by a process of its own, one a processor of this machine.
+#[expect(
+    clippy::needless_collect,
+    reason = "every share is spawned before one is waited on, and every one waited on before one \
+              is judged: one left running outlives its scratch store, where no read ends its sweep"
+)]
+fn shares([notes, bench]: [&str; 2], program: &str, dir: &Path) -> std::io::Result<Vec<Share>> {
+    let harness = std::env::current_exe()?;
+    let stride = std::thread::available_parallelism()?.get();
+    let spawned: Vec<_> = (0..stride)
+        .map(|first| {
+            Command::new(&harness)
+                .args(["scale", "swept", notes, bench, program])
+                .arg(dir)
+                .args([first.to_string(), stride.to_string()])
+                .stdout(Stdio::piped())
+                .spawn()
+        })
+        .collect();
+    let ran: Vec<_> = spawned
+        .into_iter()
+        .map(|spawned| spawned.and_then(Child::wait_with_output))
+        .collect();
+    Ok(ran
+        .into_iter()
+        .enumerate()
+        .map(|(first, ran)| {
+            ran.map_err(|error| error.to_string())
+                .and_then(|ran| {
+                    serde_json::from_slice(&ran.stdout)
+                        .map_err(|error| format!("{}: {error}", ran.status))
+                })
+                .unwrap_or_else(|why| lost(&format!("share {first} of {stride}, {why}")))
+        })
+        .collect())
+}
+
+/// The `landed` gate's line: whether every failed read of each case ends as its control does.
+fn swept(packs: [&str; 2], program: &str, dir: &Path) -> bool {
+    storage::PHASES.get_or_init(|| (entered, left));
+    let shares = shares(packs, program, dir)
+        .unwrap_or_else(|error| vec![lost(&format!("no share: {error}"))]);
     let mut pass = true;
     let mut swept = Vec::new();
     let mut differ = Vec::new();
     let mut controls = Vec::new();
-    for (name, case, pack, soundly) in cases {
+    for (at, (name, case, pack, soundly)) in cases(packs).into_iter().enumerate() {
         let control = case(pack, program, &dir.join(name), None).map(|(outcome, _)| outcome);
         pass &= control.as_ref().is_ok_and(|outcome| {
             outcome.starts_with("answer returned") && outcome.contains(soundly)
         });
-        for n in 0.. {
-            let at = dir.join(format!("{name}-{n}"));
-            let ran = case(pack, program, &at, Some(n));
-            #[expect(clippy::unused_result_ok, reason = "a harness's scratch store")]
-            std::fs::remove_dir_all(&at).ok();
-            let outcome = match ran {
-                Ok((_, true)) => {
-                    swept.push(format!("{name} {n}"));
-                    break;
-                }
-                Ok((outcome, false)) => Ok(outcome),
-                Err(error) => Err(error),
-            };
-            if outcome != control {
+        let outcomes = (0..)
+            .zip(shares.iter().cycle())
+            .map_while(|(n, share)| share[at].get(n / shares.len()));
+        let mut ran = 0;
+        for (n, outcome) in outcomes.enumerate() {
+            if *outcome != control {
                 differ.push(format!("{name} n={n} {outcome:?}"));
             }
+            ran = n + 1;
         }
+        swept.push(format!("{name} {ran}"));
         controls.push(format!("{name} {control:?}"));
     }
     pass &= differ.is_empty();
