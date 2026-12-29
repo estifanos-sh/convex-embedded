@@ -209,6 +209,7 @@ impl Files<'_> {
                 if removed {
                     txn.file_release_here(local_storage_id)?;
                 }
+                txn.file_item(local_storage_id)?;
                 txn.rekey(&[Settled {
                     table: "_storage",
                     minted: local_storage_id,
@@ -231,6 +232,8 @@ impl Files<'_> {
                 {
                     txn.file_release_here(local_storage_id)?;
                 }
+                // docs/spec/storage/outbox.md, Kept
+                txn.file_item(local_storage_id)?;
                 Ok(held)
             })
         })

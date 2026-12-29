@@ -24,8 +24,9 @@ A store of another layout or another key (storage/cipher.md, Foreign), bytes hol
 bytes a tag refuses (storage/end.md, Corrupt), a manifest, contract or generation the
 store lacks, or a record no codec decodes,
 is kept as far as it reads and emptied at open (storage/outbox.md, Keep): its outbox carries every
-unsent write (storage/outbox.md) and its items each local-table row, `rejected` revision, ended job
-and pair of ids its commits kept (storage/outbox.md, Kept), and nothing else survives. A store whose outbox is of another format is
+unsent write (storage/outbox.md) and its items each local-table row, `rejected` revision, ended job,
+pair of ids and file in transit its commits kept (storage/outbox.md, Kept), and nothing else
+survives. A store whose outbox is of another format is
 emptied too, its outbox with it, so before 1.0 nothing of it survives (storage/outbox.md, Frozen).
 
 ## Beside

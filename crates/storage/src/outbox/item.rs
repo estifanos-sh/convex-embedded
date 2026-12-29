@@ -11,7 +11,9 @@ const JOB: u8 = 4;
 const FRAME: u8 = 5;
 const PUSHED: u8 = 7;
 const PAIR: u8 = 9;
+const FILE: u8 = 10;
 const KEYRING: u8 = 11;
+const CHUNK: u8 = 12;
 /// docs/spec/storage/outbox.md, Kept
 const MINTED: u8 = 0x10;
 /// docs/spec/storage/outbox.md, Kept
@@ -23,6 +25,11 @@ pub(crate) const PUSHES: &str = "_pushed";
 pub(crate) fn framed_key((room, author, turn): (&str, u64, u64)) -> (String, String) {
     (format!("{ROOMS}{room}"), format!("{author}:{turn}"))
 }
+/// The row of a kept file's chunk (docs/spec/storage/outbox.md, Kept).
+pub(crate) fn chunk_key(file: &str, index: u64) -> String {
+    format!("{file}/{index}")
+}
+
 pub(crate) fn framed_of(table: &str, id: &str) -> Result<(String, u64, u64), StorageError> {
     let shape = || unreadable("a kept frame's key is not its room, author and turn");
     let room = table.strip_prefix(ROOMS).ok_or_else(shape)?;
@@ -119,6 +126,26 @@ impl ItemRecord {
         self.out.bytes(&held.finish());
     }
 
+    pub(crate) fn file(&mut self, file: &Filed<'_>) {
+        self.key(FILE, "", file.id);
+        for text in [file.content_type, file.url] {
+            self.out.bool(text.is_some());
+            if let Some(text) = text {
+                self.out.str(text);
+            }
+        }
+        self.out.i64(file.created);
+        self.out.u64(file.size);
+        self.out.raw(&file.digest);
+    }
+
+    /// docs/spec/storage/outbox.md, Kept
+    pub(crate) fn chunk(&mut self, file: &str, index: u64, bytes: &[u8]) {
+        self.key(CHUNK, "", file);
+        self.out.u64(index);
+        self.out.bytes(bytes);
+    }
+
     #[must_use]
     pub(crate) fn finish(self) -> Vec<u8> {
         self.out.finish()
@@ -210,6 +237,7 @@ impl<'a> Item<'a> {
         let (created, fields) = match kind {
             ROW | REJECTED => (input.f64().map_err(shape)?, input.slice().map_err(shape)?),
             JOB | FRAME | PUSHED | KEYRING => (0.0, input.slice().map_err(shape)?),
+            FILE | CHUNK => (0.0, input.rest()),
             PAIR => (0.0, input.text().map_err(shape)?.as_bytes()),
             _ => return Err(unreadable("an item of a kind this version does not hold")),
         };
@@ -225,6 +253,16 @@ impl<'a> Item<'a> {
 }
 
 pub enum KeptItem {
+    File {
+        id: String,
+        content_type: Option<String>,
+        url: Option<String>,
+        created: i64,
+        size: u64,
+        digest: [u8; 32],
+    },
+    /// docs/spec/storage/outbox.md, Kept
+    Chunk { bytes: Vec<u8> },
     Row {
         table: String,
         id: String,
@@ -261,8 +299,18 @@ impl KeptItem {
             identity,
             table,
             id,
+            kind,
+            fields,
             ..
         } = Item::read(payload)?;
+        let id = if kind == CHUNK {
+            let index = value::Reader::new(fields)
+                .u64()
+                .map_err(|_| unreadable("a kept chunk has no place"))?;
+            chunk_key(&id, index)
+        } else {
+            id
+        };
         Ok((identity, table, id))
     }
 
@@ -316,9 +364,47 @@ impl KeptItem {
                 from: id,
                 to: String::from_utf8_lossy(fields).into_owned(),
             },
-            _ => Self::Keyring {
+            KEYRING => Self::Keyring {
                 entries: keyring(&id, fields)?,
             },
+            CHUNK => {
+                let mut input = value::Reader::new(fields);
+                let mut read = || -> Result<_, value::Refusal> {
+                    input.u64()?;
+                    input.bytes()
+                };
+                Self::Chunk {
+                    bytes: read().map_err(|_| unreadable("a kept chunk does not read"))?,
+                }
+            }
+            _ => {
+                let mut input = value::Reader::new(fields);
+                let read = || -> Result<_, value::Refusal> {
+                    let text = |input: &mut value::Reader<'_>| {
+                        input.bool()?.then(|| input.str()).transpose()
+                    };
+                    let item = Self::File {
+                        content_type: text(&mut input)?,
+                        url: text(&mut input)?,
+                        created: input.i64()?,
+                        size: input.u64()?,
+                        digest: input.array::<32>()?,
+                        id,
+                    };
+                    input.finish()?;
+                    Ok(item)
+                };
+                read().map_err(|_| unreadable("a kept file's meta does not read"))?
+            }
         })
     }
+}
+
+pub(crate) struct Filed<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) content_type: Option<&'a str>,
+    pub(crate) url: Option<&'a str>,
+    pub(crate) created: i64,
+    pub(crate) size: u64,
+    pub(crate) digest: [u8; 32],
 }

@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::keyspace::names::Kind;
-use crate::outbox::{Carried, Forward, Frame, ItemRecord, KeptItem, Outcome};
+use crate::outbox::{Carried, Forward, Frame, ItemRecord, KeptItem, Outcome, chunk_key};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::receivers::scoped;
 use crate::store::revision::{Left, Refused};
 use crate::store::{
-    CommitMutation, CommitOptions, CommitSource, DocWrite, IdMap, IdMappingContent, StorageError,
-    Txn, WriteBatch,
+    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
+    StorageError, Txn, WriteBatch,
 };
 use crate::types::REVISIONS;
 use crate::types::write::Uncommitted;
@@ -957,7 +957,7 @@ impl Txn<'_> {
     /// docs/spec/storage/outbox.md, Restored
     fn restore_batch(&self, identity: &str, mut after: Vec<u8>) -> Result<Batch, StorageError> {
         let mut items = Vec::new();
-        let more = self
+        let mut more = self
             .driver
             .keys(&mut |keys| keys.items_read(identity, &mut after, &mut items))?;
         let mut rows = Restore::default();
@@ -992,6 +992,37 @@ impl Txn<'_> {
                     if self.store().validate_id_mapping_table(&table).is_ok() {
                         rows.pairs.push((table, from, to));
                     }
+                }
+                KeptItem::Chunk { .. } => {}
+                KeptItem::File {
+                    id,
+                    content_type,
+                    url,
+                    created,
+                    size,
+                    ..
+                } => {
+                    let named = url.as_deref() != Some(crate::store::file::UNNAMED_URL);
+                    // The rest of the page is read again, so one step files one file.
+                    after = self
+                        .driver
+                        .keys(&mut |keys| keys.item_key(identity, ("", &id)))?;
+                    more = true;
+                    let metadata = FileMetadata {
+                        storage_id: id,
+                        sha256: String::new(),
+                        size: 0,
+                        content_type,
+                        created_time: Some(created),
+                        updated_time: created,
+                        state: crate::store::file::restored(url.as_deref()),
+                    };
+                    match self.restore_file(identity, (metadata, named), size) {
+                        Ok(filed) => written += filed,
+                        Err(StorageError::Outbox(_)) => damaged += 1,
+                        Err(error) => return Err(error),
+                    }
+                    break;
                 }
             }
         }
@@ -1217,5 +1248,76 @@ impl Txn<'_> {
             self.rev_recarded(refused, now)?;
             self.refs_filed().map(drop)
         })
+    }
+
+    /// Stages the file's chunk items one at a time and files it, deleting them in that commit
+    /// (docs/spec/storage/outbox.md, Restored).
+    fn restore_file(
+        &self,
+        identity: &str,
+        (mut metadata, named): (FileMetadata, bool),
+        size: u64,
+    ) -> Result<usize, StorageError> {
+        let id = metadata.storage_id.clone();
+        if self.id_read("_storage", &id)?.is_some() {
+            self.driver
+                .keys(&mut |keys| keys.chunks_delete(identity, &id))?;
+            return Ok(0);
+        }
+        let stage = self.stage_open()?;
+        let filed = self
+            .restore_stage(identity, stage, (&id, size))
+            .and_then(|(sha256, size)| {
+                metadata.sha256 = value::Hex::encode(&sha256);
+                metadata.size = i64::try_from(size).map_err(|_| {
+                    StorageError::InvalidArgument("the file is too large to size".to_owned())
+                })?;
+                // docs/spec/fields/sealed.yaml, Attached
+                self.atomic(|| {
+                    if named {
+                        self.file_store(stage, &metadata)?;
+                    } else {
+                        self.file_keep(stage, &metadata)?;
+                    }
+                    self.driver
+                        .keys(&mut |keys| keys.chunks_delete(identity, &id))
+                })
+            });
+        match filed {
+            Ok(()) => {
+                self.stage_forget(stage);
+                Ok(1)
+            }
+            Err(error) => {
+                self.stage_discard(stage);
+                Err(error)
+            }
+        }
+    }
+
+    fn restore_stage(
+        &self,
+        identity: &str,
+        stage: u64,
+        (id, size): (&str, u64),
+    ) -> Result<([u8; 32], u64), StorageError> {
+        let mut index = 0;
+        while let Some(item) = self
+            .driver
+            .keys(&mut |keys| keys.item_read(identity, ("", &chunk_key(id, index))))?
+        {
+            let KeptItem::Chunk { bytes } = KeptItem::decode(&item)? else {
+                break;
+            };
+            self.stage_append(stage, &bytes)?;
+            index += 1;
+        }
+        let (sha256, staged) = self.stage_digest(stage)?;
+        if staged != size {
+            return Err(StorageError::Outbox(
+                "a kept file's bytes are not its size".to_owned(),
+            ));
+        }
+        Ok((sha256, staged))
     }
 }

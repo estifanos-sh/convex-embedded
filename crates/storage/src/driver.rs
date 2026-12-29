@@ -390,15 +390,18 @@ impl Driver {
         let outbox = Arc::new(Guarded::new(Self::outbox([calls, other], key)?));
         let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(outbox));
         let opened = Self::io(path).and_then(|io| {
-            lsm::Kept::open(io, STORE, Self::options(), key, &journal).map_err(engine)
+            let kept = lsm::Kept::open(Arc::clone(&io), STORE, Self::options(), key, &journal);
+            Ok((io, kept.map_err(engine)?))
         });
-        let kept = match opened {
-            Ok(kept) => kept,
+        let (io, kept) = match opened {
+            Ok(opened) => opened,
             Err(StorageError::Layout(_) | StorageError::Engine(lsm::Error::Corrupt { .. })) => {
                 return file.begin([0; 16])?.whole(Sent::default());
             }
             Err(error) => return Err(error),
         };
+        let arenas = Arenas::open(io.as_ref(), STORE, kept.cipher()).map_err(engine)?;
+        let snapshot = kept.snapshot().map_err(engine)?;
         let mut fill = file.begin(kept.store())?;
         let prefix = Keys::table_at(Table::Items, 0).into_bytes();
         let mut filled = Ok(());
@@ -406,7 +409,9 @@ impl Driver {
             Bound::Included(&prefix),
             Bound::Excluded(&Key::past(&prefix)),
             &mut |_, value| {
-                filled = fill.item(value);
+                filled = fill
+                    .item(value)
+                    .and_then(|()| fill.chunks(value, (&arenas, &snapshot)));
                 if filled.is_ok() {
                     ControlFlow::Continue(())
                 } else {

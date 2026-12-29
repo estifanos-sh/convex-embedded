@@ -199,6 +199,21 @@ impl Keys<'_> {
         Ok(key.put(self.table(Table::FileHolds)).into_bytes())
     }
 
+    /// Where a content lies, read through a kept store, which has no driver
+    /// (docs/spec/storage/outbox.md, Keep).
+    pub(crate) fn content_key(sha256: &[u8; 32]) -> Vec<u8> {
+        Sha(*sha256)
+            .put(Self::table_at(Table::FileContents, 0))
+            .into_bytes()
+    }
+
+    /// docs/spec/storage/outbox.md, Keep
+    pub(crate) fn body_key(content: u64) -> Vec<u8> {
+        Serial(content)
+            .put(Self::table_at(Table::FileBodies, 0))
+            .into_bytes()
+    }
+
     pub(crate) fn content_read(
         &mut self,
         sha256: &[u8; 32],

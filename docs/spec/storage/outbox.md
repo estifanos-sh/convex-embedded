@@ -595,7 +595,9 @@ change before 1.0 of the items themselves: each row of a local table and each `r
 revision (mutations/revisions.yaml, Kept), each job its device ended while its scheduling call waits
 (mutations/scheduler.yaml, Ended), each of this device's own room frame records and each queued
 push's room frames (sync/peers.yaml, Forked, Headed), each pair keyed by a device id
-(storage/ids.md, Reset) and the keyring calls a reset keeps (sync/keys.yaml, Borne).
+(storage/ids.md, Reset), the keyring calls a reset keeps (sync/keys.yaml, Borne), and each file
+stored on the device that is local (files/storage.yaml, Local), whose upload waits or that no call
+has named yet (fields/sealed.yaml, Attached).
 
 A kept row is one key of the store, `[Items][partition][table][row]` (storage/layout.md, Items),
 holding its item, written and deleted by the commit that writes or deletes the row; an own insert's
@@ -618,6 +620,12 @@ migration's copy into its candidate generation and its deletion of the replaced 
 (storage/migration.md, Candidate, Replaced), since the items lie outside every generation, nor a
 restore's writes, since what they write is what its items hold.
 
+A file is an item from the commit that makes it one of those and until the one that ends it, its
+deletion or its upload's completion. Its item outlives a `clear()`, as every item does, so the
+restore after it files the file again. Its bytes are never an item's value: a keep writes them after
+the item as chunk items, one arena chunk each, read from the kept store's file tables one at a time,
+and a file whose content does not read is kept without them.
+
 A kept row holds the ids its commit left and a restore changes none: the pairs kept beside it
 resolve them (storage/ids.md, Reset). The losses are these and no other (owner, 2026-12-29): an item
 in a block that does not read is lost with that block's key range (storage/lsm.yaml, Passed), and
@@ -639,7 +647,9 @@ are frozen with the outbox (Frozen):
 | `0x05` | one of this device's own room frame records, its table `_rooms/` then the room and its row the author and the turn in decimal with `:` between: the store's contract id as a value-codec string, then the record as the store's `RoomFrames` lays it (storage/layout.md, RoomKeys), a length and bytes, all a length and bytes |
 | `0x07` | a queued push's room frames, its table `_pushed` and its row the mutation id: the store's contract id, then the count of its rooms, then each room's id and its frames as the store's `PushFrames` record lays them, each a length and bytes, all a length and bytes |
 | `0x09` | a kept pair, its row a device id or the hosted id its row is filed under: the other of the two, or the id a replay minted again for it, a length and UTF-8 bytes |
+| `0x0A` | a kept file, its table empty and its row the file: its content type and the deployment URL it was last served at, `sealed` for a sealed file (fields/sealed.yaml, Stated) and `local` for a local one (files/storage.yaml, Local), each `0` or `1` and a length and UTF-8 bytes, its creation time, `i64`, its size, `u64`, and its content's digest, 32 bytes |
 | `0x0B` | kept keyring calls, its table empty and its row the root in hex: a count, then each entry as a call's `Seals` holds it (Seals), a length and bytes, all a length and bytes |
+| `0x0C` | one chunk of a kept file in transit, its table empty and its row the file, its key the file then `/` and its place: the place, `u64`, then the bytes, a length and bytes |
 
 ## Keep
 
@@ -713,7 +723,10 @@ Once the store stands in a partition it owes, after the calls it carries are que
 Each row the store does not hold is written under its id, its values as its item holds them, and
 each live kept pair whose device id the store neither files a row under nor holds an entry of is
 filed as its lineage (storage/ids.md, Reset), in the transaction of the rows read beside it; a pair of
-a table the schema no longer replicates stays kept, as such a row does. Each frame record is written
+a table the schema no longer replicates stays kept, as such a row does. Each file the store does not
+map is staged a chunk at a time, filed under its id, awaiting its upload as when it was stored, and
+its chunk items deleted in that commit, one file a step; a file whose staged bytes are not its size
+is not filed, and is reported as an item that does not decode is. Each frame record is written
 back, and each queued push whose item stands is framed by it again, as is each call with no queued
 push and a `rejected` revision, whose rooms the commit that ends the restore owes a `rejected` of
 every unit (sync/peers.yaml, Unsigned); none where the item's contract id is not the store's; a

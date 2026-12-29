@@ -5,10 +5,66 @@ use super::{
     RemoteFile, ServedFile, StorageError, Txn,
 };
 use crate::keyspace::Keys;
+use crate::outbox::{Filed, ItemRecord};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// docs/spec/fields/sealed.yaml, File
 pub const SEALED: &str = "application/octet-stream";
+/// docs/spec/storage/outbox.md, Kept; docs/spec/fields/sealed.yaml, Stated
+const SEALED_URL: &str = "sealed";
+/// docs/spec/storage/outbox.md, Kept; docs/spec/fields/sealed.yaml, Attached
+pub(crate) const UNNAMED_URL: &str = "unnamed";
+/// docs/spec/storage/outbox.md, Kept; docs/spec/files/storage.yaml, Local
+const LOCAL_URL: &str = "local";
+
+/// docs/spec/storage/outbox.md, Kept
+pub(crate) fn restored(url: Option<&str>) -> FileState {
+    let seal = match url {
+        Some(LOCAL_URL) => return FileState::Local,
+        Some(SEALED_URL) => FileSeal::Sealed,
+        _ => FileSeal::Plain,
+    };
+    FileState::Own { seal }
+}
+
+/// The item of the file `storage_id`, one of this device's while its mapping is local and its row
+/// stands (docs/spec/storage/outbox.md, Kept).
+fn filed(
+    keys: &mut Keys<'_>,
+    identity: &str,
+    storage_id: &str,
+) -> Result<Option<Vec<u8>>, StorageError> {
+    let Some(metadata) = keys.file_read(identity, storage_id)? else {
+        return Ok(None);
+    };
+    let (Some(digest), Some(created)) = (
+        value::Hex::array::<32>(&metadata.sha256),
+        metadata.created_time,
+    ) else {
+        return Ok(None);
+    };
+    let Some(content) = keys.content_read(&digest)? else {
+        return Ok(None);
+    };
+    let Some(body) = keys.body_read(content.id)? else {
+        return Ok(None);
+    };
+    let named = keys.upload_read(identity, storage_id)?.is_some();
+    let mut item = ItemRecord::new(identity);
+    item.file(&Filed {
+        id: storage_id,
+        content_type: metadata.content_type.as_deref(),
+        url: match metadata.state {
+            FileState::Local => Some(LOCAL_URL),
+            _ if metadata.sealed() => Some(SEALED_URL),
+            _ => (!named).then_some(UNNAMED_URL),
+        },
+        created,
+        size: body.size,
+        digest,
+    });
+    Ok(Some(item.finish()))
+}
 pub(super) fn storage_map(
     local_id: &str,
     mapping: IdMappingContent,
@@ -34,6 +90,27 @@ fn file_size(size: u64) -> Result<i64, StorageError> {
 }
 
 impl Txn<'_> {
+    /// Writes or deletes the item of the file `storage_id` as it now stands
+    /// (docs/spec/storage/outbox.md, Kept).
+    #[inline(never)]
+    pub(super) fn file_item(&self, storage_id: &str) -> Result<(), StorageError> {
+        let local = self
+            .id_read("_storage", storage_id)?
+            .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Local));
+        self.own(&mut |keys, identity| {
+            let item = if local {
+                filed(keys, identity, storage_id)?
+            } else {
+                None
+            };
+            let Some(item) = item else {
+                keys.chunks_delete(identity, storage_id)?;
+                return keys.item_delete(identity, ("", storage_id));
+            };
+            keys.item_write(identity, ("", storage_id), item)
+        })
+    }
+
     pub(super) fn own<T>(
         &self,
         work: &mut dyn FnMut(&mut Keys<'_>, &str) -> Result<T, StorageError>,
@@ -67,7 +144,8 @@ impl Txn<'_> {
             IdMappingContent::Deleted { convex_id },
             existing.map_or(now, |mapping| mapping.created_time),
             now,
-        ))
+        ))?;
+        self.file_item(storage_id)
     }
 
     pub(crate) fn file_store(
@@ -98,7 +176,8 @@ impl Txn<'_> {
             IdMappingContent::Local,
             metadata.created_time.unwrap_or(metadata.updated_time),
             metadata.updated_time,
-        ))
+        ))?;
+        self.file_item(&metadata.storage_id)
     }
 
     fn file_upload(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
@@ -114,7 +193,8 @@ impl Txn<'_> {
             updated_time: metadata.updated_time,
         };
         self.changed.borrow_mut().upload();
-        self.own(&mut |keys, identity| keys.upload_create(identity, &upload))
+        self.own(&mut |keys, identity| keys.upload_create(identity, &upload))?;
+        self.file_item(&metadata.storage_id)
     }
 
     /// docs/spec/fields/sealed.yaml, Attached

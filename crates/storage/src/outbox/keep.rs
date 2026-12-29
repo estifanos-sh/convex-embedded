@@ -8,9 +8,16 @@ use super::file::Reader;
 use super::file::Seal;
 use super::file::Writer;
 use super::io;
+use super::item::ItemRecord;
+use super::item::KeptItem;
 use super::probe;
 use super::sure::Sure;
+use crate::arena::Arenas;
+use crate::driver::engine;
 use crate::error::StorageError;
+use crate::keyspace::Keys;
+use crate::keyspace::codec::Record;
+use crate::keyspace::content::{Body, Content};
 use crate::store::Sent;
 use lsm::Cipher;
 use std::sync::Arc;
@@ -171,6 +178,42 @@ impl Fill<'_> {
         Ok(())
     }
 
+    /// Writes the chunks of the file `item` stands for, its content read through the kept store;
+    /// a content that does not read passes the file (docs/spec/storage/outbox.md, Keep).
+    pub(crate) fn chunks(
+        &mut self,
+        item: &[u8],
+        (arenas, snapshot): (&Arenas, &lsm::Transaction),
+    ) -> Result<(), StorageError> {
+        let Ok(KeptItem::File { digest, .. }) = KeptItem::decode(item) else {
+            return Ok(());
+        };
+        let (identity, _, file) = KeptItem::key(item)?;
+        let Some(content) = passed::<Content>(snapshot, &Keys::content_key(&digest))? else {
+            return Ok(());
+        };
+        let Some(body) = passed::<Body>(snapshot, &Keys::body_key(content.id))? else {
+            return Ok(());
+        };
+        let mut chunk = Vec::new();
+        for index in 0..body.runs.count() {
+            let Some(at) = body.runs.at(index) else {
+                break;
+            };
+            chunk.clear();
+            let length = Arenas::chunk(body.size, index);
+            match arenas.read_into(body.arena, at, length, &mut chunk) {
+                Ok(()) => {}
+                Err(lsm::Error::Corrupt { .. }) => break,
+                Err(error) => return Err(engine(error)),
+            }
+            let mut record = ItemRecord::new(&identity);
+            record.chunk(&file, u64::from(index), &chunk);
+            self.item(&record.finish())?;
+        }
+        Ok(())
+    }
+
     fn lay(&mut self) -> Result<(), StorageError> {
         let piece = std::mem::replace(&mut self.piece, value::Writer::new()).finish();
         if !piece.is_empty() {
@@ -193,5 +236,14 @@ impl Fill<'_> {
         self.writer.plain(&trailer)?;
         self.writer.flush()?;
         self.file.sync().map_err(io)
+    }
+}
+
+/// The record at `key` of a kept store, `None` where it does not read.
+fn passed<R: Record>(snapshot: &lsm::Transaction, key: &[u8]) -> Result<Option<R>, StorageError> {
+    match snapshot.read(key) {
+        Ok(bytes) => Ok(bytes.and_then(|bytes| R::decode(&bytes).ok())),
+        Err(lsm::Error::Corrupt { .. }) => Ok(None),
+        Err(error) => Err(engine(error)),
     }
 }

@@ -59,6 +59,11 @@ impl Kept {
         self.store
     }
 
+    #[must_use]
+    pub fn cipher(&self) -> &Arc<crate::cipher::Cipher> {
+        self.engine.cipher()
+    }
+
     pub fn snapshot(&self) -> Result<Transaction, Error> {
         self.engine.snapshot()
     }

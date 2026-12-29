@@ -702,6 +702,17 @@ fn items() -> Vec<Vec<u8>> {
         item(&|record| record.framed(("_rooms/room", "1:2"), b"frame")),
         item(&|record| record.pushed("mutation", &[])),
         item(&|record| record.keyring(&[7; 32], &[b"entry".to_vec()])),
+        item(&|record| {
+            record.file(&crate::outbox::Filed {
+                id: "_storage|file",
+                content_type: Some("text/plain"),
+                url: Some("local"),
+                created: 1,
+                size: 3,
+                digest: [8; 32],
+            });
+        }),
+        item(&|record| record.chunk("_storage|file", 0, b"abc")),
     ]
 }
 
