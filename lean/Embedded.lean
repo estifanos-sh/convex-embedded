@@ -127,3 +127,4 @@ import Embedded.Slots
 import Embedded.Counted
 import Embedded.Unsettled
 import Embedded.Front
+import Embedded.Waits
