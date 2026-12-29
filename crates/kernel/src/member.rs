@@ -125,6 +125,9 @@ impl Open {
             Ok(kept) => {
                 turn.out.ungive(durable);
                 self.rows_kept(kept);
+                // docs/spec/mutations/online.yaml, Barrier
+                self.hosted.unbarred();
+                self.replication.owe();
                 true
             }
             Err(error) => {

@@ -155,7 +155,7 @@ impl Open {
         if let Some(withheld) = shared {
             client.share(
                 now,
-                (withheld, None),
+                withheld,
                 (
                     store,
                     &mut *turn.out,
@@ -225,7 +225,7 @@ impl Open {
                 );
                 client.share(
                     now,
-                    (now_withheld, None),
+                    now_withheld,
                     (
                         store,
                         &mut *turn.out,

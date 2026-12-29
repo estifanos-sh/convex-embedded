@@ -559,11 +559,6 @@ impl SyncClient {
         }
     }
 
-    /// docs/spec/sync/auth/switch.yaml, Paused
-    pub(crate) fn withheld(&self, request: SessionRequestSeqNumber) -> bool {
-        self.withheld.contains_key(&request)
-    }
-
     pub fn forget(&mut self, request: SessionRequestSeqNumber) {
         self.mutations.remove(&request);
         self.own.remove(&request);

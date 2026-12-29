@@ -37,8 +37,8 @@ pub use carried::{CarriedAnswer, Carry};
 use clock::{Cause, Close, Wake};
 use directory::Directory;
 pub use directory::{Card, Home};
-use dispatch::Pushes;
 pub use dispatch::unfiled;
+use dispatch::{Front, Heard, On, Pushes};
 use downloads::Downloads;
 use fielded::Unhanded;
 use hosted::Hosted;
@@ -220,10 +220,9 @@ pub enum Input<'a> {
     Left(Vec<storage::LeftHeld>),
     /// docs/spec/fields/ids.yaml, Owner; docs/spec/sync/reclaim.yaml, Keyed
     Key(Option<[u8; 32]>),
-    /// docs/spec/sync/peers.yaml, Return; docs/spec/mutations/admission.yaml, Asked
+    /// docs/spec/sync/peers.yaml, Return
     Share {
         below: Option<u64>,
-        asked: Option<u64>,
     },
     /// docs/spec/runtime/kernel.yaml, Barred
     Bar(Option<i64>),
@@ -487,13 +486,12 @@ impl Driver {
                 }
             }
             Input::Waited => {
-                let released = self
-                    .pushes
-                    .released(&self.session, &self.reads)
-                    .unwrap_or(true);
-                if released {
+                if self.pushes.shown() {
+                    self.pushes.hear(Heard::Paged);
                     self.event(now, Event::Listed);
-                    self.session.out.push(Output::Waited);
+                    if !self.pushes.shown() {
+                        self.session.out.push(Output::Waited);
+                    }
                 }
             }
             Input::Followed(followed) => {
@@ -509,18 +507,22 @@ impl Driver {
                 }
             }
             Input::Key(key) => self.keyed_by(now, key),
-            Input::Share { below, asked } => {
-                if self.pushes.shared != below || self.pushes.asked != asked {
+            Input::Share { below } => {
+                if self.pushes.shared != below {
                     self.pushes.shared = below;
-                    self.pushes.asked = asked;
+                    self.pushes.hear(Heard::Shared);
                     self.event(now, Event::Listed);
                 }
             }
             Input::Bar(barrier) => {
                 self.pushes.barred = barrier;
+                self.pushes.hear(Heard::Barred);
                 self.event(now, Event::Listed);
             }
-            Input::Relist => self.event(now, Event::Listed),
+            Input::Relist => {
+                self.pushes.hear(Heard::Appended);
+                self.event(now, Event::Listed);
+            }
             Input::Keyrings {
                 reads,
                 appends,
@@ -598,6 +600,7 @@ impl Driver {
         let parked = !borne.is_empty();
         for append in borne {
             self.session.borne.park(append);
+            self.pushes.hear(Heard::Appended);
         }
         if self.keyrings.want(reads, appends, reloaded) || parked {
             self.event(now, Event::Listed);
@@ -625,6 +628,7 @@ impl Driver {
         }
         // docs/spec/storage/durability.md, Sent
         if self.live() && self.pushes.synced(&self.session).unwrap_or(true) {
+            self.pushes.hear(Heard::Fenced);
             self.event(now, Event::Due(Cause::Scheduled));
         }
     }
@@ -1128,10 +1132,11 @@ impl Driver {
             Event::Due(cause) => return self.fire(cause, tick),
             Event::Listed => return Ok(()),
             Event::Keyed(key) => {
-                return self
-                    .session
+                self.session
                     .store
-                    .step(Partition, |store| Ok(store.identity().keyed(key)?));
+                    .step(Partition, |store| Ok(store.identity().keyed(key)?))?;
+                self.pushes.hear(Heard::Moved);
+                return Ok(());
             }
         };
         match input {
@@ -1305,7 +1310,7 @@ impl Driver {
             self.session.follow(true)?;
         }
         self.hosted.lost(&mut self.session);
-        self.pushes.reopened(&mut self.session, tick)?;
+        self.pushes.reopened(&mut self.session);
         match self.session.connected(socket, result)? {
             Some(true) => self.reconnected(offline, tick),
             Some(false) => {
@@ -1338,7 +1343,7 @@ impl Driver {
     fn retry(&mut self) {
         self.session.ops.reconnect.fired();
         self.attach.fired();
-        self.pushes.retry.fired();
+        self.pushes.retried();
         self.uploads.retry();
         self.downloads.retry();
     }
@@ -1355,7 +1360,8 @@ impl Driver {
                 // docs/spec/sync/remote.yaml, Owed
                 if *local_progress {
                     self.uploads.owe();
-                    self.pushes.keyable();
+                    self.pushes.hear(Heard::Moved);
+                    self.pushes.hear(Heard::Held);
                     #[cfg(feature = "counters")]
                     crate::keyless(false);
                 }
@@ -1465,7 +1471,11 @@ impl Driver {
                 self.reads
                     .watch(base, &scoped, *query, Arc::clone(request), waits)
             }
-            Command::Unwatch { query } => self.reads.unwatch(base, &scoped, *query),
+            Command::Unwatch { query } => {
+                let unwatched = self.reads.unwatch(base, &scoped, *query);
+                self.pushes.hear(Heard::Paged);
+                unwatched
+            }
             Command::Restate { query, named } => {
                 self.reads
                     .restate(base, &scoped, *query, Some(Arc::clone(named)))
@@ -1625,7 +1635,7 @@ impl Driver {
         // docs/spec/sync/auth/switch.yaml, Paused
         if self.authenticating() {
             if !matches!(self.identity, Identity::Unaccepted { .. }) {
-                self.settle(tick)?;
+                self.settle_and_dispatch(tick)?;
             }
             return Ok(Next::Fields);
         }
@@ -1640,10 +1650,8 @@ impl Driver {
 
     fn fields(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let mismatched = self.mismatched();
-        let released = !mismatched
-            && !self.authenticating()
-            && self.pushes.released(&self.session, &self.reads)?;
-        if released {
+        let clear = !mismatched && !self.authenticating();
+        if clear {
             self.settle_and_dispatch(tick)?;
         }
         // docs/spec/sync/pages.yaml, Hidden
@@ -1655,11 +1663,9 @@ impl Driver {
             self.session.need()?;
         }
         self.unreachable();
-        if !mismatched && !self.authenticating() {
+        if clear {
             self.unhanded(tick)?;
-            if self.pushes.keyed() {
-                self.settle_and_dispatch(tick)?;
-            }
+            self.settle_and_dispatch(tick)?;
         }
         Ok(())
     }
@@ -1679,7 +1685,7 @@ impl Driver {
 
     /// docs/spec/sync/driver.yaml, Heard
     fn unhanded(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        if !self.session.open() || !self.pushes.keyless() {
+        if !self.session.open() || !matches!(self.pushes.front, Front::Waits(On::Keys { .. })) {
             return Ok(());
         }
         // docs/spec/sync/driver.yaml, Heard
@@ -1693,7 +1699,7 @@ impl Driver {
                 let Session { base, store, .. } = &mut self.session;
                 let scoped = |query| reads::scoped(store, query);
                 self.reads.ask_again(base, &scoped, &asked.1)?;
-                self.pushes.asked_again = Some(asked);
+                self.pushes.turn.asked_again = Some(asked.1);
                 Ok(())
             }
             Unhanded::Wake(pages) => {
@@ -1705,12 +1711,6 @@ impl Driver {
     }
 
     fn keyed(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        if self.pushes.keyed()
-            && let Some(signed) = Signed::of(&self.identity)
-        {
-            self.pushes
-                .dispatch(signed, &mut self.session, &self.reads, tick)?;
-        }
         if self.uploads.owed()
             && !self.session.refused()
             && let Some(signed) = Signed::of(&self.identity)
@@ -1811,9 +1811,10 @@ impl Driver {
     /// docs/spec/sync/remote.yaml, Turn
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.settle(tick)?;
-        let Some(signed) = Signed::of(&self.identity) else {
-            return Ok(());
-        };
+        if std::mem::take(&mut self.uploads.mapped) {
+            self.pushes.hear(Heard::Mapped);
+        }
+        let signed = Signed::of(&self.identity);
         self.pushes
             .dispatch(signed, &mut self.session, &self.reads, tick)
     }

@@ -35,6 +35,8 @@ pub(super) struct Uploads {
     retry: Retry,
     /// docs/spec/files/upload.yaml, Twice
     struck: BTreeSet<String>,
+    /// docs/spec/sync/remote.yaml, Turn
+    pub(super) mapped: bool,
 }
 
 /// docs/spec/sync/remote.yaml, Uploaded
@@ -728,6 +730,7 @@ impl Uploads {
                 .files()
                 .uploaded(&local_storage_id, &storage_id, now_ms)?)
         })?;
+        self.mapped = true;
         self.claimed.remove(&upload.local_storage_id);
         self.struck.remove(&upload.local_storage_id);
         if let Some(commit) = completed {
@@ -749,6 +752,7 @@ impl Uploads {
             store.files().delete(&local_storage_id)?;
             Ok(())
         })?;
+        self.mapped = true;
         self.claimed.remove(&upload.local_storage_id);
         self.struck.remove(&upload.local_storage_id);
         Ok(())

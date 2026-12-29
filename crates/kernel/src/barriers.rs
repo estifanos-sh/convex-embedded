@@ -70,7 +70,7 @@ impl Barriers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
-    pub(crate) fn untold(&mut self) {
+    pub(crate) const fn untold(&mut self) {
         self.moved = true;
     }
 

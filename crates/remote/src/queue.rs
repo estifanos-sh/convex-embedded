@@ -5,6 +5,12 @@ use std::collections::{VecDeque, vec_deque};
 /// docs/spec/sync/remote.yaml, Turn
 pub(crate) struct Queue<T>(VecDeque<T>);
 
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> Queue<T> {
     pub(crate) const fn new() -> Self {
         Self(VecDeque::new())

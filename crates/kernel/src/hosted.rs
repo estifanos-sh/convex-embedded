@@ -655,6 +655,11 @@ impl Hosted {
         self.barriers.moved()
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) const fn unbarred(&mut self) {
+        self.barriers.untold();
+    }
+
     /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn settled(&mut self) {
         self.stirred |= !self.deferred.is_empty();

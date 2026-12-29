@@ -352,7 +352,7 @@ impl Client {
     pub(crate) fn share(
         &mut self,
         now: Time,
-        (below, asked): (Option<u64>, Option<u64>),
+        below: Option<u64>,
         (store, outbox, watches, broken, sealer): (
             &EmbeddedStore,
             &mut Outbox,
@@ -361,7 +361,7 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.send(Input::Share { below, asked }, now, watches.names());
+        self.send(Input::Share { below }, now, watches.names());
         self.drain(store, outbox, watches, broken, sealer);
     }
 

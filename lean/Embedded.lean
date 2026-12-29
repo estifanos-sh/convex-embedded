@@ -125,3 +125,4 @@ import Embedded.Names
 import Embedded.Slots
 import Embedded.Counted
 import Embedded.Unsettled
+import Embedded.Front

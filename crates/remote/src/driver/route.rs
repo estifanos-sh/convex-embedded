@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use super::{
     ActionEnd, Answered, Driver, Named, Next, Output, Signed,
+    dispatch::Heard,
     identity::{Identity, contract_failure, function_result_error},
     link::{Received, Session},
     ops::Waiter,
@@ -183,7 +184,8 @@ impl Driver {
             );
             out.push(Output::Landed(landed));
             // docs/spec/sync/remote.yaml, Keyless
-            self.pushes.keyable();
+            self.pushes.hear(Heard::Held);
+            self.pushes.hear(Heard::Paged);
         }
         Ok(())
     }

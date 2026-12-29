@@ -379,6 +379,7 @@ impl Seats {
 }
 
 /// docs/spec/sync/pages.yaml, Watch
+#[derive(Default)]
 pub(crate) struct Reads {
     queries: BTreeMap<QueryKey, Query>,
     by_wire: BTreeMap<QueryId, QueryKey>,
@@ -601,19 +602,6 @@ impl Query {
                 ..paged.clone()
             });
             self.request = Arc::new(request);
-        }
-    }
-}
-
-impl Default for Reads {
-    fn default() -> Self {
-        Self {
-            queries: BTreeMap::new(),
-            by_wire: BTreeMap::new(),
-            held: Queue::new(),
-            seats: Seats::default(),
-            unsettled: BTreeSet::new(),
-            link: 0,
         }
     }
 }

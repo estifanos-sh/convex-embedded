@@ -13,30 +13,40 @@ use crate::{
     push::{PushEnvelope, Removal, Reseal},
 };
 
+/// docs/spec/sync/remote.yaml, Turn
+#[derive(PartialEq, Eq)]
+pub(in crate::driver) enum Heard {
+    Moved,
+    Rebound,
+    Mapped,
+    Appended,
+    Shared,
+    Barred,
+    Fenced,
+    Held,
+    Paged,
+    Resealed,
+    Answered,
+}
+
 /// docs/spec/sync/remote.yaml, Batched
+#[cfg_attr(feature = "counters", derive(Debug))]
 pub(in crate::driver) enum On {
+    /// docs/spec/sync/remote.yaml, Turn
+    Commit,
     /// docs/spec/files/upload.yaml, Bind
     Upload,
     /// docs/spec/sync/keys.yaml, Withheld
     Sender,
     /// docs/spec/sync/peers.yaml, Return
-    #[cfg_attr(
-        not(feature = "counters"),
-        expect(dead_code, reason = "docs/spec/runtime/dispatch.yaml, Harness")
-    )]
+    #[expect(dead_code, reason = "docs/spec/runtime/dispatch.yaml, Harness")]
     Placed { writer: Writer, counter: u64 },
     /// docs/spec/mutations/online.yaml, Barrier
     Barrier,
     /// docs/spec/sync/keys.yaml, Resealed
-    Reseal {
-        mutation: String,
-        named: Vec<Reseal>,
-    },
+    Reseal { named: Vec<Reseal> },
     /// docs/spec/sync/keys.yaml, Told
-    Told {
-        mutation: String,
-        removals: Vec<Removal>,
-    },
+    Told { removals: Vec<Removal> },
     /// docs/spec/storage/durability.md, Sent
     Fence,
     /// docs/spec/sync/remote.yaml, Keyless
@@ -47,13 +57,32 @@ pub(in crate::driver) enum On {
         filed: String,
         unkeyed: bool,
     },
-    /// docs/spec/sync/remote.yaml, Keyless
-    Keyed,
     /// docs/spec/sync/peers.yaml, Waited
     Shown(Unanswered),
 }
 
+impl On {
+    /// docs/spec/sync/remote.yaml, Turn
+    pub(in crate::driver) fn ends(&self, heard: &Heard) -> bool {
+        matches!(
+            (self, heard),
+            (_, Heard::Rebound)
+                | (Self::Commit, Heard::Moved)
+                | (Self::Upload, Heard::Mapped)
+                | (Self::Sender, Heard::Appended)
+                | (Self::Placed { .. }, Heard::Shared)
+                | (Self::Barrier, Heard::Barred)
+                | (Self::Fence, Heard::Fenced)
+                | (Self::Keys { .. }, Heard::Held)
+                | (Self::Shown(_), Heard::Paged)
+                | (Self::Reseal { .. }, Heard::Resealed)
+                | (Self::Told { .. }, Heard::Answered)
+        )
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Waited
+#[cfg_attr(feature = "counters", derive(Debug))]
 struct Shown {
     table: String,
     id: String,
@@ -82,6 +111,7 @@ impl Shown {
 
 /// docs/spec/sync/peers.yaml, Waited
 #[derive(Default)]
+#[cfg_attr(feature = "counters", derive(Debug))]
 pub(in crate::driver) struct Unanswered {
     rows: VecDeque<Shown>,
 }

@@ -8,7 +8,7 @@ use sequence::Writer;
 use storage::{CommitSeq, Locus, Rejection};
 
 use super::{
-    dispatch::{Lane, On, Pushes, Resolved, limit_or, told},
+    dispatch::{Front, Heard, On, Pushes, Resolved, limit_or, told},
     held::{Paged, Taken, rejected},
     link::Session,
     reads::{Reads, Seat, Seats},
@@ -425,16 +425,9 @@ impl Pushes {
         }
         let transitions = self.watch.transitions;
         let turned = self.watch.turn(session, held, paged, tick, seats);
-        if self.watch.transitions != transitions
-            && let Lane::Waits {
-                seq,
-                on: On::Keys { .. },
-            } = self.lane
-        {
-            self.lane = Lane::Waits { seq, on: On::Keyed };
-        }
-        #[cfg(feature = "counters")]
         if self.watch.transitions != transitions {
+            self.hear(Heard::Held);
+            #[cfg(feature = "counters")]
             crate::keyless(false);
         }
         turned
@@ -447,19 +440,19 @@ impl Pushes {
         tick: &mut RemoteTick,
         reads: &Reads,
     ) -> RemoteResult<Unhanded> {
-        let Lane::Waits {
-            seq,
-            on:
-                On::Keys {
-                    ref field,
-                    ref row,
-                    ref filed,
-                    unkeyed: true,
-                },
-        } = self.lane
+        let Front::Waits(On::Keys {
+            ref field,
+            ref row,
+            ref filed,
+            unkeyed: true,
+        }) = self.front
         else {
             return Ok(Unhanded::Waits);
         };
+        let Some(seq) = self.turn.seq else {
+            return Ok(Unhanded::Waits);
+        };
+        let (asked_again, unshown) = (self.turn.asked_again.clone(), self.turn.unshown);
         let (field, row, filed) = (field.clone(), Seat::clone(row), filed.clone());
         // docs/spec/fields/log.yaml, Unshown
         let seats = &reads.seats;
@@ -467,9 +460,8 @@ impl Pushes {
             if !seats.stands(&row) {
                 return Ok(Unhanded::Waits);
             }
-            let asked = (seq, Seat::clone(&row));
-            if self.asked_again.as_ref() != Some(&asked) {
-                return Ok(Unhanded::Ask(asked));
+            if asked_again.as_ref() != Some(&row) {
+                return Ok(Unhanded::Ask((seq, row)));
             }
         } else {
             // docs/spec/sync/driver.yaml, Heard
@@ -505,13 +497,13 @@ impl Pushes {
             })?)
         })?;
         // docs/spec/fields/log.yaml, Unshown
-        let stands = taken.0.is_empty() || self.unshown == Some(seq);
-        self.unshown = Some(seq);
+        let stands = taken.0.is_empty() || unshown;
+        self.turn.unshown = true;
         told(tick, taken);
         if stands {
             self.refuse(session, seq, limit_or(Rejection::Rejected, UNSHOWN))?;
         }
-        self.lane = Lane::Waits { seq, on: On::Keyed };
+        self.hear(Heard::Held);
         Ok(Unhanded::Waits)
     }
 

@@ -10,7 +10,7 @@ use storage::{
 };
 use value::{QueryKey, Version};
 
-use super::{Call, Flown, Lane, On, Pushes, Stop, Why, ids::filed, limit_or};
+use super::{Call, Flown, Front, Heard, On, Pushes, Stop, Why, ids::filed, limit_or};
 use crate::{
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
@@ -68,20 +68,21 @@ impl Pushes {
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _dispatch = storage::Phase::enter("dispatch");
-        let Lane::Sent { call, flown, .. } = &self.lane else {
+        let Front::Sent(flight) = &self.front else {
             return Ok(());
         };
-        let (call, flown) = (*call, Rc::clone(flown));
+        let (call, flown) = (flight.call, Rc::clone(&flight.flown));
         let Some((result, at)) = flown.reply.get() else {
             return Ok(());
         };
         let reply = (result, *at);
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(flown.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-        self.lane = match call {
+        self.front = match call {
             Call::Write(seq) => self.wrote(session, reads, tick, (seq, &flown), reply),
             Call::Ask(why) => self.inquired(session, reads, tick, (why, &flown), reply),
         }?;
+        self.hear(Heard::Moved);
         Ok(())
     }
 
@@ -93,7 +94,7 @@ impl Pushes {
         tick: &mut RemoteTick,
         (seq, flown): (CommitSeq, &Flown),
         (result, at): (&FunctionResult, Option<Timestamp>),
-    ) -> RemoteResult<Lane> {
+    ) -> RemoteResult<Front> {
         self.retry = Retry::Clear;
         match result {
             FunctionResult::Value(value) => {
@@ -111,7 +112,7 @@ impl Pushes {
                 let outcome = flown.applied(at, receipt);
                 let landed = flown.localized(landed);
                 self.settled(session, reads, tick, (seq, flown), outcome, &landed)?;
-                Ok(Lane::Idle)
+                Ok(Front::default())
             }
             FunctionResult::ConvexError(thrown) if thrown.data.get("kind").is_some() => {
                 let thrown = Thrown::decode(&thrown.data)?;
@@ -119,7 +120,7 @@ impl Pushes {
             }
             failed => {
                 self.untyped(session, tick, (seq, flown), failed)?;
-                Ok(Lane::Idle)
+                Ok(Front::default())
             }
         }
     }
@@ -132,25 +133,25 @@ impl Pushes {
         tick: &mut RemoteTick,
         (seq, flown): (CommitSeq, &Flown),
         thrown: Thrown,
-    ) -> RemoteResult<Lane> {
+    ) -> RemoteResult<Front> {
         let next = match thrown {
             Thrown::Refused { failure } => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
                 self.refuse(session, seq, failure)?;
-                Lane::Idle
+                Front::default()
             }
             Thrown::Spent {
                 answer,
                 ready_through,
             } => {
                 self.spent(session, reads, tick, (seq, flown), (answer, ready_through))?;
-                Lane::Idle
+                Front::default()
             }
             Thrown::Filed => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
-                self.suspect = None;
-                self.reasked = Some(flown.counter);
-                Lane::Idle
+                self.turn.suspect = false;
+                self.turn.reasked = true;
+                Front::default()
             }
             Thrown::Clock { clock } => {
                 let counter = flown.counter;
@@ -158,29 +159,22 @@ impl Pushes {
                     Ok(store.held().reclock(counter, clock)?)
                 })?;
                 self.not_run(session, tick, flown)?;
-                Lane::Idle
+                Front::default()
             }
             Thrown::Reseal { reseal } => {
-                let on = On::Reseal {
-                    mutation: front_mutation(session)?,
-                    named: reseal,
-                };
-                self.stand_down(session, tick, flown, (seq, on))?
+                self.stand_down(session, tick, flown, On::Reseal { named: reseal })?
             }
             Thrown::Rekey { removals } if removals.is_empty() => {
                 self.unheard(session, tick, flown, Answer::Rekeyed)?;
-                Lane::Idle
+                Front::default()
             }
             // docs/spec/sync/keys.yaml, Told
             Thrown::Rekey { removals } => {
-                let mutation = front_mutation(session)?;
-                let on = On::Told { mutation, removals };
-                self.stand_down(session, tick, flown, (seq, on))?
+                self.stand_down(session, tick, flown, On::Told { removals })?
             }
             Thrown::Moved => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
-                self.suspect = None;
-                Lane::Stopped(Stop::Moved)
+                Front::Stopped(Stop::Moved)
             }
             Thrown::Unbound => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
@@ -196,11 +190,11 @@ impl Pushes {
         session: &Session,
         tick: &mut RemoteTick,
         flown: &Flown,
-        (seq, on): (CommitSeq, On),
-    ) -> RemoteResult<Lane> {
+        on: On,
+    ) -> RemoteResult<Front> {
         self.not_run(session, tick, flown)?;
-        self.suspect = None;
-        Ok(Lane::Waits { seq, on })
+        self.turn.suspect = false;
+        Ok(Front::Waits(on))
     }
 
     /// docs/spec/sync/link.yaml, Called
@@ -216,12 +210,12 @@ impl Pushes {
     }
 
     /// docs/spec/mutations/admission.yaml, Unbound
-    fn unbound(&mut self, flown: &Flown) -> Lane {
+    fn unbound(&mut self, flown: &Flown) -> Front {
         if flown.seated {
             self.seat = None;
-            Lane::Idle
+            Front::default()
         } else {
-            Lane::Stopped(Stop::Unbound)
+            Front::Stopped(Stop::Unbound)
         }
     }
 
@@ -246,10 +240,10 @@ impl Pushes {
         };
         let reason = crate::tick::bounded_cause(&message);
         tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-        if self.suspect == Some(seq) {
+        if self.turn.suspect {
             self.refuse(session, seq, limit_or(Rejection::Rejected, &reason))?;
         }
-        self.suspect = Some(seq);
+        self.turn.suspect = true;
         Ok(())
     }
 
@@ -309,7 +303,7 @@ impl Pushes {
         tick: &mut RemoteTick,
         (why, flown): (Why, &Flown),
         (result, at): (&FunctionResult, Option<Timestamp>),
-    ) -> RemoteResult<Lane> {
+    ) -> RemoteResult<Front> {
         let value = match result {
             FunctionResult::Value(value) => value,
             failed => {
@@ -319,16 +313,16 @@ impl Pushes {
                         let error = function_result_error(protocol::ASK, failed);
                         tick.push_error(crate::tick::bounded_cause(&error.to_string()));
                         self.retry = Retry::Backoff;
-                        Ok(Lane::Idle)
+                        Ok(Front::default())
                     }
                     // docs/spec/sync/push.yaml, Resent
-                    Why::File(seq) if self.suspect == Some(seq) => {
+                    Why::File(_) if self.turn.suspect => {
                         self.unheard(session, tick, flown, Answer::Kept)?;
                         Err(fatal(failed))
                     }
                     Why::File(seq) | Why::Receipt(seq) => {
                         self.untyped(session, tick, (seq, flown), failed)?;
-                        Ok(Lane::Idle)
+                        Ok(Front::default())
                     }
                 };
             }
@@ -343,21 +337,18 @@ impl Pushes {
         Self::sealed(session, &flown.sealing)?;
         self.seat = asked.seat.or_else(|| self.seat.take());
         let (Why::File(seq) | Why::Receipt(seq)) = why else {
-            return Ok(Lane::Idle);
+            return Ok(Front::default());
         };
         let Some((answer, ready_through)) = asked.answers.into_iter().next() else {
             return Err(RemoteError::protocol("an ask answers none of its counters"));
         };
-        self.reasked = None;
-        if matches!(why, Why::Receipt(_)) && matches!(answer, Spent::Behind) {
-            self.unasked = Some(flown.counter);
-        }
+        self.turn.reasked = false;
         self.spent(session, reads, tick, (seq, flown), (answer, ready_through))?;
         if !asked.landed.is_empty() {
             let landed = flown.localized(asked.landed);
             self.ran(session, tick, true, self.ts(), Vec::new(), &landed)?;
         }
-        Ok(Lane::Idle)
+        Ok(Front::default())
     }
 
     fn ts(&self) -> u64 {
@@ -478,8 +469,6 @@ impl Pushes {
         if !flown.retired {
             self.answers.settled(fences, flown.counter);
         }
-        self.resealed = None;
-        self.reasked = None;
         self.decided(decided, std::mem::take(&mut settled.unkeyed));
         self.hidden.append(&mut settled.released.hidden);
         told(tick, (verdicted, written));
@@ -493,17 +482,6 @@ impl Pushes {
         );
         Ok(Some(*flown.committed.get_or_init(|| ts)))
     }
-}
-
-fn front_mutation(session: &Session) -> RemoteResult<String> {
-    session.store.step(Partition, |store| {
-        Ok(match store.writes().next()? {
-            Some((_, Unreleased::Queued(record) | Unreleased::Refused { record, .. })) => {
-                record.push.mutation_id.clone()
-            }
-            _ => String::new(),
-        })
-    })
 }
 
 /// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
