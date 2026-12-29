@@ -118,18 +118,18 @@ Wrapped:
 
 Published:
   rule: >-
-    A public is its suite and the key a wrap of that suite reaches (fields/sealed.yaml, Suited),
-    for suite 2 X-Wing's 1,216-byte encapsulation key, its last 32 bytes the X25519 half; its name
-    is the `SEAL_RECIPIENT` digest of the suite's four bytes little-endian and the key, the 32 bytes
-    a wrap's info, a `Key`'s members, a recipient and every wrap row name it by. A log publishes
-    each public it names once, in the entry that names it: a `Key`'s generation in the `Key`, a
-    device's, link's or recovery member's in the account entry adding it (`Root`, `Add`, `Linked`,
-    `Reset`, `Approved`), an invite's escrow in its `Invite`; an audience entry publishes none, its
-    members' recipients the generations their own logs published. A verifier keeps every public its
-    log published by its name, and a writer wraps to the public a verified log published under the
-    name a row or a commitment names, never to bytes a row carries. A device's recipient is the
-    X-Wing key its seed expands to (Devices), a generation's the one its secret expands to
-    (Identified), each derived as HPKE's X-Wing `DeriveKeyPair` derives one from its 32 bytes.
+    A public is its suite and the key a wrap of that suite reaches (fields/sealed.yaml, Suited), for
+    suite 2 X-Wing's 1,216-byte encapsulation key, its last 32 bytes the X25519 half; its name is
+    the `SEAL_RECIPIENT` digest of the suite's four bytes little-endian and the key, the 32 bytes a
+    wrap's info, a recipient and every wrap row name it by. A log publishes each public it names
+    once, in the entry that names it: a `Key`'s generation in the `Key`, a device's, link's or
+    recovery member's in the account entry adding it (`Root`, `Add`, `Linked`, `Reset`, `Approved`),
+    an invite's escrow in its `Invite`; an audience entry publishes none, its members' recipients
+    the generations their own logs published. A verifier keeps every public its log published by its
+    name, and a writer wraps to the public a verified log published under the name a log or a row
+    names, never to bytes a row carries. A device's recipient is the X-Wing key its seed expands to
+    (Devices), a generation's the one its secret expands to (Identified), each derived as HPKE's
+    X-Wing `DeriveKeyPair` derives one from its 32 bytes.
   from: [Wrapped, Identified, Devices, fields/sealed.Suited, sync/keys.Keyring]
   source:
     - name: X-Wing, the general-purpose hybrid post-quantum KEM (draft-connolly-cfrg-xwing-kem)
@@ -284,16 +284,13 @@ Refused:
 Entries:
   rule: >-
     An entry is signed by its device over the `signed-entry\0` message of its body, its op's names
-    bounded first (sync/keys.yaml, Rooted), an audience's anchored to the device's account log as
-    it holds it and an account's to none (sync/keys.yaml, Anchored), a re-append naming the entry it
+    bounded first (sync/keys.yaml, Rooted), an audience's anchored to the device's account log as it
+    holds it and an account's to none (sync/keys.yaml, Anchored), a re-append naming the entry it
     re-appends (sync/keys.yaml, Reappended); its digest, which the next entry's `prev` names, is
     `SEAL_ENTRY` over its spelling, and its size is its layout's. A sender record is signed over the
     `signed-sender\0` message of the root, the generation's id, the sender key's id, the writer and
-    the `SEAL_WRAP` digest of the whole spelling, its suite first, of its wrap of the sender key
-    to the generation's public half
-    (sync/keys.yaml, Sender). A `Key`'s `members` is the `SEAL_MEMBERS` digest of its (member,
-    recipient) pairs in strictly ascending member order, an account's every member at its place
-    with the name of its public (Published).
+    the `SEAL_WRAP` digest of the whole spelling, its suite first, of its wrap of the sender key to
+    the generation's public half (sync/keys.yaml, Sender).
   from:
     [
       Domains,
@@ -312,16 +309,14 @@ Verifier:
     only by an answer that holds its tip (sync/keys.yaml, Split), every check of an entry made
     before it changes the log and the entries before one refused or waited on kept. Beside it a
     verifier holds (`Held`) the account logs it verified, by root, by each entry's digest and by
-    each device they ever held, so a signer's accounts are found with no walk of every member; the
-    recipients each audience `Key` filed past the generation before it, once read whole
-    (sync/keys.yaml, Staged); whether each account log is read as far as the deployment last
-    answered, so an entry it lacks is not coming (sync/keys.yaml, Anchored); and, for a successor,
-    the succeeded log as far as it verified it (sync/keys.yaml, Reappended), none where it holds
-    none. The log answers what it verified, each by index: its entries' digests, members, devices
-    and labels, its generations by ordinal and id, each account's recipient, admissions, adders,
-    removers, invites, bases, sealers, its link and its succession, and an account log its pins and
-    its devices' sealed `Joined`, each with the generation newest at its place (sync/keys.yaml,
-    Trusted).
+    each device they ever held, so a signer's accounts are found with no walk of every member;
+    whether each account log is read as far as the deployment last answered, so an entry it lacks is
+    not coming (sync/keys.yaml, Anchored); and, for a successor, the succeeded log as far as it
+    verified it (sync/keys.yaml, Reappended), none where it holds none. The log answers what it
+    verified, each by index: its entries' digests, members, devices and labels, its generations by
+    ordinal and id, each account's recipient, admissions, adders, removers, invites, bases, sealers,
+    its link and its succession, and an account log its pins and its devices' sealed `Joined`, each
+    with the generation newest at its place (sync/keys.yaml, Trusted).
   from:
     [
       sync/keys.Split,

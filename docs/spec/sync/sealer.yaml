@@ -125,18 +125,17 @@ Holdings:
   rule: >-
     Each log is held as its entries decoded beside their bytes as they arrived, with the verified
     state its root reached once every account it names is held: the prefix the store keeps or is
-    handed, the accounts it names, each `Key`'s recipients read whole or still being read, this
-    device's entries out of the log until ordered and those ordered but not yet verified
-    (sync/keys.yaml, Ordered), the length the deployment last answered, which the log is read to
-    before this device signs on it, and, once split, the signers of the entries an answer held in
-    place of kept ones (sync/keys.yaml, Split, Succeeded). A read of a log starts at or before the
-    kept tip's own place, so an answer holding another entry there is seen: at it, or, for a needed
-    audience's ring (Asked), where that read was last asked until an answer fills its page; a log is verified from its
-    root once, then extended by the entries past its tip, keeping those before one it refuses or
-    waits on. The holdings index every verified account log's entry digests by root and its
-    devices, whichever path verified it, so an anchor is read in one lookup (sync/keys.yaml,
-    Anchored), and an account log verified past what the store keeps is kept once an audience
-    admits it.
+    handed, the accounts it names, this device's entries out of the log until ordered and those
+    ordered but not yet verified (sync/keys.yaml, Ordered), the length the deployment last answered,
+    which the log is read to before this device signs on it, and, once split, the signers of the
+    entries an answer held in place of kept ones (sync/keys.yaml, Split, Succeeded). A read of a log
+    starts at or before the kept tip's own place, so an answer holding another entry there is seen:
+    at it, or, for a needed audience's ring (Asked), where that read was last asked until an answer
+    fills its page; a log is verified from its root once, then extended by the entries past its tip,
+    keeping those before one it refuses or waits on. The holdings index every verified account log's
+    entry digests by root and its devices, whichever path verified it, so an anchor is read in one
+    lookup (sync/keys.yaml, Anchored), and an account log verified past what the store keeps is kept
+    once an audience admits it.
   from: [sync/keys.Held, sync/keys.Split, sync/keys.Ordered, sync/keys.Anchored, principles.Cost]
 
 Opened:
@@ -216,40 +215,39 @@ Asked:
     entries read, which asks its wrap again, sync/keys.yaml, Held), each member account's log
     through the audience naming it, the sender records a value waits on, an audience's entries from
     the kept tip once more, named by the session of the keys and the ordinal of the ask, while a
-    value waits on a read of the log asked after it was met (sync/keys.yaml, Sender), the recipients of each
-    `Key` held without them (sync/keys.yaml, Staged), the wraps an act reads, each escrow a join
-    asks, and each user's directory row a membership waits on; a joiner no member yet reads by its
-    invite's token (sync/keys.yaml, Invited). A root this device signed is read once the append
-    carrying it is answered: until then the deployment holds nothing of it to answer, and the device
-    holds the whole log (sync/keys.yaml, Hosted). A read answers at most 256 entries, recipients or
-    sender records and the next starts where it ended. Each answer is verified before it moves a
-    log or the store keeps it; a refused read ends the wait on it, and the next answer of what it
-    read ends the refusal and delivers again what waited (sync/keys.yaml, Held). Reads
-    derive from their sources, an account, an audience, a user and the device's own account and
-    acts, one that several name held while any does and asked as the last of them in that order asks it,
-    and a turn builds and hands again only the reads of the sources that changed, every source's
-    once the keys load, a client starts or the store read building them fails, so a keystroke hands
-    nothing and an audience met hands its own reads, whatever the number held. A needed audience whose log is not held, which this
-    device neither signs nor joins by a token, is one read, its ring, named by its row: the
-    deployment finds its root, reads the caller's seat in it once, and answers in the same run,
-    under that seat, its entries from where the ring was
-    asked, this account's wrap of its newest `Key`, that `Key`'s first page of recipients and of
-    sender records, each part the deployment refuses refused as its own read would be, so a cold
-    audience costs one run whatever it waits on, and taking that answer asks nothing again. A log
-    past the ring's first page continues as its own entries read from the kept tip and, while its
-    keyring is active, one entries read for every later page up to the length its last answer
-    named, page k from k·255, so each page holds the tip of the page below it, but none past as many
-    pages from the kept tip as one subscription can answer, each entry a document read
-    (runtime/limits/transactions.yaml, Reserved): a length an answer names describes the range and
-    never asks more, and the pages past it are asked as the kept tip moves. A page answered past
-    the kept tip is held, moving no log, condition or wait until the kept tip reaches it, then taken
-    as the read from the kept tip would be; one below the kept tip is dropped; a keyring left split
-    or stopped drops every page it holds and asks only from its tip, and that read alone ends every
-    wait, its length the largest any taken page answered (sync/keys.yaml, Anchored). Its wrap and
-    recipients read on their own as a held log's are, so no later page answers the ring's other
-    parts again; once its log is held, its entries are read from the tip. The reads a turn hands are
-    asked together, one subscription a keyring (sync/remote.yaml, Keyrings), so the audiences one
-    answer names cost one frame a step, never one crossing an audience.
+    value waits on a read of the log asked after it was met (sync/keys.yaml, Sender), the wraps an
+    act reads, each escrow a join asks, and each user's directory row a membership waits on; a
+    joiner no member yet reads by its invite's token (sync/keys.yaml, Invited). A root this device
+    signed is read once the append carrying it is answered: until then the deployment holds nothing
+    of it to answer, and the device holds the whole log (sync/keys.yaml, Hosted). A read answers at
+    most 256 entries or sender records and the next starts where it ended. Each answer is verified
+    before it moves a log or the store keeps it; a refused read ends the wait on it, and the next
+    answer of what it read ends the refusal and delivers again what waited (sync/keys.yaml, Held).
+    Reads derive from their sources, an account, an audience, a user and the device's own account
+    and acts, one that several name held while any does and asked as the last of them in that order
+    asks it, and a turn builds and hands again only the reads of the sources that changed, every
+    source's once the keys load, a client starts or the store read building them fails, so a
+    keystroke hands nothing and an audience met hands its own reads, whatever the number held. A
+    needed audience whose log is not held, which this device neither signs nor joins by a token, is
+    one read, its ring, named by its row: the deployment finds its root, reads the caller's seat in
+    it once, and answers in the same run, under that seat, its entries from where the ring was
+    asked, this account's wrap of its newest `Key`, that `Key`'s first page of sender records, each
+    part the deployment refuses refused as its own read would be, so a cold audience costs one run
+    whatever it waits on, and taking that answer asks nothing again. A log past the ring's first
+    page continues as its own entries read from the kept tip and, while its keyring is active, one
+    entries read for every later page up to the length its last answer named, page k from k·255, so
+    each page holds the tip of the page below it, but none past as many pages from the kept tip as
+    one subscription can answer, each entry a document read (runtime/limits/transactions.yaml,
+    Reserved): a length an answer names describes the range and never asks more, and the pages past
+    it are asked as the kept tip moves. A page answered past the kept tip is held, moving no log,
+    condition or wait until the kept tip reaches it, then taken as the read from the kept tip would
+    be; one below the kept tip is dropped; a keyring left split or stopped drops every page it holds
+    and asks only from its tip, and that read alone ends every wait, its length the largest any
+    taken page answered (sync/keys.yaml, Anchored). Its wrap reads on its own as a held log's does,
+    so no later page answers the ring's other parts again; once its log is held, its entries are
+    read from the tip. The reads a turn hands are asked together, one subscription a keyring
+    (sync/remote.yaml, Keyrings), so the audiences one answer names cost one frame a step, never one
+    crossing an audience.
   from:
     [
       sync/keys.Held,

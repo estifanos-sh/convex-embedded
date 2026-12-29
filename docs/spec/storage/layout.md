@@ -634,7 +634,7 @@ The keyrings a device holds, each as the deployment answered it and the device v
   row `member` of the membership table `members` named as this device last held it, so a delete
   delivered after a restart still names its user;
 - proposed: `[Keyrings][8][principal][root]` → this device's append to the audience log `root`
-  the deployment has not answered, as it sent it, each of its entries' recipients, the owes it
+  the deployment has not answered, as it sent it, the owes it
   settles, and each page staging its generation ahead of it: sent again, pages first, at the
   next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml, Succeeded
   and Paged);
