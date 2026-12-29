@@ -72,7 +72,7 @@ fn left() {
 
 /// Answers the core's token reads and the deployment's socket until neither is asked more, and
 /// what else the core told its host meanwhile.
-fn settle(driven: &mut Driven, socket: &mut Socket) -> Result<Vec<CoreEffect>, String> {
+pub(super) fn settle(driven: &mut Driven, socket: &mut Socket) -> Result<Vec<CoreEffect>, String> {
     let mut told = Vec::new();
     loop {
         socket.answer(driven)?;
@@ -137,7 +137,7 @@ fn shows(driven: &Driven, from: usize, watch: u32) -> Vec<String> {
 
 /// A device of `pack` at `dir` signed in to a deployment of its own, the reads it is owed answered
 /// only by [`settle`].
-fn signing(
+pub(super) fn signing(
     pack: &str,
     (program, application): (&str, &str),
     dir: &Path,
