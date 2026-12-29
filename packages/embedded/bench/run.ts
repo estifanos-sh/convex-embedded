@@ -286,10 +286,12 @@ const chunkParity = async (prefix: string, say: string[]): Promise<string[]> => 
  * against the Lean oracles of who stands (`lean/Oracle/Standing.lean`, `lean/Oracle/Staged.lean`),
  * each over its named traces and a drawn one. Answers each red gate. */
 const standingParity = (prefix: string): string[] =>
-  [
-    ["standing", "oracle"],
-    ["staged", "staged"],
-  ].flatMap(([domain = "", verb = ""]) => {
+  (
+    [
+      ["standing", "oracle"],
+      ["staged", "staged"],
+    ] as const
+  ).flatMap(([domain, verb]) => {
     const oracle = new Oracle(workspace, domain);
     const drawn = at(prefix, `${domain}-drawn-source.json`);
     oracle.draw(1, 100, drawn);
