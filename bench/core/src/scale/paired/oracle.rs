@@ -21,6 +21,12 @@
 //!   transaction (principles.Convex);
 //! - **written**: a write the demo makes to a page or block its device shows is never refused or
 //!   failed (principles.NoLoss);
+//! - **opened**: no answer a device's core ever published to a watch of `pages:get`, `pages:blocks`,
+//!   `rev:newest` or `spaces:get` is a failure or `null` for a row its device holds or made, unless
+//!   that page was trashed or deleted, the deployment refused its insert, its reader left or was
+//!   removed from its space, the watch stood in another account, or an emptying of the device's
+//!   store took the row and it has not shown it since
+//!   (docs/spec/queries/watches.yaml, `OwnWrites`);
 //! - **agreed**: a page view, one release of one client, lists each block once across its levels,
 //!   each level in its index's order; **landed**, so at the end of every core turn, and no block a
 //!   release listed missing from the next unless the world took it away;
@@ -2781,6 +2787,9 @@ pub(super) struct Rooms {
     /// Those of [`Self::spaces`] the deployment held when their maker's store was emptied, whose
     /// first Key may never land (docs/spec/sync/keys.yaml, Borne).
     stranded: BTreeSet<String>,
+    /// Each page and space a device held or made that an emptying of its store took from it, until
+    /// it shows the page again (**opened**).
+    taken: BTreeSet<(usize, String)>,
     /// How many of the deployment's decisions an earlier quiet judged pages' bins by.
     binned: usize,
     /// The trashes each page's devices saw return since the last quiet.
@@ -3033,6 +3042,7 @@ impl Rooms {
             read: BTreeMap::new(),
             spaces: BTreeMap::new(),
             stranded: BTreeSet::new(),
+            taken: BTreeSet::new(),
             binned: 0,
             trashed: BTreeMap::new(),
             unsent_trashes: BTreeSet::new(),
@@ -4536,13 +4546,17 @@ impl Rooms {
             for at in 0..DEVICES {
                 if self.shows(at, page) {
                     self.pages[page].seen[at] = true;
+                    for row in [&self.pages[page].id, &self.pages[page].space] {
+                        if let Some(row) = row.as_str() {
+                            self.taken.remove(&(at, row.to_owned()));
+                        }
+                    }
                 }
             }
         }
         self.seat()?;
         self.join()?;
         self.load()?;
-        self.argued();
         self.screens()?;
         for pending in std::mem::take(&mut self.pending) {
             let settled = self
@@ -4719,37 +4733,6 @@ impl Rooms {
             .into_iter()
             .find(|(_, author, _)| author == user)
             .map(|(id, _, body)| (id, body))
-    }
-
-    /// No view's watch refused for its arguments (**argued**): the world asks what the demo's page
-    /// view asks, so such a refusal is the world's request out of step with the demo, or the core
-    /// refusing what its deployment admits, and the acts it offers from that view go unoffered.
-    fn argued(&mut self) {
-        for page in 0..self.pages.len() {
-            for at in 0..DEVICES {
-                let Some(view) = self.pages[page].views[at].as_ref() else {
-                    continue;
-                };
-                for watch in [view.get, view.blocks].into_iter().chain(
-                    view.levels
-                        .iter()
-                        .flat_map(|(_, pages)| pages.iter().copied()),
-                ) {
-                    if let Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) =
-                        self.answer(at, watch)
-                        && failure.code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT")
-                    {
-                        self.failed.push((
-                            "argued",
-                            format!(
-                                "device {at}'s view of page {page} refused a watch: {}",
-                                failure.message
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
     }
 
     /// What device `at`'s call made, once it returned `value`.
@@ -6678,6 +6661,14 @@ impl Rooms {
         if let Some((at, event)) = met {
             if matches!(event, "emptied" | "corrupt") {
                 self.strand(at)?;
+                let made = (self.spaces.iter())
+                    .filter(|(_, by)| **by == at)
+                    .map(|(space, _)| space.as_str());
+                let listed = (self.pages.iter())
+                    .flat_map(|page| [page.id.as_str(), page.space.as_str()])
+                    .flatten();
+                self.taken
+                    .extend(made.chain(listed).map(|row| (at, row.to_owned())));
             }
             self.met(at, event);
             // A sign-in moves the token on the open socket, which loses no answer.
@@ -6911,6 +6902,9 @@ impl Rooms {
                     false,
                     Then::Space,
                 )?;
+                // The demo's host sends each frame as its core asks for it, and its screen
+                // watches the new space at once.
+                self.serve(at)?;
             }
             Act::Role { at, viewer } => {
                 // The sheet offers the co-member the role they do not hold, to an owner alone.
@@ -13576,9 +13570,13 @@ impl Rooms {
     /// held to what the deployment answers then, before a later act can change who reads it; in a
     /// quiet world such an id names a row the deployment never held, as written. What it found
     /// where one did.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one walk of each publication: its rows, and its failure or `null`"
+    )]
     fn disclosed(&mut self, quiet: bool) -> Result<Option<String>, String> {
         let users: Vec<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
-        let mut delivered = Vec::new();
+        let (mut delivered, mut blanks) = (Vec::new(), Vec::new());
         for at in 0..DEVICES {
             // A tab of its device's own account reads its device's source, so an admission of
             // either names both (docs/spec/runtime/kernel.yaml, Admitted).
@@ -13591,10 +13589,29 @@ impl Rooms {
             let published = driven.published.as_deref().unwrap_or_default();
             let (since, upto) = (driven.read, published.len());
             for publication in published.get(since..upto).unwrap_or_default() {
-                let Some(CoreAnswer::Returned { value }) = &publication.answer else {
-                    continue;
+                let value = match &publication.answer {
+                    Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                    _ => None,
                 };
-                let Ok(value) = Value::decode(value) else {
+                let failure = match &publication.answer {
+                    Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+                        Some(failure)
+                    }
+                    _ => None,
+                };
+                if failure.is_some() || value == Some(Value::Null) {
+                    for (made, name, args) in &publication.recipients {
+                        blanks.push(Blank {
+                            at,
+                            cleared: publication.cleared.contains(made),
+                            token: publication.token(&driven.identities, *made, shared),
+                            name: name.clone(),
+                            args: args.clone(),
+                            failure: failure.cloned(),
+                        });
+                    }
+                }
+                let Some(value) = value else {
                     continue;
                 };
                 let mut rows = Vec::new();
@@ -13619,6 +13636,9 @@ impl Rooms {
                 }
             }
             driven.read = published.len();
+        }
+        for blank in blanks {
+            self.blanked(&blank)?;
         }
         delivered.append(&mut self.delivered);
         let (mut read, mut lineages) = (BTreeMap::new(), BTreeMap::new());
@@ -13652,13 +13672,7 @@ impl Rooms {
                 ref args,
                 ..
             } = delivery;
-            let account = token.as_ref().and_then(|token| {
-                let held = self.world.renewed(token);
-                users
-                    .iter()
-                    .copied()
-                    .find(|user| super::token(user) == held)
-            });
+            let account = self.holder(token.as_deref());
             let readable = self.readable(&mut read, account, name, args)?;
             shown.retain(|said, _| !readable.contains(said));
             for other in users.iter().filter(|user| Some(**user) != account) {
@@ -13677,6 +13691,110 @@ impl Rooms {
             }
         }
         Ok(None)
+    }
+
+    /// The account whose token `token` is.
+    fn holder(&self, token: Option<&str>) -> Option<&'static str> {
+        let held = self.world.renewed(token?);
+        self.world
+            .peers
+            .iter()
+            .map(|peer| peer.user)
+            .find(|user| super::token(user) == held)
+    }
+
+    /// A failure or `null` a view's watch showed for a row its device holds or made, recorded
+    /// unless the world took the row from its reader (**opened**). A watch refused for its
+    /// arguments is the world's request out of step with the demo, or the core refusing what its
+    /// deployment admits, whatever row it names (**argued**).
+    fn blanked(&mut self, blank: &Blank) -> Result<(), String> {
+        // Only `pages:get` answers `null` for its row gone; `rev:newest` answers it where the page
+        // has no revision.
+        if blank.failure.is_none() && blank.name != "pages:get" {
+            return Ok(());
+        }
+        let at = blank.at;
+        let asked = Value::decode(&blank.args).map_err(|error| error.to_string())?;
+        let id = asked.get("id");
+        let (page, space) = match blank.name.as_str() {
+            "pages:get" | "pages:blocks" | "rev:newest" => {
+                let Some(page) = self.pages.iter().position(|made| Some(&made.id) == id) else {
+                    return Ok(());
+                };
+                (Some(page), self.place(page))
+            }
+            "spaces:get" => (None, id.cloned().unwrap_or(Value::Null)),
+            _ => return Ok(()),
+        };
+        let code = blank.failure.as_ref().map(|failure| {
+            (failure.data.as_ref())
+                .and_then(|data| data.get("code"))
+                .and_then(Value::as_str)
+                .or(failure.code.as_deref())
+                .unwrap_or("uncoded")
+                .to_owned()
+        });
+        let message = (blank.failure.as_ref()).map_or("", |failure| failure.message.as_str());
+        if code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT") {
+            self.failed.push((
+                "argued",
+                format!("device {at}'s {} refused a watch: {message}", blank.name),
+            ));
+            return Ok(());
+        }
+        let held = match page {
+            Some(page) => self.pages[page].seen[at],
+            None => {
+                space.as_str().and_then(|space| self.spaces.get(space)) == Some(&at)
+                    || (self.pages.iter()).any(|made| made.space == space && made.seen[at])
+            }
+        };
+        let binned = page.is_some_and(|page| self.pages[page].bin != Bin::Out);
+        let left = self.has_quit(at, &space)
+            || (self.removed[at].as_ref()).is_some_and(|expelled| expelled.space == space)
+            || self.pending.iter().any(|pending| match &pending.then {
+                Then::Left => pending.at == at && self.inside[at].as_ref() == Some(&space),
+                Then::Expelled {
+                    at: removed,
+                    space: from,
+                } => *removed == at && *from == space,
+                _ => false,
+            });
+        let taken = (id.and_then(Value::as_str))
+            .is_some_and(|row| self.taken.contains(&(at, row.to_owned())));
+        let account = self.holder(blank.token.as_deref());
+        let moved = blank.cleared
+            || self.departed(at)
+            || account.is_some_and(|account| Some(account) != self.user(at));
+        if !held || taken || binned || left || moved {
+            return Ok(());
+        }
+        let inserted = [
+            page.and_then(|page| self.pages[page].id.as_str()),
+            space.as_str(),
+        ];
+        let refused = self.world.socket.rejected()?.iter().any(|record| {
+            (record["inserts"].as_array().into_iter().flatten())
+                .any(|row| row.as_str().is_some() && inserted.contains(&row.as_str()))
+        });
+        if refused {
+            return Ok(());
+        }
+        let reach = if self.reached(at) {
+            "reaching the deployment"
+        } else {
+            "out of the deployment's reach"
+        };
+        self.failed.push((
+            "opened",
+            format!(
+                "a view's watch showed {} for a row its device holds or made\n  device {at} {reach}, {} of {} (page {page:?}): {message}",
+                code.as_deref().unwrap_or("null"),
+                blank.name,
+                id.and_then(Value::as_str).unwrap_or_default(),
+            ),
+        ));
+        Ok(())
     }
 
     /// Whether `delivery`'s device showed its watch `row` under this identity only until an answer
@@ -14412,6 +14530,17 @@ struct Delivered {
     name: String,
     args: Vec<u8>,
     rows: Vec<Value>,
+}
+
+/// A failure or `null` a device's core published to a watch made as one of its providers, with the
+/// token that provider's last admission before it came from (**opened**).
+struct Blank {
+    at: usize,
+    cleared: bool,
+    token: Option<String>,
+    name: String,
+    args: Vec<u8>,
+    failure: Option<binding::Failure>,
 }
 
 /// The outermost rows `value` holds at any depth: each object naming an `_id`.
