@@ -14,6 +14,11 @@
 //! collaborative field whose push waits on its keys, edited under the page, and the bench
 //! application's title another client started, edited under a page whose answers bring none of it,
 //! the first alone or every one. One `gate` line.
+//!
+//! The `said: sender` gate (docs/spec/sync/keys.yaml, Withheld; docs/spec/sync/remote.yaml, Turn):
+//! a write sealed under a sender record the device has just drawn settles once the deployment
+//! answered all it was asked, the frames of a round handed to one turn and no further input
+//! following. One `gate` line.
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState, Sourced, TickEvent};
 use std::cell::RefCell;
@@ -90,6 +95,24 @@ fn settle(driven: &mut Driven, socket: &mut Socket) -> Result<Vec<CoreEffect>, S
         }
         driven.drive(reads)?;
     }
+}
+
+/// Each mutation the core told its host it settled among `told`.
+fn settlements(told: &[CoreEffect]) -> Vec<String> {
+    told.iter()
+        .filter_map(|effect| match effect {
+            CoreEffect::Tick { tick } => Some(&tick.events),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|event| match event {
+            TickEvent::Settlement { settlement } => Some(format!(
+                "{} {:?} {:?} rows {}",
+                settlement.function_name, settlement.outcome, settlement.code, settlement.rows
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What each publication to `watch` from the `from`th showed.
@@ -328,22 +351,7 @@ fn drove(
         }
     });
     let unfired = STEPS.with_borrow_mut(|(held, _)| held.take()).is_some();
-    let told = drove?;
-    let settled: Vec<String> = told
-        .iter()
-        .filter_map(|effect| match effect {
-            CoreEffect::Tick { tick } => Some(&tick.events),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|event| match event {
-            TickEvent::Settlement { settlement } => Some(format!(
-                "{} {:?} {:?} rows {}",
-                settlement.function_name, settlement.outcome, settlement.code, settlement.rows
-            )),
-            _ => None,
-        })
-        .collect();
+    let settled = settlements(&drove?);
     let answer = match driven.settled(call) {
         Some(CoreAnswer::Returned { .. }) => "returned".to_owned(),
         other => format!("{other:?}"),
@@ -659,6 +667,41 @@ fn swept([notes, bench]: [&str; 2], program: &str, dir: &Path) -> bool {
     pass
 }
 
+/// What settled once the deployment answered all it was asked: `spaces:create` of a private space,
+/// and `pages:create` in it before that was sent, its title sealed under the sender record the
+/// device draws for the space.
+fn sender(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let (mut driven, mut socket, _) = signing(pack, (program, "notes"), dir)?;
+    settle(&mut driven, &mut socket)?;
+    let private = Value::Object(Object::from([
+        ("kind", Value::String("private".into())),
+        ("name", Value::String("made".into())),
+    ]));
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "spaces:create", &private),
+    }])?;
+    let Some(CoreAnswer::Returned { value }) = driven.settled(call) else {
+        return Err("no space was made".to_owned());
+    };
+    let page = Value::Object(Object::from([
+        (
+            "space",
+            Value::decode(&value).map_err(|error| error.to_string())?,
+        ),
+        ("parent", Value::Null),
+        ("after", Value::Null),
+        ("title", Value::String("a".into())),
+    ]));
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "pages:create", &page),
+    }])?;
+    Ok(settlements(&settle(&mut driven, &mut socket)?))
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let [pack, bench, program, dir] = args else {
         eprintln!(
@@ -706,8 +749,22 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "control": format!("{sound:?}"),
         })
     );
+    let sealed = sender(pack, program, &dir.join("sender"));
+    let said = sealed.as_ref().is_ok_and(|settled| {
+        settled
+            .iter()
+            .any(|each| each.starts_with("pages:create Applied"))
+    });
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "said: sender: a write waiting on a sender record is sent once it is answered",
+            "pass": said,
+            "settled": format!("{sealed:?}"),
+        })
+    );
     let landed = swept([pack, bench], program, dir);
-    if pass && held && landed {
+    if pass && held && said && landed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -31,9 +31,10 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           relaid)
                               cleared     a device's watches of the deployment's copy and of a
                                           local row, through its clear, and its keys through a
-                                          failed read over a keyring answer, and a mutation
-                                          through a failed read in any store step of the
-                                          replication driver (bench-core scale cleared)
+                                          failed read over a keyring answer, a mutation through
+                                          a failed read in any store step of the replication
+                                          driver, and a write waiting on a sender record
+                                          (bench-core scale cleared)
                               files       a device's action or mutation deletes a stored file,
                                           returning or throwing after, a replicated mutation's
                                           delete and revision of a local row, and a component's

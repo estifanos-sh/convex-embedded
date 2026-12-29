@@ -243,11 +243,9 @@ impl Open {
         self.paced(turn);
     }
 
-    /// docs/spec/storage/outbox.md, Hidden
+    /// docs/spec/storage/outbox.md, Hidden; docs/spec/sync/keys.yaml, Withheld
     fn relisted(&mut self, turn: &mut Turn<'_>) {
-        if let ClientState::Active(client) = &mut self.client
-            && self.watches.hiding()
-        {
+        if let ClientState::Active(client) = &mut self.client {
             client.relist(
                 turn.now,
                 (
