@@ -148,9 +148,10 @@ Pooled:
     (storage/segments.md, Pool), each headed `[magic u32][name length u32][name][checksum u32]`.
     A header of zeros, torn or failing its checksum is a free slot; another format's magic, or two
     slots naming one file, refuse the open. No header needs a sync of its own: the engine syncs a
-    file before a manifest names it, retires only files no manifest names, deletes durably a name
-    it may create again, and the next open deletes, durably, every file no manifest names before it
-    opens or creates one, so a slot names only a file some header wholly named.
+    file before a manifest names it, retires only files no manifest names, deletes durably the one
+    name it creates again, the manifest's, and creates no segment's name twice in a store (Manifest), and the
+    next open deletes, durably, every file no manifest names before it opens or creates one, so a
+    slot names only a file some header wholly named.
   from: [storage/segments.Pool, storage/durability.Order, storage/durability.Ownership]
 
 Sealed:
@@ -219,7 +220,8 @@ Woken:
 Manifest:
   rule: >-
     A store is its manifest: the live log's generation and first sequence, the frozen log a fold
-    under way writes, and the segments that hold everything before, newest first. Two fixed slots
+    under way writes, the segments that hold everything before, newest first, and the next segment
+    id, which a publish passes before a file bears it, so no id names two of its files. Two fixed slots
     hold the two latest, each `[nonce][payload length u32]` then its sealed payload and tag; a
     publish writes over the older slot and syncs it, so a torn publish leaves the other. A slot of
     zeros was never written, and the newest slot that opens is the store; when neither opens and

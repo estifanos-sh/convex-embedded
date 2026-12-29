@@ -151,8 +151,8 @@ is the store's bytes lost: the open answers `Corrupt`, and the store empties and
   then a sealed table of the partitions, range deletions and the segment's id, then a footer
   holding the salt.
 - **Manifest**: two 4096-byte slots, each sealed and holding its version, the store's id, the live
-  log's generation and first sequence, the frozen log's while a fold is under way, and the segment
-  ids; the newest slot that opens wins.
+  log's generation and first sequence, the frozen log's while a fold is under way, the segment
+  ids and the next segment id; the newest slot that opens wins.
 
 ## Files on each host
 

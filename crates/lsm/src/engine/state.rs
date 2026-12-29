@@ -100,7 +100,6 @@ pub(crate) struct Files {
     pub(crate) manifest: Manifest,
     pub(crate) segments: Rc<[Rc<Segment>]>,
     pub(crate) retired: Vec<Rc<Segment>>,
-    pub(crate) next: u64,
 }
 
 pub(crate) enum Fold {

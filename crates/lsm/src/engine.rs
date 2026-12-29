@@ -268,11 +268,6 @@ impl Engine {
             fold,
             stamp,
         } = Self::replayed(journal, &manifest, &segments, options.filtered, fresh)?;
-        let next = manifest
-            .segments
-            .iter()
-            .max()
-            .map_or(1, |newest| newest + 1);
         let running = Box::new(Opened {
             live,
             log,
@@ -284,7 +279,6 @@ impl Engine {
                 manifest,
                 segments,
                 retired: Vec::new(),
-                next,
             },
             marked: Ranges::default(),
             wasted: 0,

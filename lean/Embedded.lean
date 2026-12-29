@@ -120,3 +120,4 @@ import Embedded.Watch
 import Embedded.Accounts
 import Embedded.Joined
 import Embedded.Cells
+import Embedded.Slots

@@ -2,6 +2,7 @@
 
 use crate::Error;
 use crate::maintenance::Phase;
+use crate::manifest::Manifest;
 use crate::merge::{Member, Merge};
 use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
@@ -74,8 +75,7 @@ impl Engine {
         purpose: Purpose,
         members: Vec<Rc<Segment>>,
     ) -> Result<Job, Error> {
-        let id = files.next;
-        files.next += 1;
+        let id = files.manifest.next;
         let mem = match &purpose {
             Purpose::Fold(mem) => Some(mem),
             Purpose::Merge | Purpose::Spans(_) => None,
@@ -92,6 +92,14 @@ impl Engine {
         let total =
             mem.map_or_default(Mem::work) + members.iter().map(|segment| segment.work).sum::<u64>();
         let sources = members.len() + usize::from(mem.is_some());
+        // docs/spec/storage/lsm.yaml, Manifest
+        let passed = Manifest {
+            version: files.manifest.version + 1,
+            next: id + 1,
+            ..files.manifest.clone()
+        };
+        files.slots.publish(&passed, &self.cipher)?;
+        files.manifest = passed;
         let file = self.unnamed(id);
         let scratch = std::mem::take(&mut *self.built.borrow_mut());
         let builder = Builder::open(

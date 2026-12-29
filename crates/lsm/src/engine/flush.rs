@@ -42,6 +42,7 @@ impl Engine {
             first: running.log.next(),
             frozen: Some((generation, manifest.first)),
             segments,
+            next: manifest.next,
         };
         let mut log = running.log.following(next.first);
         self.name_file(&mut running.files, next, file)?;
@@ -191,6 +192,7 @@ impl Engine {
                 first,
                 frozen: None,
                 segments,
+                next: manifest.next,
             };
             self.name_file(&mut running.files, next, file)?;
             running.log.retire(&running.files.manifest);

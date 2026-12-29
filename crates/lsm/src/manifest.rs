@@ -17,6 +17,8 @@ pub(crate) struct Manifest {
     /// docs/spec/storage/lsm.yaml, Manifest
     pub(crate) frozen: Option<(u64, u64)>,
     pub(crate) segments: Vec<u64>,
+    /// docs/spec/storage/lsm.yaml, Manifest
+    pub(crate) next: u64,
 }
 
 pub(crate) struct Slots {
@@ -57,6 +59,7 @@ impl Slots {
             first: 1,
             frozen: None,
             segments: Vec::new(),
+            next: 1,
         }
     }
 
@@ -115,7 +118,7 @@ impl Manifest {
     }
 
     fn encode(&self, slot: u64, cipher: &Cipher) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEAD + 60 + 8 * self.segments.len() + TAG);
+        let mut out = Vec::with_capacity(HEAD + 68 + 8 * self.segments.len() + TAG);
         let nonce = cipher.nonce();
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&[0; 4]);
@@ -131,6 +134,7 @@ impl Manifest {
         for segment in &self.segments {
             payload.extend_from_slice(&segment.to_le_bytes());
         }
+        payload.extend_from_slice(&self.next.to_le_bytes());
         let length = crate::frame::length(out.len() - HEAD).to_le_bytes();
         out[NONCE..HEAD].copy_from_slice(&length);
         let tag = cipher.seal(&Self::data(slot, length), &nonce, &mut out[HEAD..]);
@@ -157,10 +161,12 @@ impl Manifest {
             return None;
         };
         let (count, rest) = rest.split_first_chunk::<4>()?;
-        let segments = rest
+        let (segments, after) = rest
             .as_chunks::<8>()
             .0
-            .get(..usize::try_from(u32::from_le_bytes(*count)).ok()?)?
+            .split_at_checked(usize::try_from(u32::from_le_bytes(*count)).ok()?)?;
+        let next = u64::from_le_bytes(*after.first()?);
+        let segments = segments
             .iter()
             .map(|word| u64::from_le_bytes(*word))
             .collect();
@@ -172,6 +178,7 @@ impl Manifest {
             first: u64::from_le_bytes(first),
             frozen: (frozen != 0).then_some((frozen, u64::from_le_bytes(frozen_first))),
             segments,
+            next,
         })
     }
 }
