@@ -13,8 +13,8 @@ export type Described = Omit<Attached, "storage">;
 
 /**
  * A picked, pasted or dropped file being stored on the device and placed as a block, its failure
- * kept on it, never dropped, until a retry stores it (Principle 5). `B` is the host's body for
- * the post: the browser's `File`, React Native's bytes.
+ * kept on it, never dropped, until a retry stores it (principles.NoLoss). `B` is the host's body
+ * for the post: the browser's `File`, React Native's bytes.
  */
 export class Upload<B> {
   readonly state = new Signal<UploadState>({ kind: "unstored" });

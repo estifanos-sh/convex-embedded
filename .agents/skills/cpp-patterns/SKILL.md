@@ -9,7 +9,7 @@ The hand-written C++ is the React Native module (`packages/platforms/react-nativ
 `android/src/main/cpp`): the pure C++ TurboModule over the host library's C ABI, with exceptions and
 C++20 (`packages/platforms/react-native/android/CMakeLists.txt`). ICU4C is called from Rust through its C API
 (`crates/icu`), with no C++ of ours beside it. The module is a thin end: the core is Rust and sans-IO
-(AGENTS.md, Principle 3), so C++ performs what a platform must and holds no policy. No C++ calls
+(AGENTS.md, Events), so C++ performs what a platform must and holds no policy. No C++ calls
 JNI: Android's platform reaches the Kotlin platform through the library's `cem_android_*`, whose
 Rust (`crates/host/src/abi/jni/android.rs`, `crates/host/src/abi/jni/mod.rs`) is the one JNI surface.
 
@@ -21,7 +21,7 @@ Load `cpp-coding-standards` for idiom. Where it disagrees with this page, this p
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | E.2, E.14: throw custom exception types to signal failure            | Only inside the module, between its own C++ functions (`Platform` methods throw `std::runtime_error`). Nothing throws across a boundary                                                       |
 | E.17: do not catch every exception in every function                 | A boundary function catches everything it can raise, or is `noexcept` so a failure ends the process rather than unwinding into Rust, Java, Swift or the JavaScript engine                    |
-| Concurrency (CP.\*): `std::thread`, `std::async`, `std::condition_variable` | None. The library owns its serial thread; the platform answers from whichever thread finished its work; a wait ends on its event (Principle 3). A `std::mutex` guards state two threads reach |
+| Concurrency (CP.\*): `std::thread`, `std::async`, `std::condition_variable` | None. The library owns its serial thread; the platform answers from whichever thread finished its work; a wait ends on its event (Events). A `std::mutex` guards state two threads reach |
 | Example comments, Doxygen blocks on every function                   | CLAUDE.md: no narration; a comment says what the code cannot. The upstream examples' comments are not a style to copy                                                                       |
 | `std::format`, `std::span`, concepts, ranges (C++20/23)              | The module is C++20. Use what the file's standard has, and add nothing that grows a shipped artifact (`docs/engineering/size.yaml`)                                                              |
 | Naming per the guidelines' examples                                  | The names already in the file and its neighbours (below)                                                                                                                                    |
@@ -74,7 +74,7 @@ unwritten on failure (`double values[2] = {0, 0}`).
 ## 4. Threads and time
 
 No `std::thread`, `std::async`, sleep, timer, `std::chrono` deadline or polling loop (AGENTS.md,
-Principle 3; it holds Rust and TypeScript too, and here only a reader checks it). The platform
+Events; it holds Rust and TypeScript too, and here only a reader checks it). The platform
 code is the host's IO end: it starts a socket or a transfer and calls its `Done` or `Answer` exactly
 once, when the platform reports the end.
 

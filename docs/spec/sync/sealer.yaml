@@ -61,7 +61,7 @@ Restated:
     call starts or continues the one act the keys hold, which every later run of that call reads
     until it ends, and ends as done, as an answer (an invite's token and link, a join's audience
     row and token) or as waiting on what the deployment or the host still owes.
-  from: [sync/keys.Unlocked, sync/keys.Unlock, principles.Events, principles.Explicit]
+  from: [sync/keys.Unlocked, sync/keys.Unlock, principles.Events]
 
 Walked:
   rule: >-
@@ -93,8 +93,7 @@ Withheld:
     stands and shows that run whatever it answers, and a held answer goes to its caller, which
     outlives its partition (runtime/tabs.yaml, Receipt), with its envelopes, and the move writes
     no record of it beyond the receipt its commit wrote.
-  from:
-    [fields/sealed.Unkeyed, principles.Deterministic, principles.Events, principles.Authorization]
+  from: [fields/sealed.Unkeyed, principles.Deterministic, principles.Events, principles.Reach]
 
 Noted:
   rule: >-
@@ -203,7 +202,7 @@ Needed:
       sync/peers.Room,
       sync/driver.Reach,
       fields/sealed.Unkeyed,
-      principles.Authorization,
+      principles.Reach,
       principles.Cost,
       principles.Events,
     ]

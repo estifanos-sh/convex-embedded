@@ -127,7 +127,7 @@ narrowed) is one no reset carries: no slice runs under a schema the deployment r
 rewrites a table whole. Nor does a reset carry a new table filled only as rows it keeps are written
 (Kept): Convex accepts that push, the rows kept from before it have no entry there, and a read
 through it answers as if they did not exist. Either change ships with no migration
-(principles.NoCompat) onto a deployment whose component tables, every table of the component's
+(principles.OnePath) onto a deployment whose component tables, every table of the component's
 schema, are cleared before the push. A component holding none of that state is current under any
 stamp (Current): its first mutation stamps it and begins an epoch (Epoch), the application's rows
 stand with the values rendered in them, each field's next read compiling a row from the empty value

@@ -44,7 +44,7 @@ Confined:
     The pending promises and each store's listener are made, touched and destroyed on the
     JavaScript thread alone; the table of open stores, into which opens settle from the library's
     thread, is locked.
-  from: [Module, principles.Explicit]
+  from: [Module]
 
 Named:
   rule: >-
@@ -95,7 +95,7 @@ Closed:
     keeps what the platform answered as it let go, iOS's background time, until the library closed
     it; a turn of a store already closing performs nothing. The store is one value, open with its
     core or closed, so a turn reads the core it performs on rather than a flag beside it.
-  from: [Platform, storage/owner.Suspended, principles.Explicit]
+  from: [Platform, storage/owner.Suspended, principles.OnePath]
 
 Cleared:
   rule: >-

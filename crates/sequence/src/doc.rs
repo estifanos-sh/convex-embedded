@@ -211,7 +211,7 @@ impl Doc {
     }
 }
 
-/// docs/spec/principles.yaml, Explicit
+/// docs/spec/principles.yaml, `OnePath`
 pub(crate) enum Found<T = Rc<Doc>> {
     Held(T),
     /// docs/spec/fields/log.yaml, Named

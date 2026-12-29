@@ -38,7 +38,7 @@ Registered:
     its registration then closes, so a key unlisted between the admission and the registration is
     cut off by that registration's event, never a clock. A disconnect forgets the connection and
     aborts its subscription's task.
-  from: [Admit, sync/peers.Admitted, principles.Events, principles.Explicit]
+  from: [Admit, sync/peers.Admitted, principles.Events]
 
 Stopped:
   rule: >-

@@ -5,7 +5,7 @@ Identity:
   rule: >-
     The core holds every start while the store holds an identity no provider holds the session for,
     so no session signs a held identity out before a client sets or clears its source.
-  from: [principles.Authorization]
+  from: [principles.Reach]
 
 Mismatch:
   rule: >-
@@ -108,7 +108,7 @@ Attach:
     landing count it attached at, until the session stops, which detaches it. An instance the core
     reopens (runtime/kernel.yaml, Reopened) is reopened, and reasked once a start asks the read,
     until a read accepts: both read offline (sync/status.yaml, States).
-  from: [Unaccepted, Thrown, sync/status.States, principles.Explicit]
+  from: [Unaccepted, Thrown, sync/status.States, principles.Events]
   machine:
     states:
       Detached: {}

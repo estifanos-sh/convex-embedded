@@ -40,7 +40,7 @@ Devtools:
     `close()`, or disposing it, removes the panel and its host and stops every subscription it
     opened, once: a second close does nothing. The application closes it before removing its
     target.
-  from: [runtime/client.Panel, principles.Explicit]
+  from: [runtime/client.Panel]
 
 Tested:
   rule: >-

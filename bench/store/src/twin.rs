@@ -2847,7 +2847,7 @@ fn flushed(n: u64) -> Out<u64> {
     Ok(bytes as u64 / EDITS)
 }
 
-/// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit: a writer retired
+/// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, `OnePath`: a writer retired
 /// after another left the retirements a naming began over, while one of them still waits on its
 /// index, is asked for with it.
 fn cursor() -> bool {

@@ -19,7 +19,7 @@ Environment:
     A device holds none of the deployment's environment variables: `process.env` refuses an invalid
     name with Convex's text and reads every valid one `undefined`, in a run and in a module's top
     level alike, asking no one, while the deployment's run reads its own.
-  from: [principles.Authorization, principles.Convex]
+  from: [principles.Convex]
 
 Temporal:
   rule: >-

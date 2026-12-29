@@ -2,7 +2,7 @@
 
 What Convex Embedded's device (Rust, `crates/`) and deployment (TypeScript, `packages/embedded/src`)
 must do, by the Convex concept an app author knows: a consequence of the Principles
-(`principles.yaml`, listed in order in the root `AGENTS.md`), for the people and agents who change
+(`principles.yaml`, summarized in the root `AGENTS.md`), for the people and agents who change
 the code. Each
 file is a title and its rules, each named by an id. A YAML file (every file below but the Markdown
 ones of `storage/` and `sync/reset.md`, and `docs/engineering`) opens with a comment that is its
@@ -20,7 +20,7 @@ and built (shape, size, names) is `docs/engineering`. The sections below map eve
 
 **[principles.yaml](principles.yaml)**
 
-The eleven Principles every design question is decided by, in order; every rule below follows from them or from other rules.
+The eight Principles every design question is decided by; every rule below follows from them or from other rules.
 
 **[queries](queries)**
 

@@ -311,7 +311,7 @@ Hold:
   rule: >-
     A push runs its record's handler in its own transaction (mutations/replay.yaml, Transport), so
     the handler reads the deployment's committed state, checks access again
-    (principles.Authorization) and conflicts as Convex's run of it would. It crosses into the
+    (principles.Reach) and conflicts as Convex's run of it would. It crosses into the
     component once, after the handler: that crossing checks the record is its writer's next counter
     (sync/push.yaml, Behind), judges what the handler left of each field it holds (Prepared),
     keeping what a merge would have given where another value stands (mutations/revisions.yaml,
@@ -330,14 +330,7 @@ Hold:
     judgment, so what it and the handler wrote roll back together, and the push fails the call with
     it (sync/push.yaml, Refused), crossing no second time. A transaction runs a record's handler
     once at most.
-  from:
-    [
-      Snapshot,
-      principles.Convex,
-      principles.Authorization,
-      principles.Cost,
-      principles.Deterministic,
-    ]
+  from: [Snapshot, principles.Convex, principles.Reach, principles.Cost, principles.Deterministic]
 
 Faithful:
   rule: >-
@@ -510,7 +503,7 @@ Prepared:
     A collaborative field's record goes with its ops, keyed on the device's view, and its run is
     handed its declared argument as its arguments carry it, `render(V + ops)`, the value its
     device's run was handed, and never the deployment's head, so no answer of a run turns on a value
-    its caller may no longer read (principles.yaml, Authorization). The push's crossing, after the
+    its caller may no longer read (principles.yaml, Reach). The push's crossing, after the
     run, renders `render(S + ops)` from the deployment's head (with the ids it found spelled hosted,
     fields/lineage.yaml, Respelled) and judges what the handler left of the field against it: a
     field written as the argument it was handed (or its unminted form where the record added a list
@@ -607,11 +600,11 @@ Unshown:
     showed; its push goes as its stub, and the records behind it go. Where that refuses no record of
     the field, or the write still waits after it, the queued write itself is refused, so no write
     waits twice on one answer. Plain Convex's handler would run there: this is harsher, for the
-    device may read no more of the row than its queries return (principles.Authorization), and the
+    device may read no more of the row than its queries return (principles.Reach), and the
     run at head would replace what others wrote. No answer tells the device a text nobody else
     changed from one somebody did, so a record whose text still stands is refused too. Offline the
     record waits.
-  from: [Sown, sync/driver.Heard, principles.Authorization, principles.NoLoss, principles.Events]
+  from: [Sown, sync/driver.Heard, principles.Reach, principles.NoLoss, principles.Events]
 
 Followed:
   rule: >-
@@ -639,7 +632,7 @@ Unlanded:
 Blind:
   rule: >-
     A blind `patch` of a required field the row lacks stands on no value the device holds, and
-    Principle 1 decides it: it replaces the deployment's as Convex's `patch` does, so its record
+    principles.Convex decides it: it replaces the deployment's as Convex's `patch` does, so its record
     goes at once carrying no row, runs at head and is kept as a revision (fields/merge.yaml, Head),
     and a field followed until then is let go.
   from: [Unlanded, fields/merge.Head, principles.Convex]

@@ -1,5 +1,5 @@
 /**
- * `sweep [kind] [axis]` (`sweep.ts`): the growth sweep, the quadratic gate (AGENTS.md, Principle 7).
+ * `sweep [kind] [axis]` (`sweep.ts`): the growth sweep, the quadratic gate (principles.Cost).
  * Each size axis grows from an `s` of at least 100 to `10s` alone, the others held at their base,
  * over the same seeded history built by {@link Growth.history}: the items of the field, the
  * operations already applied (history), the records a device holds

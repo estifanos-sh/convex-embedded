@@ -279,7 +279,6 @@ Refused:
       sync/keys.Staged,
       fields/sealed.Envelope,
       principles.Typed,
-      principles.Explicit,
     ]
 
 Entries:

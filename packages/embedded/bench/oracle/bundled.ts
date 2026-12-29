@@ -4,8 +4,9 @@
  * a replicated function, which a hosted call of any of them evaluates whole (`pages.ts` for
  * `pages:editTitle`), bundled as the Convex CLI bundles a function module
  * (convex `bundler/debugBundle.ts`, `innerEsbuild`) with the package's exports built from `src`
- * ({@link EXPORTS}). Its bytes are reported, never gated (AGENTS.md, Principle 8), whole and by
- * the package's directories; the sweep runs from the package's directory, as `bench/run.ts` runs it.
+ * ({@link EXPORTS}). Its bytes are reported, never gated (docs/engineering/shape.yaml, Gates),
+ * whole and by the package's directories; the sweep runs from the package's directory, as
+ * `bench/run.ts` runs it.
  */
 import { build, type Plugin } from "esbuild";
 import { readdirSync, readFileSync } from "node:fs";

@@ -57,7 +57,7 @@ const ROOTED =
   /`((?:packages|crates|scripts|demos|docs|\.agents|\.claude|\.codex|\.ast-grep)\/[^`\s*<>{}|]*)`/g;
 
 process.chdir(new URL("..", import.meta.url).pathname);
-// docs/spec/principles.yaml, Explicit: the shapes the `explicit-state*` rules report, read while the
+// docs/spec/principles.yaml, OnePath: the shapes the `explicit-state*` rules report, read while the
 // rest of the gate runs.
 const explicit = new Promise<string>((done, failed) => {
   execFile(
@@ -372,7 +372,7 @@ for (let next = reached.pop(); next !== undefined; next = reached.pop()) {
 }
 const dead = [...premises.keys()].filter((key) => !live.has(key)).sort();
 const counted = Object.fromEntries([...prose].sort(([a], [b]) => a.localeCompare(b)));
-// docs/spec/principles.yaml, Explicit: a machine citation directly above a type binds it (a Rust
+// docs/spec/principles.yaml, OnePath: a machine citation directly above a type binds it (a Rust
 // enum, a TypeScript union alias or class `state` union, a Swift enum, a Kotlin sealed type): its
 // variants are the machine's states, PascalCase in Rust and Kotlin and lowerCamel in TypeScript
 // `kind` tags and Swift cases, and each wait's variant holds the id that ends it. Every machine is

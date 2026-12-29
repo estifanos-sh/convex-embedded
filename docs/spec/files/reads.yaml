@@ -14,7 +14,7 @@ Uninstalled:
     [
       principles.Deterministic,
       principles.Convex,
-      principles.Authorization,
+      principles.Reach,
       files/hosted.Install,
       files/hosted.Rows,
     ]

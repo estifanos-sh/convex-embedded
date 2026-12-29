@@ -24,6 +24,9 @@ dispatch (Bound). A held field's chunks name each row as the write that placed i
 by the hosted one; the store spells the view as it files each row where the view becomes the row's
 document or a read's value, and judges whether the document shows the view in that spelling, so the
 field's document and every read of it name the row as the page of its rows does.
+Storage keys a row by a hosted id other than its lineage only in its mapping, the lineage pair, the
+indexes of protocol state that storage/layout.md spells with one and a reference no mapping names
+yet, none of them a second name for it.
 
 ## Minted
 

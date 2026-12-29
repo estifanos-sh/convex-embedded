@@ -106,7 +106,7 @@ Answered:
     to take (`same`), and any other row whole, each place at most once, or it is a protocol error;
     a collaborative field it carries holds what the run wrote, never the stored value the row keeps
     until its fold (fields/merge.yaml, Head), which a run that replaced the row unread never handed
-    anyone (principles.Authorization), and none of a field the run restored there, whose value is a
+    anyone (principles.Reach), and none of a field the run restored there, whose value is a
     stored one; it names no creation time for an insert, for Convex stamps an insert's
     `_creationTime` that only a later read of the row tells, so the device keeps its own until a
     page answers the row (sync/pages.yaml, Applied).
@@ -314,7 +314,7 @@ Forward:
     [
       Batch,
       Lost,
-      principles.Authorization,
+      principles.Reach,
       principles.Convex,
       principles.NoLoss,
       principles.Typed,

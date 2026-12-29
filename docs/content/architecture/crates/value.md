@@ -67,7 +67,7 @@ TypeScript both reproduce. Everything else is hand-written. See
 
 - **One representation.** A value has one canonical encoding, and the `Reader` refuses any other,
   so two equal values have equal bytes and a hash of the bytes is a hash of the value (the
-  Principles' "a value keeps one representation").
+  OnePath principle's one representation).
 - **One hash.** Every digest goes through `Hasher` under a registered domain; only the generated
   `domain.rs` can name one. Parts are framed with a big-endian length (`docs/spec/sync/contracts.yaml`,
   Hasher).

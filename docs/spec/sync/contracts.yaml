@@ -19,7 +19,7 @@ Identities:
     workers of different bundles sharing one store, `runtime` a bytecode pack against its engine
     (`EMBEDDED_DEFINITION`), and `outbox`, the outbox's format, frozen from 1.0 and before it rotated by emptying
     (storage/outbox.md, Frozen).
-  from: [Derived, principles.NoCompat]
+  from: [Derived, principles.OnePath]
 
 Said:
   rule: >-
@@ -60,7 +60,7 @@ Rebuilt:
     from the stable release (1.0) the outbox, sealed data and the lane-negotiation envelopes alone
     are read across versions, and before it none is (storage/outbox.md, Frozen; fields/sealed.yaml,
     Frozen; sync/upgrade.yaml, Envelope).
-  from: [principles.NoCompat]
+  from: [principles.OnePath]
 
 Handed:
   rule: >-
@@ -75,7 +75,7 @@ Sink:
     parts' pieces stand; counted, with its parts' bytes and the pieces they leave; hashed, by
     SHA-256, SipHash or an FNV-1a sum, for an identity that never builds the encoding; or written
     into a buffer the caller sized, with how many bytes it was given past the end.
-  from: [Hasher, principles.Explicit]
+  from: [Hasher, principles.OnePath]
   machine:
     states:
       Buffer: { holds: { bytes: opaque, place: u32, pieces: opaque } }
@@ -126,7 +126,7 @@ Stored:
     (`tools/contract/stored.ts`), which a schema declares as bytes or text alone. A column written
     in another order rotates it, and generation fails while a column of either is neither sampled
     nor named as holding no layout.
-  from: [Derived, storage/component/tables.Contract, principles.NoCompat]
+  from: [Derived, storage/component/tables.Contract, principles.OnePath]
 
 Domains:
   rule: >-

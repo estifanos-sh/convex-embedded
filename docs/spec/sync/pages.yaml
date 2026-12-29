@@ -100,7 +100,7 @@ Caller:
     none is one run for every caller watching its span, and any other is one
     run a caller. A plain call of a replicated query (a Convex client's, or any function's
     `runQuery`) answers its handler's value alone.
-  from: [principles.Cost, principles.Authorization]
+  from: [principles.Cost, principles.Reach]
   source:
     - name: Convex query cache
       what: >-
@@ -124,7 +124,7 @@ Sealed:
     stamp says, as plain Convex does (`lean/Embedded/Plain.lean`, `whole`, `through`). A device-only query's cursors are the device's: they
     never leave the device and name only rows it holds, and Convex's cursor is opaque to the
     application by its format, which the device's keeps (queries/pagination.yaml, Cursors).
-  from: [Stateless, Caller, principles.Authorization, principles.Convex]
+  from: [Stateless, Caller, principles.Reach, principles.Convex]
   source:
     - name: Convex keybroker
       what: >-
@@ -170,7 +170,7 @@ Stand:
       queries/watches.Upgraded,
       queries/watches.Holds,
       queries/pagination.Split,
-      principles.Authorization,
+      principles.Reach,
       principles.Deterministic,
     ]
 
@@ -237,7 +237,7 @@ Unreturned:
     for that key, and a `.unique()` one of existence and multiplicity: none, one or many. A change
     to withheld rows reaches the device only where it flips a mark. The deployment keeps what the
     run read in Convex's subscription of the read, which runs it again when such a row changes.
-  from: [Fingerprint, principles.Authorization, principles.Convex]
+  from: [Fingerprint, principles.Reach, principles.Convex]
   source:
     - name: Convex sync protocol
       what: >-
@@ -315,7 +315,7 @@ Abreast:
     brought a text before it, `limit` where it brought none. So a read never fails for a text
     (`lean/Embedded/Abreast.lean`, `fold_serves`, `seed_passes`, `counted_through`,
     `passed_took`, `limit_only`, `skip_free`, `removed_lands`).
-  from: [Sealed, Reduced, principles.Convex, principles.Cost, principles.Authorization]
+  from: [Sealed, Reduced, principles.Convex, principles.Cost, principles.Reach]
 
 Brought:
   rule: >-
@@ -374,7 +374,7 @@ Stateless:
     (sync/auth/switch.yaml, Ends), and a read reads no identity of its own. An open and a re-run
     name no replica, so the same open or re-run from devices Convex answers alike (Caller) is one
     cached run, as the same query of Convex's clients is.
-  from: [principles.Authorization, principles.Cost, principles.Convex]
+  from: [principles.Reach, principles.Cost, principles.Convex]
 
 Withheld:
   rule: >-
@@ -526,7 +526,9 @@ Applied:
     Unanswered) has not answered: its copy of a row stands over no write, which lands on the row as
     it releases, save a delete, whose row stays as the page holds it until it answers, a page never
     listing a row the store lacks.
-  from: [Release, CatchUp, principles.Events]
+    No image this device or a peer wrote stands for the deployment's answer to a settlement, a
+    release or a barrier.
+  from: [Release, CatchUp, principles.Events, principles.Deterministic]
 
 Hidden:
   rule: >-
@@ -647,10 +649,9 @@ CatchUp:
     subscribed again: until then it counts as dormant, and its answer landing runs again every
     result held withheld, whether or not its bytes changed, those results alone and kept as a set of
     their watches, so a landing costs what it touches (queries/watches.yaml, Upgraded;
-    principles.Explicit). Woken, its fields' owed writes are listed again, as a page that goes
+    principles.Events). Woken, its fields' owed writes are listed again, as a page that goes
     dormant lists them.
-  from:
-    [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost, principles.Explicit]
+  from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
 
 Cost:
   rule: >-

@@ -57,7 +57,7 @@ Local:
     never uploads, a replicated function never reaches it (a call naming its id, a read and a delete
     are refused `EMBEDDED_UNSUPPORTED`, and `system.query` omits it), and a local function deletes no
     other file (`EMBEDDED_UNSUPPORTED`).
-  from: [runtime/schema.Local, principles.Explicit]
+  from: [runtime/schema.Local, principles.Reach]
 
 Url:
   rule: >-

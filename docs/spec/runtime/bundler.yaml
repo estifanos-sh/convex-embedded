@@ -84,7 +84,7 @@ Stateless:
     a binding declared as an array literal, `Map`, `Set`, `WeakMap` or `WeakSet`. An instance
     field's initializer is inside a function. What evaluation itself runs, a function called where
     it is written or handed to an array's iterator outside every function, is no such write.
-  from: [Reached, principles.Explicit, principles.Typed]
+  from: [Reached, principles.Deterministic, principles.Typed]
 
 Hashed:
   rule: >-

@@ -1,5 +1,5 @@
 //! `bench-store twin growth [kind] [axis]`: the growth sweep's device side, the quadratic gate
-//! (AGENTS.md, Principle 7), over the histories `packages/embedded/bench/oracle/growth.ts` builds,
+//! (principles.Cost), over the histories `packages/embedded/bench/oracle/growth.ts` builds,
 //! word for word, with the twin's `reopen` in each probe round and its room rank after each of the
 //! held device's writes, which the deployment's stand-in never gives. Each size axis grows from `s` to
 //! `10s` alone: the items of the field, the operations already applied (history), the records one

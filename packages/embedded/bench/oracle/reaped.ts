@@ -11,7 +11,7 @@
  *
  * A removal is counted beside `n` live stagings that wrap other members, one removal a staging,
  * and for a member `n` earlier generations filed: it touches the stagings wrapping its own member
- * alone (AGENTS.md, Principle 7).
+ * alone (principles.Cost).
  */
 import { LIMITS } from "../../src/lib/limits";
 import { writeWrap } from "../../src/lib/sealed";

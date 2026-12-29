@@ -57,7 +57,7 @@ Writer:
     It reads a field for a record only as that writer (fields/log.yaml, Reads): a record carrying
     a field row of another writer is refused so before any field's log is read for it or its
     handler runs.
-  from: [fields/log.Reads, principles.Authorization, principles.Typed]
+  from: [fields/log.Reads, principles.Reach, principles.Typed]
 
 Bound:
   rule: >-
@@ -69,7 +69,7 @@ Bound:
     no identity spends another's counters: its handler runs as the identity its replica is bound to,
     which is the pusher's, a carried push's too, reading only what that identity's own authorization
     allows. A field's hosted writer has no root and is bound to none.
-  from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Rotate, principles.Authorization]
+  from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Rotate, principles.Reach]
 
 Partitioned:
   rule: >-
@@ -101,8 +101,7 @@ Session:
     function writes, as plain Convex runs it under that token, until the token expires or a push
     stamps the row again, and learns no value; `stale` tells it that another writer wrote a field
     its record wrote.
-  from:
-    [Bound, Partitioned, sync/auth/partitions.Principal, principles.Authorization, principles.Cost]
+  from: [Bound, Partitioned, sync/auth/partitions.Principal, principles.Reach, principles.Cost]
   source:
     - name: Convex Auth 2.1.0
       what: >-
@@ -220,7 +219,7 @@ Reminted:
     elapsed time. A resend whose held rows of a field are not the receipt's, its store having minted
     the record again (a restored copy's, sync/reclaim.yaml, Copies), is answered from its receipt
     with that field `reminted` and the receipt's rows of it, whatever its run did with the field,
-    so no resend tells whether the deployment kept the write (principles.yaml, Authorization):
+    so no resend tells whether the deployment kept the write (principles.yaml, Reach):
     the device takes the receipt's rows as the record's, each key and id it minted becoming the
     receipt's in order, rewrites each later record of its writer naming them, and sends those
     again, the writer's later calls already on the wire answered `out-of-order` until the reminted record
@@ -229,14 +228,7 @@ Reminted:
     record's key is a dense position between the neighbours its minter saw (fields/log.yaml,
     Runs), so a record minted twice holds other keys, and only the receipt's rows name the log's.
   from:
-    [
-      Resend,
-      Retired,
-      sync/push.Behind,
-      fields/merge.Verdicts,
-      principles.NoLoss,
-      principles.Authorization,
-    ]
+    [Resend, Retired, sync/push.Behind, fields/merge.Verdicts, principles.NoLoss, principles.Reach]
 
 Asked:
   rule: >-
@@ -344,7 +336,7 @@ Carried:
     `ctx.meta.getRequestMetadata()` with token, `ip` and `userAgent` null (runtime/meta.yaml,
     Members), since those are the carrier's. A record of another principal's replica is answered
     `unbound` (Bound).
-  from: [Verdict, Bound, Partitioned, runtime/meta.Members, principles.Authorization]
+  from: [Verdict, Bound, Partitioned, runtime/meta.Members, principles.Reach]
 
 Empty:
   rule: >-

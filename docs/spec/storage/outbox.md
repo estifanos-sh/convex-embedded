@@ -7,7 +7,7 @@ log too: each commit's batch rides in the frame of the calls it committed (Batch
 
 ## Frozen
 
-From the stable release (1.0) the outbox is one of Principle 9's three frozen surfaces, with sealed
+From the stable release (1.0) the outbox is one of the three frozen surfaces, with sealed
 data (`docs/spec/fields/sealed.yaml`, Frozen) and the lane-negotiation envelopes
 (`docs/spec/sync/upgrade.yaml`, Envelope), all three frozen from 1.0 alike: from then every later
 version reads each of its versions, a change to what it holds is a new version, and no layout, engine, wire, pack or contract

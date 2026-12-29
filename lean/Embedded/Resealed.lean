@@ -7,15 +7,15 @@ transaction serving the push, from one read of whether its newest generation sea
 seated, it answers `reseal` naming that generation and files nothing, as it answers `stale`
 (`docs/spec/sync/push.yaml`, Resent), so the record's counter stays unanswered; not seated, it files
 the refusal `moved` at once, which spends the counter, and the device keeps its `rejected` revision
-from that receipt (Principle 5), as plain Convex refuses a write its member no longer may make at
-the moment it runs. A later re-add does not reopen a filed refusal. The device judges nothing about
-refusal. The generation a `reseal` names is the deployment's value and says only how far to load:
-once the device holds it, it seals the outboxed push again under the newest generation it holds,
-where its verified log seats its account, in one store commit that replaces its sealed values and
-keeps its id, seed, counter and place, and sends it again; where that generation does not seat it,
-it sends the record as it was and the deployment decides. So no deployment chooses whom a device's
-values reach (Principle 6; Sender): a `reseal` naming an older generation, one still seating a
-member removed since, is modelled as `forge`.
+from that receipt (principles.NoLoss), as plain Convex refuses a write its member no longer may make
+at the moment it runs. A later re-add does not reopen a filed refusal. The device judges nothing
+about refusal. The generation a `reseal` names is the deployment's value and says only how far to
+load: once the device holds it, it seals the outboxed push again under the newest generation it
+holds, where its verified log seats its account, in one store commit that replaces its sealed values
+and keeps its id, seed, counter and place, and sends it again; where that generation does not seat
+it, it sends the record as it was and the deployment decides. So no deployment chooses whom a
+device's values reach (principles.Reach; Sender): a `reseal` naming an older generation, one still
+seating a member removed since, is modelled as `forge`.
 
 One outbox item is one variant of `Item`, each a state its store keeps: sealed under a generation,
 asked, answered, waiting for a generation's load, waiting for its keys' unlock, rejected or applied.
@@ -66,9 +66,9 @@ generation. One `log` is one keyring, and a push sealing to several audiences is
 keyring and folded over the record: the deployment files `moved` if any keyring's newest generation
 does not seat the account, otherwise answers `reseal` if any value is under an older generation of
 its keyring, naming each such handle with its own keyring's newest, and otherwise applies; one
-refusal covers the whole record (Principle 4), and the device seals each keyring's values under
-that keyring's newest it holds, where it seats its account, each keyring the reading this model
-proves.
+refusal covers the whole record (principles.Deterministic), and the device seals each keyring's
+values under that keyring's newest it holds, where it seats its account, each keyring the reading
+this model proves.
 -/
 
 namespace Embedded.Resealed

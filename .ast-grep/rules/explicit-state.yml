@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: A stage held beside the state, or as loose fields of a process; make it a variant of the owner's one state enum.
 note: |
-  docs/spec/principles.yaml, Explicit. Reported: a `bool` or `Option` field named for a stage
+  docs/spec/principles.yaml, OnePath. Reported: a `bool` or `Option` field named for a stage
   (`closed`, `ended`, `failed`, `answered`, `settled`, an `-ing` word, ... or its `is_`/`has_`
   form) on a type that also has a `state`, `phase`, `life` or `stage` field; a `bool` named for a
   lifecycle (`closed`, `ended`, `failed`, `stopped`, ...) on a struct whose `impl` has `open` or

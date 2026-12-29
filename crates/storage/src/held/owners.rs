@@ -20,7 +20,7 @@ pub struct Retired {
     pub through: i64,
     pub minted: i64,
     pub framed: bool,
-    /// docs/spec/principles.yaml, Explicit
+    /// docs/spec/principles.yaml, `OnePath`
     pub ordinal: u64,
 }
 
@@ -83,7 +83,7 @@ impl Spent {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Owners {
     pub writer: Option<Writer>,
-    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, `OnePath`
     retired: BTreeMap<u64, Retired>,
     /// docs/spec/principles.yaml, Cost
     throughs: BTreeSet<(i64, u64)>,
@@ -114,7 +114,7 @@ pub struct Owners {
     unspent: BTreeSet<Tie>,
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) taken: Runs,
-    /// docs/spec/principles.yaml, Explicit
+    /// docs/spec/principles.yaml, `OnePath`
     ordinal: u64,
 }
 
@@ -505,13 +505,13 @@ impl Owners {
         self.unnamed_ties.get(&tie).copied()
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, `OnePath`
     #[must_use]
     pub const fn ordinal(&self) -> u64 {
         self.ordinal
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Explicit
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, `OnePath`
     pub fn unnamed_from(&self, ordinal: u64) -> impl Iterator<Item = Writer> + '_ {
         self.unnamed_at.range(ordinal..).filter_map(|at| {
             owned(1);

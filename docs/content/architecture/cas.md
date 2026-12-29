@@ -33,7 +33,7 @@ ways to go wrong:
 Convex Embedded's principles rule out all three: Convex is the specification, so the deployment's
 own handler decides every write; authorization is the application's code, so a mutation checks
 access again where it lands; and no write is lost (`docs/spec/principles.yaml`, Convex,
-Authorization, NoLoss).
+Reach, NoLoss).
 
 ## The idea
 

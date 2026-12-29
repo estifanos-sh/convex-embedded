@@ -17,7 +17,7 @@ Aliased:
   rule: >-
     A follow or a push's held entry that names its field by a reference other than its cell's
     (FieldRef) is refused `EMBEDDED_INVALID_ARGUMENT` before a chunk is read for it.
-  from: [FieldRef, principles.Authorization, principles.Typed]
+  from: [FieldRef, principles.Reach, principles.Typed]
 
 Row:
   rule: >-
@@ -81,7 +81,7 @@ Inline:
     no row carries its id as written. A row no replicated
     write gave them, one plain `ctx.db` wrote or one written before its table carried them, is its
     own lineage and names each reference by the id it holds: nothing rewrites it
-    (principles.NoCompat). So does a reference a plain write moved, which holds an id the row has
+    (principles.OnePath). So does a reference a plain write moved, which holds an id the row has
     no pair of, and it never names the row it named before. A row's audience is always paired, with
     its own id where that is its lineage, so one without a pair is one a plain write set: the row is
     placed in no room and its answers carry no room units until its next replicated write, made
@@ -100,7 +100,7 @@ Inline:
       principles.Convex,
       principles.Cost,
       principles.Deterministic,
-      principles.NoCompat,
+      principles.OnePath,
     ]
 
 Packed:
@@ -111,7 +111,7 @@ Packed:
     distinct id, no two tables sharing a number, equal halves meaning the row is its own lineage. `refs` holds the pairs of the ids
     the row holds and no other, so an answer names no id its row no longer shows. A device binds an
     id by the entry of its table and number where its field is typed that table.
-  from: [Inline, principles.Cost, principles.Authorization]
+  from: [Inline, principles.Cost, principles.Reach]
 
 Counted:
   rule: >-

@@ -63,8 +63,7 @@ Signed:
     none or a token the deployment refused; a read made for an ended page's calls
     (runtime/tabs.yaml, Carried) is no read of the page's core. Each identity has its own partition, so switching users leaves
     the other's rows and unsent writes in place.
-  from:
-    [sync/auth/partitions.Clear, runtime/tabs.Tokens, principles.Convex, principles.Authorization]
+  from: [sync/auth/partitions.Clear, runtime/tabs.Tokens, principles.Convex, principles.Reach]
 
 Queried:
   rule: >-
@@ -250,7 +249,7 @@ Persisted:
     request is never waited on before `ready`, since a browser may hold it on a permission prompt;
     an absent or refused API answers false. A store the browser evicted is no local fact
     (storage/opfs.md, Evicted).
-  from: [Sides, sync/status.LocalState, principles.Events, principles.Explicit]
+  from: [Sides, sync/status.LocalState, principles.Events, principles.NoLoss]
 
 Reports:
   rule: >-
@@ -289,7 +288,7 @@ Presented:
     once. A platform with a share sheet presents it within the user activation that made the call;
     Node and Bun, which have none, hand it to the client's internal handle. A link is a secret, as
     the codes are.
-  from: [sync/keys.Invited, principles.Authorization]
+  from: [sync/keys.Invited, principles.Reach]
 
 Internal:
   rule: >-
@@ -487,7 +486,7 @@ Subscribed:
     apply to, and lands each transition's answers together, each watch hearing only its last
     (queries/watches.yaml, Transition), behind any mutation no turn is known to have taken
     (queries/watches.yaml, Taken).
-  from: [queries/watches.Transition, queries/watches.Taken, Patched, principles.Explicit]
+  from: [queries/watches.Transition, queries/watches.Taken, Patched, principles.Events]
 
 Relayed:
   rule: >-
@@ -552,7 +551,7 @@ Identity:
     Every runtime identity a bundle presents derives from what the bundler stamped into the build,
     handed by the entry to the client and the worker; a runtime presenting another realm's identity is
     admitted only when it matches, and refused by the fields that differ.
-  from: [sync/contracts.Identities, principles.NoCompat]
+  from: [sync/contracts.Identities, principles.OnePath]
 
 Realm:
   rule: >-

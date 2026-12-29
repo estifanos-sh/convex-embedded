@@ -28,7 +28,7 @@ Jwt:
     reaches the port's `signJwt` through `Convex.asyncSyscall` in every run, its refusal typed
     through convex-js's rethrow (errors/codes.yaml, Rethrown); the deployment's run signs as
     Convex does.
-  from: [principles.Authorization, mutations/replay.Deployment]
+  from: [principles.Convex, mutations/replay.Deployment]
 
 Syscalls:
   rule: >-
@@ -61,4 +61,4 @@ Devtools:
     deployment holds would only be refused there and archived `rejected` (mutations/revisions.yaml,
     Archive): a replicated row changes through the application's mutations, and the deployment's
     copy through Convex's dashboard, a plain write (sync/drift.yaml, Raw).
-  from: [principles.Convex, principles.Authorization, principles.OnePath, Jwt]
+  from: [principles.Convex, principles.OnePath, Jwt]

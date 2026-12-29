@@ -218,7 +218,7 @@ theorem kept_mem (e x : Nat) : ∀ L : List J, kept e L = some x → J.join e x 
 
 /-- **Escrow gated.** In every reachable log, the escrow reached only a caller the
 application's join mutation admitted under its kept join, and every `Invited` follows that
-release: the application's own code decides who joins (principles.Authorization), and the
+release: the application's own code decides who joins (principles.Reach), and the
 deployment's word adds nobody. -/
 theorem escrow_gated {L : List J} (h : Reach L) :
     (∀ e x, J.released e x ∈ L → J.admitted e x ∈ L) ∧

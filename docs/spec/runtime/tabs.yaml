@@ -104,7 +104,7 @@ Stranded:
   rule: >-
     No write is lost by its page's end, which goes past Convex: Convex's socket delivers the
     frame and the deployment drops what it had not finished when the socket closes
-    (principles.Convex), and the owner ruled Principle 5 decides here. A page stages each
+    (principles.Convex), and the owner ruled principles.NoLoss decides here. A page stages each
     mutation it calls in its call's own task once its epoch is stamped (storage/stage.yaml,
     Staged), so the browser's storage process holds every call the page has no answer to whatever
     ends the page or its browser process (a close, a navigation, a reload, a crash, a quit, the
@@ -201,7 +201,7 @@ Tokens:
   rule: >-
     A token source no core took keeps its freshness; one taken is fresh only for the worker whose
     page held the session.
-  from: [principles.Authorization]
+  from: [principles.Reach]
 
 Build:
   rule: >-
@@ -215,7 +215,7 @@ Build:
     contract with its term's `lead` on the control channel, reading nothing of the seek past its
     `op`, so a tab of another contract opening under it learns it holds; any other frame of another
     coordination contract is passed over.
-  from: [sync/upgrade.Tabs, principles.NoCompat, principles.Typed]
+  from: [sync/upgrade.Tabs, principles.OnePath, principles.Typed]
 
 Page:
   rule: >-
@@ -224,7 +224,7 @@ Page:
     while its page is; fenced, holding the link its close still ends and what a second close
     awaits, until that close ends; then closed, or still fenced when a step of it failed. Each
     state but unopened and closed holds whether the page forwent its calls.
-  from: [Suspended, Failover, principles.Explicit]
+  from: [Suspended, Failover, principles.OnePath]
   machine:
     states:
       Unopened: {}
@@ -268,7 +268,7 @@ Runner:
     its client attaches first (Superseded); attached, holding the core's number for its provider;
     and gone once its page left, until it attaches again. Each state holds the signal its leaving
     aborts.
-  from: [Superseded, Leave, principles.Explicit]
+  from: [Superseded, Leave, principles.OnePath]
   machine:
     states:
       Unattached: { holds: { gone: opaque } }

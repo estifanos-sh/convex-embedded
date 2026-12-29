@@ -65,7 +65,7 @@ Started:
     its close (storage/lifecycle.yaml, Client), on one actor. `flush`, `clear` and `watchPeers` open
     the store too; `watchWebSocketState` and `watchConnectionState` publish
     nothing connected and nothing in flight until it opens.
-  from: [storage/lifecycle.Client, principles.Explicit]
+  from: [storage/lifecycle.Client, principles.OnePath]
 
 Closed:
   rule: >-
@@ -151,7 +151,7 @@ Authed:
     time, the core call included, so the bridge, the source the core holds and the published
     `AuthState` never disagree; the token handler holds the session weakly, since the bridge it
     reaches is held by that loop.
-  from: [Shape, sync/auth/switch.InPlace, principles.Explicit]
+  from: [Shape, sync/auth/switch.InPlace, principles.Reach]
 
 Located:
   rule: >-
@@ -199,7 +199,7 @@ Queued:
     its lease, ended by a failure, fenced by the close a second `close` awaits, or closed. The
     pack is read while the store opens, and the install and the dial are given in one turn, so
     the core holds the dial until the install lands.
-  from: [storage/lifecycle.Host, principles.Explicit, principles.Events]
+  from: [storage/lifecycle.Host, principles.Events]
 
 Handed:
   rule: >-
@@ -229,7 +229,7 @@ Abandoned:
     one cancelled once numbered is abandoned in the core. A call or watch given with the id 0 is
     numbered by the core, and one made once the store stopped taking inputs fails with the state's
     refusal: `EMBEDDED_CLOSED` once a close began, the failure that ended it before that.
-  from: [Queued, principles.Explicit, Closed]
+  from: [Queued, principles.OnePath, Closed]
 
 Failed:
   rule: >-

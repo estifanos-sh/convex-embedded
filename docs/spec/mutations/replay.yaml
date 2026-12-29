@@ -39,7 +39,7 @@ Stale:
   rule: >-
     A transport module refuses an application module it was not generated from, so a deploy before
     regeneration fails.
-  from: [Transport, principles.NoCompat]
+  from: [Transport, principles.OnePath]
 
 Admitted:
   rule: >-
@@ -165,7 +165,7 @@ Truth:
   rule: >-
     The replay runs the device's handler on what the deployment holds and is the truth: for plain
     fields the later sync wins unless the handler reads and decides.
-  from: [principles.Authorization, principles.Convex]
+  from: [principles.Convex]
 
 Based:
   rule: >-
@@ -217,7 +217,6 @@ Deployment:
   from:
     [
       principles.Convex,
-      principles.Authorization,
       principles.Typed,
       fields/disclosure.Withheld,
       mutations/online.Deployment,

@@ -41,16 +41,28 @@ Machines:
     A long-lived process is a class with a `state` union (Rust: an `enum`), never a closure holding
     locals. A transition is a pure function of the state and one input, returning the next state and
     the effect to perform; only the effect's performer does I/O. A new case is a new state or a
-    transition that already covers it, never a flag, an `Option` or a guard beside the state.
-  from: [Records, principles.Explicit]
+    transition that already covers it, never a flag, an `Option` or a guard beside the state. A value
+    valid only in some combinations of its fields is one sum type (enum, discriminated union, sealed
+    type), each variant holding exactly the data valid in it, and an invalid combination that can be
+    written is a bug though no path reaches it. A phase, lifecycle and wait are variants of their
+    owner's one state, each wait holding the id of what ends it, with no counter, timestamp or
+    sentinel read as a stage. State is a field of its true owner, changed only on that owner's
+    thread, queue or actor, never a captured variable (a transaction's staged writes are its own and
+    its savepoints'), and collections kept in step are one keyed record. A call valid only after
+    another is a state or typestate, its prerequisite handed over by the state that holds it, never
+    read from an unset slot. A cursor belongs to its collection's version and keys progress by an
+    order no removal or append shifts, and every other hold ends with the scope of its fact.
+  from: [Records, principles.OnePath, principles.Events]
 
 Boundary:
   rule: >-
     A subsystem owns its state alone: its fields are private, and another subsystem hands it an
     input and receives an effect or a value, never its fields or a flag to set. A fact is
     checked once, where it enters, and its type carries the result, so no inner layer checks it
-    again. What only one subsystem uses is not public.
-  from: [Machines, Decoders]
+    again. What only one subsystem uses is not public. An invariant has one choke point every verb
+    passes, which no refusal, diagnostic, replay or cached answer bypasses. New code is written only
+    where no receiver already does the job, and code no product path reaches is deleted.
+  from: [Machines, Decoders, principles.OnePath]
 
 Decoders:
   rule: >-
@@ -115,7 +127,9 @@ Run:
     each written value once, and the run reads the row it stands on, checks the row it leaves
     against the validator and Convex's document bounds, measures and stages it, and authors the
     commit, push and receipt, so the handler's side never copies, validates or encodes a written
-    row again.
+    row again. No run, a query's too, reads a document twice at one version and read obligation (a
+    push's snapshot read and its transactional read are two), and no row enters a run but through its
+    own transaction.
   from: [principles.Cost, principles.OnePath]
 
 Shim:
@@ -146,7 +160,7 @@ Waits:
     The replication driver and the crates under it hold no `async`, executor, channel, lock or
     thread: a wait is a named state of an explicit `enum` its input ends, and the driver's store jobs
     are direct calls on its thread; `no-core-async`, the kernel's and remote's `clippy.toml` and
-    `deny.toml` enforce it.
+    `deny.toml` enforce it. In shipped code no wait is a zero-delay yield.
   from: [principles.Events]
 
 Engines:
@@ -197,5 +211,9 @@ Gates:
     its domain's gate (`--race gates`). A control differs from its subject only in the variable under
     test, and the harness checks that rather than assuming it; a harness act that changes what it
     measures is a harness bug. The oracle makes every act the world allows and expects its spec
-    outcome, a typed refusal included; success where a refusal is due is red.
-  from: [principles.Cost, principles.Typed]
+    outcome, a typed refusal included; success where a refusal is due is red. A call's allowed
+    refusals are the union of what every act since it was made allows, never the latest's alone. The
+    oracle's deployment, sockets and hosts behave and refuse as Convex and the platform do, and a red
+    its model causes is the model's bug. A failure seen live lands first as its case, red, and its
+    fix turns it green.
+  from: [principles.Convex, principles.Cost, principles.Typed]

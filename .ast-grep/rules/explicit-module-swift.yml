@@ -3,7 +3,7 @@ language: swift
 severity: error
 message: Mutable state at module level or in a static; make it a property of the instance that owns it.
 note: |
-  docs/spec/principles.yaml, Explicit: a global or `static` stored `var` outlives every instance
+  docs/engineering/shape.yaml, State: a global or `static` stored `var` outlives every instance
   and has no owner, queue or actor. A computed `static var` stores nothing and is not reported.
 files:
   - packages/swift/Sources/**/*.swift

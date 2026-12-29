@@ -34,7 +34,7 @@ Coordinated:
     attaches to the token source, then the watches, then the requests, each once and in that order;
     the leader's core judges them (runtime/tabs.yaml, Judge). It acknowledges a receipt only for a
     frame it answers itself; the leader's runner reads the rest from the frame it runs.
-  from: [runtime/tabs.Judge, runtime/tabs.Receipt, runtime/tabs.Suspended, principles.Explicit]
+  from: [runtime/tabs.Judge, runtime/tabs.Receipt, runtime/tabs.Suspended, principles.Events]
 
 Knocked:
   rule: >-

@@ -2,7 +2,7 @@ use super::super::Chosen;
 use super::super::key::Inc;
 use crate::error::Error;
 
-/// docs/spec/principles.yaml, Explicit
+/// docs/spec/principles.yaml, `OnePath`
 pub(super) trait Order: Default {
     fn push(&mut self, number: Inc);
 }
@@ -17,7 +17,7 @@ impl Order for () {
     fn push(&mut self, _: Inc) {}
 }
 
-/// docs/spec/principles.yaml, Explicit, Cost
+/// docs/spec/principles.yaml, `OnePath`, Cost
 #[derive(Debug)]
 pub(super) struct Hold<V, O: Order = Vec<Inc>> {
     pub(super) held: Chosen<Inc, V>,

@@ -119,7 +119,7 @@ export function Empty({
 
 /**
  * A region waiting on its read: one native indicator from the first frame, never a row-shaped
- * stand-in that later swaps (Principle 4).
+ * stand-in that later swaps (principles.Deterministic).
  */
 export function Loading() {
   const colors = usePalette();

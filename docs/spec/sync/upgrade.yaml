@@ -30,7 +30,7 @@ Envelope:
     contract (runtime/tabs.yaml, Build). Every byte past the envelope belongs to its lane and moves
     with it. The answer is an open record read by name: a later version adds a key (a lane split
     in two, a release) and an earlier device reads the keys it knows, so the envelope never rotates.
-  from: [sync/contracts.Said, storage/outbox.Frozen, principles.NoCompat]
+  from: [sync/contracts.Said, storage/outbox.Frozen, principles.OnePath]
 
 Negotiated:
   rule: >-
@@ -47,7 +47,7 @@ Serves:
     A deployment serves one contract a lane, its own, before the stable release and after it: two
     live paths for one lane would be a second implementation of every behaviour it carries
     (principles.yaml, OnePath), and a window would keep the old path past the change that rotated
-    it (principles.yaml, NoCompat). The envelope is no translation: it carries no message of any
+    it. The envelope is no translation: it carries no message of any
     lane, only which lanes the two builds share, so the side that differs knows to hold and, once
     it has the other's code, to go on. It moves by taking the other's code, never by translating:
     a deployment by its next deploy, which resets its component's state under the new contract
@@ -55,7 +55,7 @@ Serves:
     store update, since `wire`, `link` and the store's layout live in the native library; an
     over-the-air pack moves no lane but `runtime`'s application half (runtime/handlers.yaml,
     Skew).
-  from: [principles.OnePath, principles.NoCompat, Envelope]
+  from: [principles.OnePath, Envelope]
 
 Held:
   rule: >-
@@ -95,7 +95,7 @@ Shown:
     so an application that wants to can ask its user to update and one that does not keeps working
     as offline (sync/status.yaml, Protocol). A device that never updates stays in it for good, its
     writes kept.
-  from: [Held, Behind, sync/status.Protocol, principles.Explicit, principles.Typed]
+  from: [Held, Behind, sync/status.Protocol, principles.Typed]
 
 Behind:
   rule: >-
@@ -109,7 +109,7 @@ Behind:
     build of ours writes, orders against none and says `rebuild`. Every envelope answer says anew,
     `rebuild` included; only a hold met by a refusal alone, with no envelope answer to compare,
     keeps what the envelope last said, `rebuild` until it has said anything.
-  from: [Envelope, Held, principles.Explicit]
+  from: [Envelope, Held, principles.OnePath]
   source:
     - name: Semantic Versioning 2.0.0
       what: the precedence two releases compare by
@@ -125,7 +125,7 @@ Tabs:
     `protocol` says `update` when the leading build's release is later than its own, so reloading
     it takes that build, and `tabs` otherwise, the other build's tabs reloading or closing ending
     the hold.
-  from: [Held, Behind, runtime/tabs.Failover, principles.NoLoss, principles.Explicit]
+  from: [Held, Behind, runtime/tabs.Failover, principles.NoLoss]
 
 Carried:
   rule: >-

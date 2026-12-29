@@ -189,7 +189,7 @@ Unreturned:
       Upgraded,
       sync/pages.Unreturned,
       sync/pages.Rejected,
-      principles.Authorization,
+      principles.Reach,
       principles.Deterministic,
       principles.Typed,
     ]
@@ -253,7 +253,7 @@ Unseen:
     Where the push of a made row ran and the device has not its result, another client may have
     written under the row or deleted it: a run Rebuilt lets answer then counts only the device's own
     rows there, until each write in that answer is released.
-  from: [Rebuilt, Stood, principles.Explicit]
+  from: [Rebuilt, Stood, principles.Deterministic]
 
 Shown:
   rule: >-

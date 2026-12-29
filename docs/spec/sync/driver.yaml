@@ -124,7 +124,7 @@ Link:
     (sync/auth/switch.yaml, Refreshed), as the foreground edge does to an open or dialed link, whose
     socket the suspension may have taken without its close arriving (storage/owner.yaml,
     Suspended); a close ends it, and an ended link never connects again.
-  from: [Ends, Operations, principles.Explicit]
+  from: [Ends, Operations, principles.Events]
   machine:
     states:
       Down: { holds: { why: Down, drops: u32 } }
@@ -248,15 +248,7 @@ Heard:
     lists it is woken for it (mutations/online.yaml, Roused); where none lists it, the record is
     refused once every subscribed page has answered, one at least; with none subscribed it waits
     for one. Offline it waits.
-  from:
-    [
-      fields/log.Unlanded,
-      Ends,
-      mutations/online.Roused,
-      principles.Cost,
-      principles.Explicit,
-      principles.Events,
-    ]
+  from: [fields/log.Unlanded, Ends, mutations/online.Roused, principles.Cost, principles.Events]
 
 Url:
   rule: >-

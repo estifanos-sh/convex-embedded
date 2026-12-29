@@ -30,7 +30,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
    row ids (`keyspace/key.rs`). Never use `(String, String, String)` keys and never join strings
    with `\u0000`.
 6. **Is it a phase?** A flag, option, counter or sentinel that says which stage something is in
-   is a variant of its owner's state enum (below; `docs/spec/principles.yaml`, Explicit).
+   is a variant of its owner's state enum (below; `docs/engineering/shape.yaml`, Machines).
 
 ## The primitives
 
@@ -51,7 +51,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
   (the one table of outstanding operations); `crates/kernel/src/client.rs` (`State`);
   `packages/embedded/src/storage/peer.ts` (`Peer`, the TypeScript shape).
 - **For:** anything with a phase: a connection, a store handle, a join, a dial, a reset, a close.
-- **Shape:** `docs/spec/principles.yaml`, Explicit: one sum type, each wait holding its id, changed
+- **Shape:** `docs/engineering/shape.yaml`, Machines: one sum type, each wait holding its id, changed
   only by its owner. Here that is a private field and one exhaustive match over state and input;
   an input whose id does not match the waiting variant is stale, dropped and counted; observers
   read it through `Signal<T>`.
@@ -62,7 +62,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
   off the state.
 - **Cost:** one match per input. Leaving a state drops its wait: nothing to cancel or sweep.
 - **Use this for:** every long-lived thing that can be in more than one phase.
-- **Never build:** what Explicit forbids (`closed` beside a `Phase`, `ended` beside `Link::Ended`,
+- **Never build:** what Machines forbids (`closed` beside a `Phase`, `ended` beside `Link::Ended`,
   `sentAt?` and `failure?` beside a status). `vp run shape` reports the shapes a pattern sees
   (the `explicit-*` rules in `.ast-grep/rules`). Durable phases are one tagged field in their keyspace record
   or component row.
@@ -194,7 +194,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 5. No string-tuple keys, no `\u0000` joins, no per-call walks over a whole collection, no
    per-turn rebuilds.
 6. The reopen reads what is live, never the history.
-7. Every long-lived thing names its state enum (`docs/spec/principles.yaml`, Explicit), and the
+7. Every long-lived thing names its state enum (`docs/engineering/shape.yaml`, Machines), and the
    shapes no rule sees are checked by reading: two maps or sets keyed alike that must agree (one
    keyed record), a value cached beside its source (a getter), a call valid only after another (a
    state or typestate), a check on one thread and a write on another.

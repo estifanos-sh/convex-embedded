@@ -3,7 +3,7 @@ language: typescript
 severity: error
 message: A captured `let` holds state for a closure that outlives its call; make it a field of a class that owns it.
 note: |
-  docs/spec/principles.yaml, Explicit; code-patterns §6 ("never a closure holding locals"). Reported:
+  docs/engineering/shape.yaml, Machines; code-patterns §6 ("never a closure holding locals"). Reported:
   a `let` that a closure assigns, where the closure is returned, handed to a listener
   (`addEventListener`, `subscribe`, `on`, `once`, `then`) or set as an `on*` handler, so the state
   outlives the call that declared it. A closure that runs inside the call (`map`, `forEach`, a loop

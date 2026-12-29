@@ -33,7 +33,7 @@ Keyring:
     A root's `name` is an account's `account{user}`, or an audience row's `row{table, row,
     keyed}`, the row by the id its creating device minted and whether the row's audience is keyed
     (Generation).
-  from: [sync/peers.Link, principles.Authorization, principles.Deterministic]
+  from: [sync/peers.Link, principles.Reach, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain
       what: a per-user key wrapped to each device, and a signed chain of the devices a user holds
@@ -56,7 +56,7 @@ Rooted:
     first `Key` has admitted the entries before it (a keyless `row` root, which holds no `Key`, is
     admitted by its anchor as its other entries are, Generation), only while it admits its own account, and only
     when a member it trusts admitted it (Trusted).
-  from: [Keyring, sync/auth/partitions.Principal, principles.Authorization]
+  from: [Keyring, sync/auth/partitions.Principal, principles.Reach]
 
 Hosted:
   rule: >-
@@ -71,7 +71,7 @@ Hosted:
     answer (Resealed); until that answer a member holding none of the row's copies
     keeps it, and its row's settled insert leaves it, the lineage every member names the audience
     by (sync/sealer.yaml, Asked).
-  from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Authorization]
+  from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Reach]
 
 Trusted:
   rule: >-
@@ -100,7 +100,7 @@ Trusted:
     admission until its account log orders it, a later void of the invite included, and owes none
     for a join refused or voided before it; one the log refuses on a tip stays unsigned until the
     tip moves, its typed refusal answering a `keys.unlock` that waits on it (Unlock;
-    principles.Explicit); a join ends dropping its link pin unless its audience admits the account
+    principles.Events); a join ends dropping its link pin unless its audience admits the account
     under that join's own `Invite` as above, which keeps it until its `Joined` is ordered. A
     device holds its link pins by audience root and invite, so a trust check reads one audience's
     pins at a logarithmic cost however many audiences the device joined (principles.Cost);
@@ -155,7 +155,7 @@ Trusted:
     deployment answers for a row whose first membership this device's own commit inserted is sealed
     under only when this account signed it. A room admits the accounts its audience adds
     (sync/peers.yaml, Room), each pinned by the device that added it.
-  from: [Rooted, Appended, principles.Authorization]
+  from: [Rooted, Appended, principles.Reach]
 
 Separated:
   rule: >-
@@ -234,7 +234,7 @@ Sender:
     the value was met says nothing of it, a record filed under a lower id than one already held,
     within the last page, is read all the same, and the value opens whichever of it and its record
     arrived first (`lean/Embedded/Sender.lean`, `opens_after`, `unnamed_waits`).
-  from: [Keyring, Generation, principles.Authorization, principles.NoLoss, principles.Events]
+  from: [Keyring, Generation, principles.Reach, principles.NoLoss, principles.Events]
   source:
     - name: Signal, Sender Keys (Sesame)
       what: one key per sender a group's members unwrap once, then open every message under it
@@ -280,7 +280,7 @@ Generation:
     signs under the account generation its `Add` names, `recipient`, signed by the adding device,
     never one a wrap row names; an audience's `Add` of an account after its first `Key` names one,
     every other `Add` names none, and an `Add` that breaks this is refused.
-  from: [Keyring, principles.Authorization, fields/sealed.Suited]
+  from: [Keyring, principles.Reach, fields/sealed.Suited]
 
 Anchored:
   rule: >-
@@ -351,7 +351,7 @@ Anchored:
     device that may not sign such an `Add` (Trusted) signs the `Anchor{}` without it, never waiting,
     and the member stays removed. No other member's append waits on it, and the audience reads "re-keyed" as "re-keyed or
     re-anchored" wherever this rule and Generation do.
-  from: [Keyring, Generation, principles.Authorization, principles.Deterministic]
+  from: [Keyring, Generation, principles.Reach, principles.Deterministic]
 
 Recipient:
   rule: >-
@@ -391,7 +391,7 @@ Sealer:
     wrap; its user reads the log and files sender records in it, and appends no entry, wrap or
     staging. A sealer's Convex Auth session ending is a sign-in, never a new enrolment: the keys
     are its user's.
-  from: [Keyring, Sender, Generation, Trusted, Added, principles.Authorization]
+  from: [Keyring, Sender, Generation, Trusted, Added, principles.Reach]
   source:
     - name: Signal, Sender Keys (Sesame)
       what: a sender key wrapped to the group's public key, here one drawn for each sealed value
@@ -494,7 +494,7 @@ Succeeded:
     was signed against: a read of the old log answering another length or tip, whether the log grew,
     another successor landed or the caller was added again, ends it, and the device signs one
     successor on that read; a read answering the same leaves it refused, signing nothing, and an
-    open finds it unsigned (principles.Explicit). The deployment answers the old
+    open finds it unsigned (principles.Events). The deployment answers the old
     log's reads naming its successor, and admits a successor root only where its `Succeeds` states
     a length the old log holds with the digest of its entry there as tip, one succession past the
     old root's own, and the generations the old root's `Succeeds` states plus those its log holds
@@ -569,7 +569,7 @@ Codes:
     `keys.unlock` of a code derives both against the verified log its deployment serves and joins
     by the current link member it finds, unspent, or resets by the current recovery member; one
     finding neither is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting the code.
-  from: [Keyring, Separated, principles.Authorization, principles.Typed]
+  from: [Keyring, Separated, principles.Reach, principles.Typed]
   source:
     - name: HMAC-based Extract-and-Expand Key Derivation Function (RFC 5869)
       what: a code extracted under its account's root as salt, then expanded under its kind's label
@@ -648,7 +648,7 @@ Approved:
     (Labeled). No generation is rotated and no link is spent: an add never re-keys, and Linked's
     link counts its link member's `Add` alone (`lean/Embedded/Approve.lean`, `adds_read`,
     `prefix_refused`, `forged_locked`, `approved_unlocks`).
-  from: [Keyring, Texts, Separated, Strict, Ordered, principles.Authorization]
+  from: [Keyring, Texts, Separated, Strict, Ordered, principles.Reach]
 
 Invited:
   rule: >-
@@ -706,7 +706,7 @@ Invited:
     run on the joiner's device over that row as a query of the application's discloses it to whoever
     names the token, inserts the membership row of its own caller (Admitted), by role, revocation or
     a
-    scheduled delete as it chooses (principles.Authorization); the joiner learns the token from
+    scheduled delete as it chooses (principles.Reach); the joiner learns the token from
     its own `keys.unlock` of the text (Unlock), so the application draws no code of its own. The
     joiner's `keys.unlock` of the text pins the inviter's root under a link pin of this audience alone (Trusted) and files a join
     with the keyring, kept in its store with the text until its `Invited` is ordered or the join
@@ -779,7 +779,7 @@ Invited:
       Admitted,
       Ordered,
       fields/sealed.Unkeyed,
-      principles.Authorization,
+      principles.Reach,
       principles.Events,
     ]
   source:
@@ -801,7 +801,7 @@ Labeled:
     label is sealed under a generation the reset devices hold. A host label whose sealed entry
     passes the bound a signed entry holds refuses the `start` naming it `EMBEDDED_INADMISSIBLE`
     `limitExceeded`, before anything is appended.
-  from: [Keyring, Appended, fields/sealed.Padded, principles.Authorization]
+  from: [Keyring, Appended, fields/sealed.Padded, principles.Reach]
 
 Entropy:
   rule: >-
@@ -1146,7 +1146,7 @@ Appended:
     member reads a generation's recipients by `recipients(root, key, after, count)`, in member
     order from `after`, answered with whether they end, refused for a generation its log does not
     hold (Staged). Each append and each read is one call into the component.
-  from: [Keyring, Split, principles.Authorization, principles.Convex]
+  from: [Keyring, Split, principles.Reach, principles.Convex]
 
 Paged:
   rule: >-
@@ -1155,7 +1155,7 @@ Paged:
     audience holds. The component reads whether the log names a member by one read of that
     member's standing, once a call, and never a range of every member: a row of the component the
     deployment alone writes, in the transaction of each entry appended naming the member, each
-    staged `Remove` of it and each reap of one (principles.Explicit), holding the member's newest
+    staged `Remove` of it and each reap of one (principles.OnePath), holding the member's newest
     appended entry, once that is a `Remove` the position of the member's last seat before it, and
     the staged `Remove`s of it staged while the log's head stood where the newest of them was, each
     in a run starting at that length, since only a run staged at the head joins; a departure needs
@@ -1299,7 +1299,7 @@ Attributed:
     only an account's log holds; so no entry the deployment stores is one no member's device signs,
     and a member appending one its own devices refuse holds a split against itself (Split), never a
     log no device signs on again.
-  from: [Appended, Keyring, Invited, principles.Authorization]
+  from: [Appended, Keyring, Invited, principles.Reach]
 
 Borne:
   rule: >-
@@ -1969,17 +1969,17 @@ Gone:
     the keyring whole, its entries, members' seats and standings, wraps, sender records, stagings
     and invites,
     then its head, so no member's device and no deployment table holds a log, wrap or sender
-    record of an audience whose row no query can disclose (principles.Authorization); an append to
+    record of an audience whose row no query can disclose (principles.Reach); an append to
     a reaped keyring is refused `EMBEDDED_INVALID_ARGUMENT`, as one to a root another root outran
     is, and `find` answers none. Only the delete's commit starts it, so a delete the run's
     transaction rolls back reaps nothing, and the sealed layouts are untouched: a keyring is
-    deleted whole, never rewritten (principles.NoCompat). A row deleted around the replicated
+    deleted whole, never rewritten (principles.OnePath). A row deleted around the replicated
     builders (a plain Convex function, a dashboard edit) has no event the component sees, as
     Collected's has none, and its keyring stays until a replicated run deletes it; the
     application keeps its audiences' deletes on the replicated builders, as it keeps its
     memberships there (Refused). This rule reaches the deployment's tables; what a device stored
     stays as Held states.
-  from: [Retained, Rooted, fields/log.Collected, principles.Authorization, principles.Cost]
+  from: [Retained, Rooted, fields/log.Collected, principles.Reach, principles.Cost]
 
 Observed:
   rule: >-
@@ -2002,7 +2002,7 @@ Join:
     once when its unlock is refused before it is sent; and filed, holding the completion proposed
     once its escrow reads, until this account's own `Invited` lands. A join the store kept filed
     reopens filed, with no completion.
-  from: [Invited, Unlock, Ordered, sync/remote.Ended, principles.Explicit]
+  from: [Invited, Unlock, Ordered, sync/remote.Ended, principles.OnePath]
   machine:
     states:
       Unfiled: {}
@@ -2065,7 +2065,7 @@ Condition:
     every answer leaves one condition and one log in every order its entries come in, a keyring
     that is not active taking none of them (`looped_order_free`, `stopped_answered`,
     `audience_split_answered`).
-  from: [Split, Succeeded, Judged, Held, Ordered, fields/sealed.Suited, principles.Explicit]
+  from: [Split, Succeeded, Judged, Held, Ordered, fields/sealed.Suited, principles.OnePath]
   machine:
     states:
       Active: {}

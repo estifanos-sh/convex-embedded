@@ -11,7 +11,7 @@ Effects:
     set until it settles: an inserted or deleted row's is the row's image, and a patched or replaced
     row's stands beside the images, so a replay of the call yields it again from the handler and the
     outbox holds none of it.
-  from: [principles.OnePath, principles.Authorization, mutations/replay.Admitted]
+  from: [principles.OnePath, principles.Reach, mutations/replay.Admitted]
   source:
     - name: Conflict-free replicated data types
       what: state shared as operations placed by every replica, never recomputed from the call
@@ -251,7 +251,7 @@ Members:
     that is no http or https URL refuses the answer `EMBEDDED_DEFINITION`.
   from:
     [
-      principles.Authorization,
+      principles.Reach,
       principles.OnePath,
       principles.Events,
       errors/codes.PeerRefused,
@@ -293,7 +293,7 @@ Book:
     The book is a cache that browsing and the directory rebuild, so it is a table of the
     store's generation like any other: a schema change carries it, and a layout's rotation empties
     it with the rest of the store.
-  from: [Members, Link, principles.Events, principles.OnePath, principles.Cost, principles.NoCompat]
+  from: [Members, Link, principles.Events, principles.OnePath, principles.Cost]
   source:
     - name: iroh
       what: an endpoint named by its Ed25519 key alone, which an address lookup turns into a relay and direct addresses
@@ -456,7 +456,7 @@ Admitted:
       Book,
       Advertised,
       Dialed,
-      principles.Authorization,
+      principles.Reach,
       principles.Cost,
       principles.Events,
       principles.OnePath,
@@ -794,7 +794,7 @@ Status:
 
     A status and a markers read answer the account that admitted the writer they name. Any other
     caller is answered as for a writer the deployment never met.
-  from: [Released, Placed, Stamp, principles.Authorization]
+  from: [Released, Placed, Stamp, principles.Reach]
 
 Markers:
   rule: >-
@@ -850,7 +850,7 @@ Listed:
     frame's digest and that list, so a relayer neither adds a unit nor leaves one out. An index
     names the unit of the write it points at, and one past the body names none. A device that
     holds no body of the frame signs none.
-  from: [Withdrawn, Signed, principles.Authorization]
+  from: [Withdrawn, Signed, principles.Reach]
 
 Union:
   rule: >-
@@ -887,7 +887,7 @@ Unmade:
     answer names gone (mutations/revisions.yaml, Unwritten). A unit of another row whose
     value names an unmade one is not among them, and a frame that holds none gets no `rejected`, so
     a room hears only of its own rows.
-  from: [Listed, Withdrawn, sync/remote.Settled, principles.Authorization]
+  from: [Listed, Withdrawn, sync/remote.Settled, principles.Reach]
   lean:
     - Embedded.Rejected.unmade_exact
     - Embedded.Rejected.unmade_silent
@@ -958,7 +958,7 @@ Signed:
       errors/codes.PeerRefused,
       sync/keys.Slot,
       sync/keys.Strict,
-      principles.Authorization,
+      principles.Reach,
       principles.NoLoss,
     ]
   source:
@@ -1376,7 +1376,7 @@ Disclosed:
     releases it, the switch drops it (Switched), or its author's signed verdict takes it back
     (`lean/Embedded/Room.lean`,
     `retracted`, `forged_verdict_ignored`, `own_verdict_ignored`, `own_kept`).
-  from: [Effects, Released, Projected, principles.Authorization]
+  from: [Effects, Released, Projected, principles.Reach]
 
 Room:
   rule: >-
@@ -1546,7 +1546,7 @@ Room:
       sync/keys.Split,
       sync/keys.Sender,
       sync/keys.Trusted,
-      principles.Authorization,
+      principles.Reach,
       principles.OnePath,
       principles.NoLoss,
     ]
@@ -1584,7 +1584,7 @@ Scope:
     room the logs no longer seat closes (Room), once the account log stops naming this device or
     the store leaves the principal: its cells render as the deployment last answered them under
     this device's own writes, and only that unseat ends a wait on them.
-  from: [sync/keys.Keyring, principles.OnePath, principles.Authorization, principles.NoLoss]
+  from: [sync/keys.Keyring, principles.OnePath, principles.Reach, principles.NoLoss]
 
 Homes:
   rule: >-
@@ -1610,17 +1610,7 @@ Homes:
     answer moving, and a key the book holds no address and no shared relay for waits, counted
     unsent, until one of them. An ask's keys moving with the logs is a new subscription
     in place of the old.
-  from:
-    [
-      Members,
-      Room,
-      Book,
-      Dialed,
-      Fingers,
-      principles.Authorization,
-      principles.Cost,
-      principles.Events,
-    ]
+  from: [Members, Room, Book, Dialed, Fingers, principles.Reach, principles.Cost, principles.Events]
 
 Ranked:
   rule: >-
@@ -2202,7 +2192,7 @@ Projected:
     row itself, an insert whole with its image, a move as Departed frames it. An application models
     finer access, a row or field one member must not read, with another room or a table that names
     no audience (fields/sealed.yaml, Audience). Online the deployment's answers still rule what a
-    query returns (principles.Authorization): only what crosses
+    query returns (principles.Reach): only what crosses
     peer to peer between members is decided by membership. A frame crosses as its signed header
     alone only where the sending end holds no body of it, a decided frame whose body it pruned,
     which a take names (Forked); a frame held as a header alone places nothing and waits for its
@@ -2232,8 +2222,7 @@ Projected:
       Sealed,
       Placed,
       fields/sealed.Audience,
-
-      principles.Authorization,
+      principles.Reach,
       principles.OnePath,
       principles.Cost,
     ]
@@ -2496,7 +2485,7 @@ Frozen:
     contract and moves with it. The address book (Book) is not among them: no other version reads
     it, and it rotates with the store's layout. Before 1.0 a change to any of them rotates the link
     contract as any contract does.
-  from: [Gated, Advertised, principles.NoCompat]
+  from: [Gated, Advertised, principles.OnePath]
   source:
     - name: DNS-Based Service Discovery
       what: a service type and TXT keys read before any handshake by every version
@@ -2529,7 +2518,7 @@ Connection:
     dials anew and no link outlives the endpoint that held it. Early data rides a TLS session ticket
     an earlier link to that key issued; the endpoint keeps tickets for at most 256 far ends in
     memory, rustls's own default, so a restarted endpoint's first dial to each key sends none.
-  from: [Gated, Dialed, Room, principles.Events, principles.Explicit, principles.OnePath]
+  from: [Gated, Dialed, Room, principles.Events, principles.OnePath]
   source:
     - name: RFC 9000, 10.1 Idle Timeout and 10.3 Stateless Reset
       what: an absent idle timeout disables it, and a static key keeps a restarted end's resets valid
@@ -2619,7 +2608,7 @@ Due:
     the event or input that lends it until its stream owes nothing, no input pending, no ask
     unanswered and no output unsent, so a step that fails leaves it due and a turn costs the rooms
     it touches.
-  from: [Room, Seat, principles.Cost, principles.Explicit, storage/end.Failed]
+  from: [Room, Seat, principles.Cost, storage/end.Failed]
 
 Stands:
   rule: >-

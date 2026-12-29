@@ -40,18 +40,12 @@ Displaced:
     (fields/log.yaml, Resolved) has no merge and takes the argument, or without one the value that
     stood. Where the run deleted the row, the revision holds it as the run read it. It is listed and
     restored as any revision, through the application's revision functions, whose access checks
-    apply (principles.Authorization), and the push's answer says nothing of it. A row the record
+    apply (principles.Reach), and the push's answer says nothing of it. A row the record
     inserted keeps none, nothing standing under it. Its `mutationId` is the record's counter and its
     `createdAt` the record's time; a row too large to keep refuses the record `limitExceeded`,
     writing nothing (principles.Typed). A row Unwritten names keeps none here.
   from:
-    [
-      principles.NoLoss,
-      principles.Authorization,
-      principles.Typed,
-      fields/merge.Head,
-      fields/log.Prepared,
-    ]
+    [principles.NoLoss, principles.Reach, principles.Typed, fields/merge.Head, fields/log.Prepared]
 
 Unwritten:
   rule: >-
@@ -63,7 +57,7 @@ Unwritten:
     record's held edits of each as refused ones (fields/log.yaml, Settled), so none stands under a
     later write, and keeps for each the revision a refused write keeps (Archive), origin `rejected`
     with code `EMBEDDED_REJECTED`: the row as its run left it, under its scope (Scope).
-  from: [principles.Convex, principles.NoLoss, principles.Authorization, Archive, Scope]
+  from: [principles.Convex, principles.NoLoss, principles.Reach, Archive, Scope]
 
 AfterImage:
   rule: >-
@@ -155,7 +149,7 @@ Denial:
     settlement leaves as it is (storage/ids.md, First), and a later
     archive of the same write and row, a deep refusal or a flip, writes the field it decides over the
     revision held, every other field kept as that revision holds it.
-  from: [principles.Authorization, principles.NoLoss]
+  from: [principles.Reach, principles.NoLoss]
 
 Content:
   rule: >-
@@ -172,7 +166,7 @@ Derived:
   rule: >-
     Each side derives the address from what it holds, the deployment never from a replay: a device
     savepoint and the replay's are one revision whenever the run found the row as the device did.
-  from: [Content, principles.Authorization]
+  from: [Content, principles.Reach]
 
 Inserted:
   rule: >-
@@ -232,7 +226,7 @@ Replicas:
     write of a revision is released as any row its write wrote is (sync/pages.yaml, Applied): it
     stays while a held query lists it, and one no held page returned, whose hosted id the device
     never learned, leaves the device then, its write resolved.
-  from: [principles.Authorization, sync/pages.Watch, sync/pages.Unreturned, sync/pages.Applied]
+  from: [principles.Reach, sync/pages.Watch, sync/pages.Unreturned, sync/pages.Applied]
 
 Listed:
   rule: >-
@@ -300,7 +294,7 @@ Patch:
     taken for the device's edit and so delete what landed since (fields/log.yaml, Faithful): a
     marked row of other ops than that edit, a modified client's, or whose frontier a floor passed,
     which no view answers, is a Head of what the run wrote (fields/merge.yaml, Head), so no op its
-    handler did not write merges (principles.yaml, Authorization). The push asks every marked
+    handler did not write merges (principles.yaml, Reach). The push asks every marked
     row's frontier view of the record in one view of the component. A marked held field's frontier
     is rebuilt from `S` and the folds the floor keeps past the
     version the device wrote the restore on (fields/merge.yaml, Floor; fields/log.yaml, Keeps),
@@ -326,14 +320,7 @@ Patch:
     field. A savepoint holds every field as a read
     renders it, an empty or unwritten required collaborative field as its empty value and an absent
     optional one not at all (fields/disclosure.yaml, Absent), and restores the same.
-  from:
-    [
-      Restore,
-      fields/merge.Head,
-      fields/merge.Reads,
-      fields/disclosure.Absent,
-      principles.Authorization,
-    ]
+  from: [Restore, fields/merge.Head, fields/merge.Reads, fields/disclosure.Absent, principles.Reach]
 
 Items:
   rule: >-
@@ -360,7 +347,7 @@ Helpers:
     `revisions(table)` registers no function: its receiver's `create`, `get`, `list`, `newest`,
     `restore` and `remove` take the calling function's `ctx` first, so revisions are reached only inside the
     application's own replicated functions, after their access checks.
-  from: [principles.Authorization]
+  from: [principles.Reach]
 
 Newest:
   rule: >-
@@ -435,7 +422,7 @@ Called:
   from:
     [
       principles.NoLoss,
-      principles.Explicit,
+      principles.OnePath,
       principles.Typed,
       mutations/online.Offline,
       fields/sealed.Laid,
@@ -487,7 +474,7 @@ Refused:
     it, so a refusal that arrived since keeps the card. A place is the application's to name:
     the list returns places, and the application names one only through a read its handler may
     make now, so the notice of a page its reader can no longer read names no page.
-  from: [Kept, Called, Scope, Archive, principles.NoLoss, principles.Cost, principles.Authorization]
+  from: [Kept, Called, Scope, Archive, principles.NoLoss, principles.Cost, principles.Reach]
 
 Validators:
   rule: >-

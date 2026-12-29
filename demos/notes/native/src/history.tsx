@@ -37,8 +37,8 @@ import { useSignal } from "../../lib/hooks";
 /**
  * A page's history (§8.2 History): the page as each revision kept it, and a strip of its
  * revisions, oldest to newest, to drag along: its saved versions and every write of it the
- * deployment refused, which stays here, never lost (Principle 5). iOS: a full sheet with Done.
- * Android: the same strip in a full-screen dialog.
+ * deployment refused, which stays here, never lost (principles.NoLoss). iOS: a full sheet with
+ * Done. Android: the same strip in a full-screen dialog.
  */
 export function HistorySheet({
   screen,

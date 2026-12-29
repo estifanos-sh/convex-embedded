@@ -34,7 +34,7 @@ Named:
     call late) settles closed rather than reaching freed memory or another store. A refused event
     settles once the table's lock is let go, since settling calls the platform, which may open or
     close a store.
-  from: [Loop, principles.Explicit]
+  from: [Loop, principles.Events]
 
 Settled:
   rule: >-

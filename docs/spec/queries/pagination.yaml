@@ -38,7 +38,7 @@ Journal:
     over the journal, as Convex reads the journal's end only where the call names none
     (convex-backend `async_syscall.rs` `query_page`). A later page is the open of
     the cursor its page ended at, pinned alike.
-  from: [sync/pages.Stateless, principles.Convex, principles.Deterministic, principles.Explicit]
+  from: [sync/pages.Stateless, principles.Convex, principles.Deterministic]
 
 Experimental:
   rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
@@ -267,7 +267,7 @@ Scoped:
     read, is refused with Convex's text (convex-backend `cursor_parse_error`, `invalid_cursor`),
     whose `InvalidCursor` Convex's paginated hooks restart on. Nothing seals a device cursor: it
     positions a read its handler already authorizes, so a forged one discloses nothing.
-  from: [Cursors, Journal, Pin, Provisional, principles.Convex, principles.Authorization]
+  from: [Cursors, Journal, Pin, Provisional, principles.Convex, principles.Reach]
 
 Budget:
   rule: >-

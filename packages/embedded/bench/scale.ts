@@ -5,10 +5,10 @@
 // demo, seeded through the deployment's own functions as a signed-in user calls them, and Node
 // devices on the addon (`bench/scale/device.ts`) that join, scroll, open, type and create the way
 // the apps do. Each size axis runs at N and at 10N, so each operation's counted work a unit at
-// both sizes says whether it grows (Principle 8: more than twofold at tenfold is red; each count a
-// unit prints as a `gate` line). Every timed operation is reported as p50, p99 and worst; the
-// backend's runs, documents read and written per operation come from its function log
-// (`runner/functions.ts`). Reports land in
+// both sizes says whether it grows (docs/engineering/shape.yaml, Gates: more than twofold at
+// tenfold is red; each count a unit prints as a `gate` line). Every timed operation is reported as
+// p50, p99 and worst; the backend's runs, documents read and written per operation come from its
+// function log (`runner/functions.ts`). Reports land in
 // `target/bench/scale/`. Never shipped.
 //
 //   --axes pages,blocks,history,spaces,devices   the axes to run (default all)
@@ -162,8 +162,9 @@ const SLACK = 2;
  * The run's `gate` lines (the gate runner reads them, `bench/runner/scale.ts`): each operation
  * measured at two or more sizes of an axis, each of its counts per operation at the smallest size
  * and at the largest, red where it grows more than twofold and by at least {@link SLACK}
- * (Principle 8); and one verdict for each counted operation, red where a row of it was red or
- * failed. An operation a size of which went unmeasured prints no green, so none reads as fixed.
+ * (docs/engineering/shape.yaml, Gates); and one verdict for each counted operation, red where a row
+ * of it was red or failed. An operation a size of which went unmeasured prints no green, so none
+ * reads as fixed.
  */
 const gates = (measured: readonly Row[]): object[] => {
   const lines: object[] = [];
@@ -1475,8 +1476,8 @@ const TIMED_OUT = "Function execution timed out";
  * red past the twin's. The documents its pushes read and write, plus each record's own admission
  * row, which holds its receipt in its slot, and the `mints` row of each row it inserts, which reads
  * none (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml, Filed; mutations/admission.yaml,
- * Slot; Principle 7). And its runs, its attempts that lost an optimistic concurrency race, and the
- * Embedded crossings its pushes made under the call stamps, at most one a push
+ * Slot; principles.Cost). And its runs, its attempts that lost an optimistic concurrency race, and
+ * the Embedded crossings its pushes made under the call stamps, at most one a push
  * (docs/spec/fields/log.yaml, Hold). A shape any of whose runs timed out is not measured: the
  * host's load and the resends it caused counted, never the design's cost.
  */
@@ -3518,7 +3519,7 @@ const heapAxis = async (size: number): Promise<void> => {
  * call, an edit of a row only the deployment holds (docs/spec/fields/disclosure.yaml, Withheld),
  * whose receipt the next push retires (docs/spec/storage/outbox.md, Twice). Each phase's first and
  * last {@link SAMPLES} calls are timed apart ({@link pushedRows}): a push costs what it touches
- * (Principle 7), never what the writer pushed before it.
+ * (principles.Cost), never what the writer pushed before it.
  */
 const pushedAxis = async (size: number): Promise<void> => {
   const owner = await writing();

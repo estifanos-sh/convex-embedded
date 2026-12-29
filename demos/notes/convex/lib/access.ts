@@ -71,7 +71,7 @@ export async function membership(
 /**
  * The caller's membership of `space` holding at least `role`. A space the caller is no member of
  * answers `NOT_FOUND`, as Convex's own examples do, so a query discloses nothing of it
- * (principles.Authorization).
+ * (principles.Reach).
  */
 export async function member(
   ctx: Pick<QueryCtx, "auth" | "db" | "runQuery">,

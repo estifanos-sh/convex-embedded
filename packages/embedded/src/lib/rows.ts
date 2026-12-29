@@ -1,6 +1,6 @@
-import type { Explicit } from "../../../../docs/spec/principles.yaml";
+import type { OnePath } from "../../../../docs/spec/principles.yaml";
 
-/** {@link Explicit} */
+/** {@link OnePath} */
 export class Rows<V> {
   readonly #at = new Map<string, Map<string, number>>();
   readonly #entries = new Map<number, [table: string, rowId: string, value: V]>();

@@ -11,7 +11,7 @@ Installed:
     application module runs, so only the shim reaches the port and the natives. A built-in method
     the shim calls is read when the shim loads, so what an application replaces later never
     reaches a global that holds it.
-  from: [runtime/handlers.Engine, principles.Authorization]
+  from: [runtime/handlers.Engine, principles.Reach]
 
 Spelled:
   rule: >-

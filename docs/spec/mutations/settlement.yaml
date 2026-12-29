@@ -60,7 +60,7 @@ Written:
       sync/pages.Unreturned,
       principles.NoLoss,
       principles.Deterministic,
-      principles.Authorization,
+      principles.Reach,
     ]
 
 Urls:

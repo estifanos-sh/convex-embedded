@@ -1,214 +1,84 @@
-# Principles: the eleven every design question is decided by, in order (AGENTS.md, Principles): nine
-# roots (`from: []`) and two corollaries, Explicit and Usage; every spec rule follows from them or
-# from other rules, so a `from: []` outside this file is a gap.
+# Principles: the eight every design question is decided by, all roots (`from: []`) with no order
+# (AGENTS.md, Principles); every spec rule follows from them or from other rules, so a `from: []`
+# outside this file is a gap.
 
 Convex:
   rule: >-
-    An application reads and writes plain Convex, and its queries, mutations, `ctx.db`, pagination,
-    file storage and errors behave as Convex's do; Convex here is its application API and
-    semantics, not its SDK's transport internals, and it does not govern the durability of a write
-    the device accepted (NoLoss). Where the device must differ (offline) it differs in the one way
-    a rule states, never by a mode or option. The application's arguments reach its handler as
-    Convex serializes them; the system narrows only what a spec rule names. Every model of Convex or
-    a host (the oracle's
-    deployment, sockets and hosts) behaves as Convex's client and server and the platform do, and
-    refuses what Convex refuses; a red
-    its own model causes is the model's bug.
+    An application reads and writes plain Convex: its queries, mutations, actions, `ctx.db`,
+    pagination, scheduler, file storage and errors behave as Convex's application API does, online
+    and offline, and what Convex refuses is refused. The device differs only where it has no
+    deployment to ask, in the one way a rule states, never by a mode or an option. A replicated
+    write is its mutation: the deployment runs it again on what the deployment holds, and that run
+    decides it, save what Reach keeps from the deployment.
   from: []
 
 OnePath:
   rule: >-
-    One implementation and one rule per behaviour: no arbitrary number, no threshold that switches
-    algorithms, no fallback, no second read path. A size may decide what is kept, never what an
-    answer means. A step's size may divide work, never change its result or refuse it.
-    Every change starts from the existing
-    primitives: it reuses or extends the receiver that already does the job and writes new code
-    only where none fits, since a copy is a second path. A shape two functions exchange is declared
-    once, and both take that declaration. Every write, access and sealing invariant
-    has one choke point that every verb passes through, never a per-verb recheck. A refusal,
-    diagnostic, replay or cached answer never bypasses an obligation of the operation it stands
-    for. A bound
-    exists only where something outside imposes it (a Convex limit, or a named format or protocol bound
-    the spec declares, never a heuristic or algorithm-switching threshold), and crossing it is a
-    typed refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the
-    application's own work, which includes what must commit atomically with its writes
-    (runtime/limits/transactions.yaml, Overhead): the protocol's backlog never refuses an
-    application call and is split into bounded steps. A call Convex fails without saying which bound
-    it crossed proves none (sync/push.yaml, Untyped). A document has one name in a device's storage,
-    its lineage, under which it and its application index entries are filed; the deployment and the
-    wire name it by its hosted id, translated at the one boundary that receives it. Storage keys a
-    document by a hosted id other than its lineage only in the id mapping, the lineage pair, the
-    indexes of protocol state that storage/layout.md spells with one and a reference to a row no
-    mapping names yet, none of them a second name for it; frozen sealed data (NoCompat) is read at
-    that boundary. Code no product path reaches is deleted.
+    One implementation, one declaration and one representation per behaviour: no fallback, no
+    second read path, no arbitrary number, no threshold that switches algorithms, and no path kept
+    for an older version. A layout or protocol change deletes the old path, and only what a rule
+    freezes is read across versions. A value valid only in some combinations of its fields is one
+    sum type; a derived value is derived, or is an index that changes with its source. A size may
+    divide work or decide what is kept, never what an answer means. A bound exists only where
+    Convex or a protocol a rule names imposes it, and crossing it is a typed refusal of the
+    application's own work that writes nothing.
   from: []
 
 Events:
   rule: >-
-    An outcome is decided by causal facts, counts or explicit state, a count deciding only what it
-    counts, and every wait ends when its
-    event arrives: a reply, a socket's close or error, an `online`, `offline` or visibility change,
-    a lock grant or release, a worker or port message, a store completion. A wait names the events
-    that end it. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own client
-    (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. In shipped code a wait for the absence of
-    future activity (no pending writes, an empty queue) is a wait on time and is a bug: wait for the
-    writes before it, by id; reading the backlog as it stands, to choose optional work, waits on
-    nothing (storage/maintenance.md, Called). Reach is one state: the core's link to the deployment
-    as its socket's last event left it; the host's network report is an event into it, and nothing
-    reads the network beside it. A clock exists only where Convex's client or a protocol the spec
-    names runs one, on its constants, and the only ones are Convex's four: the reconnect backoff, a
-    wake at the store's next deadline, the 60 s inactivity close of a silent socket, and the refetch
-    of an authentication token before it expires (sync/auth/switch.yaml, Refetch); and the two of
-    the peer
-    transport, each one its protocol imposes because no event ends its wait: QUIC's own timers
-    (loss detection and the probe timeout, path validation, the closing and draining periods, and
-    the idle timeout, which only the relay's address-discovery connection keeps, sync/peers.yaml,
-    Reflected), as a lost datagram sends no event, each cited to its RFC where it applies
-    (sync/peers.yaml, Dialed, Connection); and the relay socket's reconnect, Convex's backoff on
-    Convex's constants, as a relay lost while the network is up, like a deployment, sends no event
-    when it returns (sync/peers.yaml, Relayed). Wait edges between lanes (pushes, pages, feeds, keyrings) form no
-    cycle: no lane waits on an event only a lane blocked behind it can produce.
+    Every wait names the event that ends it and ends when that event arrives. An outcome is decided
+    by causal facts, never by elapsed time: no timeout, poll, probe, grace period or wait for the
+    absence of activity. A clock runs only where Convex's client or a transport protocol a rule
+    names runs one, on that protocol's constants. No wait depends on an event that only work
+    blocked behind it can produce.
   from: []
 
 Deterministic:
   rule: >-
-    A replicated query shows the handler's own run over the deployment's version and the device's
-    pending writes (an automatic optimistic update) where that run is covered and the watch rules
-    allow it, and otherwise the eligible deployment copy, its last answer kept until the next lands,
-    online or offline, or loading (queries/watches.yaml, Online, OwnWrites, Holds, Unreturned). A
-    run is covered when the device can prove its store holds, known and current, every row, absence
-    and range end it reads, returned or not; a read alone never holds a row, though another current
-    disclosure of it does. Offline the store is the device's whole truth, so a row only dormant
-    pages list counts as held; online it covers only a run that read a refused write's revision
-    (queries/watches.yaml, Upgraded; mutations/revisions.yaml, Own). A device-local (`local.*`)
-    function reads the store, and `ctx.vectorSearch` searches the rows the device holds
-    (search/vector.yaml, Surface). Every unit written together (a transaction, a page, a peer frame,
-    a settlement) is applied and seen whole, never row by row, and a list is the in-order prefix of
-    loaded pages. A shown answer changes only when the version it was read at, or the pending writes
-    it ran over, change, and every commit that changes them reruns it through the one commit path. A
-    query's read of a field held only as a manifest is waited for online and refused
-    `EMBEDDED_UNHELD` offline, and a mutation's is the deployment's (fields/disclosure.yaml,
-    Unlanded). A device-authored or peer-placed image never satisfies a deployment settlement, release
-    or authoritative-read barrier.
+    A shown answer is one run of its handler over one version of the deployment's data and the
+    unconfirmed writes the device holds over it, its own and those the members of its rooms sent
+    it, and changes only when one of them changes. What is written together is applied and seen
+    together. Where the device cannot prove its store holds everything a run reads, the answer is
+    the deployment's while it is in reach; out of reach the store is the device's whole truth, and
+    the answer is the run over what it holds or a typed refusal, never a guess.
   from: []
 
 NoLoss:
   rule: >-
-    A mutation the device accepted, laid in the outbox (storage/outbox.md, Parked) or committed
-    (storage/durability.md, Commit), is, while the host keeps that storage and its key, applied
-    exactly once, or refused with a typed code, which a caller still waiting on it hears or, with
-    none waiting, its device keeps as a `rejected` revision (mutations/revisions.yaml, Called);
-    never vanished, applied twice, silently partial, or retried forever. A write carries the state
-    its writer was shown and is applied against it. It outlives any end of the
-    process once its frame is appended to the log, and a power cut only once a fence covering it
-    has returned: until then a power cut or a failed sync may drop it. Three exceptions take even a
-    fenced write: a frame that rots (storage/outbox.md, Rot); a kept item that does not read, and,
-    where its length cannot be trusted, the rest of its run, even a newer valid row in it, while
-    every item outside what is passed restores (storage/outbox.md, Damaged); and, only until the
-    stable release (1.0), a store of another outbox format, emptied with its unsent writes, local
-    rows and `rejected` revisions (storage/outbox.md, Frozen). A flush or commit whose records a
-    failed sync or rot may have taken answers what the reopened store read (storage/end.md, Sync).
-    NoLoss governs the durability of the writes the device accepted, where Convex governs the
-    application's API and semantics: where Convex holds an accepted write only in its client, which
-    resends it over a new socket and loses it when the client itself is lost, the write is kept past
-    its client (runtime/tabs.yaml, Stranded). Every effect of a transaction, deferred ones included,
-    lands by successful unit: a write or nested call adds its effects, deferred checks and their
-    cancellations among them, only once it has returned, and one that fails before then adds none,
-    though its caller catches the error; a refusal or rollback undoes only its own unit's delta and
-    never drops deferred work queued before or beside it.
+    A write the device accepted is applied exactly once, or refused with a typed code that its
+    caller hears or its device keeps: never lost, applied twice, partly applied or retried without
+    end, while the host keeps the device's storage and its key. It outlives its process once
+    written, and a power cut once a fence that covers it has returned. What only this device holds
+    (unsent writes, device-only rows and files, refused writes, keys) outlives every emptying of
+    what the deployment can send again, and is deleted only by a call that says it deletes it.
   from: []
 
-Authorization:
+Reach:
   rule: >-
-    A mutation checks access again. An accepted call keeps its subject, arrival order and execution
-    identity across every wait: which provider runs it may change, never its subject. The device
-    guarantees this; Convex's client reauthenticates and resends an outstanding mutation over a new
-    socket. Outside an `e.audience` room a query discloses exactly what its handler
-    returns, and a deployment row needs a held query that disclosed it, the device's own rows and
-    pending writes holding by their own rules (sync/pages.yaml, Release), and a sync answer carries
-    no value that no answer of the reader's queries held; inside one, membership
-    bounds disclosure: a table naming it discloses to its verified members what membership
-    admits, whatever its queries return (fields/sealed.yaml, Audience), and confidentiality fails
-    closed: an audience without a verified keyless root is keyed. An id is never authority:
-    knowing one grants nothing.
+    Placement and the application's own code decide what leaves a device and who reads it. What a
+    local function, table or file makes stays on its device, and nothing replicated reads, writes
+    or deletes it. A replicated row reaches a device only in an answer of a query that device
+    holds, and a sync answer carries nothing that no such answer held. Inside an audience its
+    verified members alone decide who is a member, save that in a keyless room the deployment's own
+    functions may change membership too, as Convex's do; membership bounds what a member receives,
+    and a sealed value leaves its members' devices only sealed. A mutation checks access again wherever
+    it is applied. A call is bound to its subject once and never runs as another. An id is never
+    authority.
   from: []
 
 Cost:
   rule: >-
-    Every path costs what its operation must read, write or return, times a logarithmic factor,
-    never what its implementation happens to scan: a scan the result does not need is a bug, as a
-    quadratic is. Work is counted from the first storage access to the answer, entries read and
-    discarded included. A run reads each document at most once per version and read obligation,
-    through its own transaction, so a redundant internal fetch of one version is a second read path (a snapshot read and the
-    transactional read a push records for the same row are two obligations, not a repeat); no row
-    enters a run any other way; a live value keeps one representation inside the system; a frozen persistence surface
-    (NoCompat) and a derived index projection (a vector index's `int8` codes) are not second
-    representations. Batching independent items into one query or step is transport only: one
-    item's refusal, departure or wait never fails or stalls another item batched with it.
+    A path costs what its operation must read, write or return, times a logarithmic factor, counted
+    from its first storage access to its answer over the calls the product actually makes. A scan
+    the result does not need is a bug, as a quadratic is, and a cost moved onto the step every use
+    takes next is no saving. Work on independent items is independent: one item's refusal,
+    departure or wait never fails or stalls another.
   from: []
 
 Typed:
   rule: >-
-    Every failure that originates in Embedded is a typed lexicon code. An application's error is
-    kept for its caller and replay receipt as Convex answers it, save a `ConvexError` carrying an
-    `EMBEDDED_*` code on a device, which fails as a plain `Error` (errors/codes.yaml, Forged); a
-    log or trace gets only what fields/sealed.yaml, Quoted, allows. Untrusted or external input
-    (arguments, peer frames, deployment answers) fails only its call, link or session, but bytes the
-    store itself wrote that a tag, a structure check or its codec refuses, read whole, end the instance
-    Corrupt, never a fallback or the call's failure alone (storage/end.md, Corrupt, Failed), save
-    the outbox's kept items, which a read passes by (storage/outbox.md, Damaged); a store instance
-    ends only on an event storage/end.md lists (Events, Failed). External bytes pass their readers'
-    codec and structure check where they enter (deployment, peer) before the store takes them, so a
-    later failed check is the store's own damage. Problems are
-    found and gated as docs/engineering/shape.yaml, Gates states: a call's allowance is the union
-    of what every act since it allows, never replaced by the latest. A new fault is one named case
-    in the oracle, or one in its domain's gate where the oracle cannot drive it, citing its rule. A failure seen live lands first as that case, red, and its fix
-    turns it green.
+    Every failure that originates in Embedded is a typed code of the lexicon, and an application's
+    own error reaches its caller as Convex answers it. Input from outside (arguments, a peer, the
+    deployment) fails only its call, link or session; bytes the store wrote and cannot read end
+    the store instance.
   from: []
-
-NoCompat:
-  rule: >-
-    A protocol or layout change rotates its contract and deletes the old path, with no aliases or
-    translation; from the stable release (1.0) only three frozen surfaces are read across
-    versions: the lane-negotiation envelopes (sync/upgrade.yaml, Envelope), the outbox
-    (storage/outbox.md, Frozen) and sealed data (fields/sealed.yaml, Frozen). Before 1.0 a change
-    to any of them rotates as any contract does: a store of another outbox format is emptied, its
-    outbox and kept files with it.
-  from: []
-
-Explicit:
-  rule: >-
-    No state is implicit: a value whose fields make sense only in some combinations is one sum type
-    (Rust enum, TypeScript discriminated union, Swift enum, Kotlin sealed type), each variant holding
-    exactly the data valid in it; a process's phase, lifecycle and every wait are variants of its one
-    state value, each wait holding the id of what ends it, with no flag, option, counter, timestamp
-    or sentinel (-1, 0, "", NaN, MAX) read as a stage beside it; collections kept in step are one
-    keyed record, state lives in its true scope and is a field of its owner, never a captured
-    variable or module state (a transaction's staged writes belong to the transaction and its
-    savepoints, never a per-call shadow), a call valid only after another is a state or a
-    typestate, a consumer requiring a prerequisite receives it from the state that holds it, never
-    by reading an unset slot, and a derived value is derived, never stored beside its source save
-    in a derived index or cache. A derived index or cache belongs to its source version and is
-    updated atomically or invalidated when it changes, and a cursor belongs to the version of the
-    collection it indexes: it keys progress by an order no removal or append shifts, never a
-    position or length. Every other hold ends with the scope its fact is
-    about: the watched query, the partition, the deployment or the session. A count may saturate; an
-    identity is minted once, and a call's subject is bound once, by its admission: what replays a
-    call replays its ids, record, seed and subject, and no change of provider, partition, key or
-    process rebinds them.
-    Protocol state whose invariant spans a push, a reconnect or a restart is never held only in
-    memory: state the deployment can rebuild lives in the store; state no deployment answer rebuilds
-    and an emptying must survive (unsent writes, local rows, `rejected` revisions, trust pins,
-    sealed images, the send count) lives in the outbox, the secret slot or the account's own log,
-    never in the store alone. A state changes only on its owner's
-    thread, queue or actor, and an invalid combination that can be written down is a bug whether
-    or not any path reaches it.
-  from: [OnePath, Events, Cost]
-
-Usage:
-  rule: >-
-    Where the principles above leave a choice between costs, the design follows how the product
-    actually uses the system: the calls Convex, the core, the store and the engine make of one
-    another, in the order they make them. A cost moved onto a step every real use takes next is no
-    saving, and a gate that counts it there is held to the real cost, never passed by moving it.
-  from: [Cost, Typed]

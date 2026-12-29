@@ -1,4 +1,4 @@
-// A YAML rule's `machine` (docs/spec/principles.yaml, Explicit): the states a value is in, each
+// A YAML rule's `machine` (docs/spec/principles.yaml, OnePath): the states a value is in, each
 // with the data it `holds` and the inputs that end it when it is a wait (`ends`), the inputs it
 // takes, and its `transitions`, each state's inputs to the state they lead to or to the guarded
 // targets one of which they lead to. `include` takes in a shared machine: its states, inputs and

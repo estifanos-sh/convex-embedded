@@ -230,7 +230,7 @@ Mismatch:
     `EMBEDDED_PROTOCOL_MISMATCH` names only one wire contract against another: a device's against a
     deployment's, or a component's state against its code's until a reset ends (sync/reset.md,
     Refused).
-  from: [Typed, principles.NoCompat]
+  from: [Typed, principles.OnePath]
 
 Desync:
   rule: >-

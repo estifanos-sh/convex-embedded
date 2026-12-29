@@ -27,7 +27,7 @@ Partitioned:
     PartitionedLane), as a push is (mutations/admission.yaml, Partitioned): the deployment reserves
     and binds only under the caller's identity key. An `unbound` answer lets the upload's claim go
     and keeps its receipt (mutations/admission.yaml, Unbound).
-  from: [Reserve, Bind, sync/auth/switch.PartitionedLane, principles.Authorization]
+  from: [Reserve, Bind, sync/auth/switch.PartitionedLane, principles.Reach]
 
 One:
   rule: >-

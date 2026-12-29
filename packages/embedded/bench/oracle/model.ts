@@ -1,6 +1,6 @@
 /**
- * The oracle's model: plain Convex run serially (Principle 1), written apart from the engine (it
- * imports nothing of `src/`). Every write applies in commit order to one row's field. A field's
+ * The oracle's model: plain Convex run serially (principles.Convex), written apart from the engine
+ * (it imports nothing of `src/`). Every write applies in commit order to one row's field. A field's
  * value is held as what a user can tell of it, never as an engine's state: each text character,
  * list item and tree node is a token the history minted once, so a merge is judged by which
  * tokens stand and the orders their writers saw, not by any one tie-break
@@ -19,7 +19,7 @@
  * An object's nested containers ({@link PARTS}) are each a model of their own kind.
  *
  * A device's own view offline is the model's state when it last synced, plus its unsent writes
- * applied in order (Principle 4).
+ * applied in order (principles.Deterministic).
  *
  * A text written plainly (outside the replicated functions) has no identity but its characters:
  * the next adoption (a settle or a hosted run, docs/spec/fields/log.yaml, Adopted) takes the head's

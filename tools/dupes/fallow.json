@@ -40,7 +40,7 @@
     "demos/notes/web/src/theme.css:4-12|demos/notes/web/src/theme.css:44-52",
     "demos/notes/web/src/theme.css:49-57|demos/notes/web/src/theme.css:9-17",
     "demos/notes/convex/telemetry.ts:30-37|demos/notes/lib/telemetry.ts:27-34",
-    "demos/notes/web/src/comments.tsx:45-52|demos/notes/web/src/history.tsx:159-166",
+    "demos/notes/web/src/comments.tsx:45-52|demos/notes/web/src/history.tsx:160-167",
     "demos/notes/native/src/signin.tsx:40-45|demos/notes/web/src/sign-in.tsx:33-38",
     "demos/notes/native/src/page.tsx:356-366|demos/notes/native/src/space.tsx:177-188",
     "packages/embedded/src/worker/leader.ts:575-583|packages/embedded/src/worker/leader.ts:594-602",

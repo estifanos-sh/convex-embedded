@@ -128,7 +128,7 @@ rode on top, and time still decided things: a deferred scheduler with an "optimi
 window" ([`3cc06348e0`](https://github.com/robelest/convex-embedded/commit/3cc06348e0)) and a
 replay grace period ([`bf95379d73`](https://github.com/robelest/convex-embedded/commit/bf95379d73)).
 
-**What it handed on.** Plain Convex as the surface (the first Principle), Convex pagination on the
+**What it handed on.** Plain Convex as the surface (the Convex principle), Convex pagination on the
 device, bundler plugins in place of a CLI
 ([`2acc32db99`](https://github.com/robelest/convex-embedded/commit/2acc32db99)), and the need for a
 faster engine. Its last commit is

@@ -6,8 +6,7 @@ description: "The map of Convex Embedded's spec, one derivation graph, to the co
 # Spec map
 
 The spec is one derivation graph. Its roots are the principles (`docs/spec/principles.yaml`, the
-only file that may carry `from: []`, and not every principle: Explicit and Usage derive from
-others); every other spec rule derives from them through its `from` (a `from: []` outside that file
+only file that may carry `from: []`); every other spec rule derives from them through its `from` (a `from: []` outside that file
 is a gap to re-root or delete), and a rule that carries a `machine` is a state machine
 Lean checks. `docs/engineering` is how code is written and sits outside
 the graph.

@@ -22,7 +22,7 @@ is a pure state machine that consumes events (bytes received, a connection opene
 completion) and emits actions (send these bytes, open a socket, wake me at this instant), and the
 host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
 (`Driver::input` replacing its async loop); the host loop and the core follow the same rule
-(`docs/engineering/shape.yaml`, Waits). What we added to the pattern is Principle 3: every wait in the
+(`docs/engineering/shape.yaml`, Waits). What we added to the pattern is the Events principle: every wait in the
 state machine is a state that one named input ends, and only four clocks exist, each one of
 Convex's own.
 
@@ -98,11 +98,11 @@ could skip a mutation still committing
 ([Replicate #2](https://github.com/trestleinc/replicate/issues/2), Ian Macartney), and
 last-write-wins by device clock, heartbeat timeouts, time-based retention and fixed retry delays
 decided what the application's events should have. This repository put every deferred callback
-behind one seam and ratcheted raw timers shut on 2026-08-28 (`2b76380151`), wrote Principle 3 on
+behind one seam and ratcheted raw timers shut on 2026-08-28 (`2b76380151`), wrote the Events principle on
 2026-10-06 (`9a24ab7399`), and on 2026-10-17 cut the clocks to the three below. The
 [history](../decisions.md#history) tells it in full.
 
-The Principles allow four clocks, each Convex's own. Three are here, in `driver/clock.rs` and the
+The deployment link runs four clocks, each Convex's own. Three are here, in `driver/clock.rs` and the
 session's token state:
 
 - **Reconnect backoff**, while the network is up and the deployment unreachable: a first wait

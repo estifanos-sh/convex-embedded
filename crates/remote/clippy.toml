@@ -12,7 +12,7 @@ disallowed-methods = [
   { path = "std::thread::Builder::spawn", reason = "the driver owns no thread (docs/engineering/shape.yaml, Waits)" },
   { path = "std::thread::park", reason = "a wait is a state its input ends (docs/engineering/shape.yaml, Waits)" },
   { path = "std::thread::park_timeout", reason = "a wait is a state its input ends (docs/engineering/shape.yaml, Waits)" },
-  { path = "std::thread::sleep", reason = "the driver keeps no timer (AGENTS.md, Principle 3)" },
+  { path = "std::thread::sleep", reason = "the driver keeps no timer (AGENTS.md, Events)" },
   { path = "std::thread::JoinHandle::join", reason = "the driver owns no thread (docs/engineering/shape.yaml, Waits)" },
   { path = "std::sync::mpsc::channel", reason = "the driver holds no channel (docs/engineering/shape.yaml, Waits)" },
   { path = "std::sync::mpsc::sync_channel", reason = "the driver holds no channel (docs/engineering/shape.yaml, Waits)" },

@@ -1,6 +1,6 @@
 ---
 name: web-frontend
-description: React and web conventions for Convex Embedded's notes demo (demos/notes/web, and the shared demos/notes/lib it uses with the React Native app) -- the client under ConvexProvider read with Convex's own hooks, owners as classes read through useSyncExternalStore, one composition site, one discriminated state instead of loose booleans, derived values instead of synced state, effects only for external systems with cleanup, reads that load instead of rendering stand-ins (Principle 4), no casts, components generic over their data, and a React review checklist. Use when writing, refactoring or reviewing React components, hooks or browser-side state in demos/notes/web or demos/notes/lib, or reviewing a frontend diff.
+description: React and web conventions for Convex Embedded's notes demo (demos/notes/web, and the shared demos/notes/lib it uses with the React Native app) -- the client under ConvexProvider read with Convex's own hooks, owners as classes read through useSyncExternalStore, one composition site, one discriminated state instead of loose booleans, derived values instead of synced state, effects only for external systems with cleanup, reads that load instead of rendering stand-ins (the Deterministic principle), no casts, components generic over their data, and a React review checklist. Use when writing, refactoring or reviewing React components, hooks or browser-side state in demos/notes/web or demos/notes/lib, or reviewing a frontend diff.
 ---
 
 # Web frontend
@@ -50,7 +50,7 @@ so only its own answer settles it, a one-word verb (`open`), and a `state` `Sign
   (the client, the DOM, BlockNote) and clean up every subscription, observer, timer and frame.
 - No writes to refs, owners or module state during render.
 
-## Reads follow Principle 4
+## Reads are deterministic
 
 - Online, a query answers `undefined` until the deployment's copy lands: render loading, and keep
   the space the content will take. Offline, the store's answer is the whole truth.

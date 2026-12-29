@@ -77,7 +77,7 @@ Prefix:
     under, as their frames keep the writer that signed them (sync/reclaim.yaml, Rotate;
     sync/peers.yaml, Moved), and two signed-out replicas never share a writer or prefix. An id so names the replica that minted it, which a held query's rows and a
     frame's writer already name.
-  from: [Root, Owner, principles.Authorization, principles.Typed]
+  from: [Root, Owner, principles.Reach, principles.Typed]
 
 Named:
   rule: >-

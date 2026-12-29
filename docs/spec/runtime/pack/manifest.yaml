@@ -13,7 +13,7 @@ Engine:
     A manifest's engine is the `runtime` contract its bytecode was compiled under; since QuickJS
     reads bytecode unchecked, the core refuses `EMBEDDED_DEFINITION`, before reading anything else,
     another engine's manifest or an `icu` section other than the data the engine pins.
-  from: [principles.Typed, principles.NoCompat]
+  from: [principles.Typed, principles.OnePath]
 
 Verified:
   rule: A file is verified once, as it is placed under its digest; reads never hash.

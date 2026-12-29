@@ -2,7 +2,7 @@
 # Signed: a push bound by its admission row, without reading its session
 
 `docs/spec/mutations/admission.yaml, Session, Bound, Partitioned, Unbound`,
-`docs/spec/sync/auth/partitions.yaml, Principal`, `docs/spec/principles.yaml, Authorization`.
+`docs/spec/sync/auth/partitions.yaml, Principal`, `docs/spec/principles.yaml, Reach`.
 
 The writer's admission row keeps the session it was last bound under, and a push naming no
 partition is bound by that row: its token's session must be the row's. A session's user never

@@ -335,7 +335,7 @@ pub enum Output {
 /// docs/spec/files/upload.yaml, Answer; docs/spec/sync/auth/switch.yaml, Ends; docs/spec/sync/remote.yaml, Ended
 enum Run {
     Live,
-    /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, Explicit
+    /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, `OnePath`
     Unread(Box<Interrupted>),
     Resumed(Box<Interrupted>),
     /// docs/spec/sync/remote.yaml, Ended

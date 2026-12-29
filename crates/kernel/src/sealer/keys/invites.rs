@@ -122,7 +122,7 @@ pub(super) struct LinkPin {
     pub(super) owe: Owe,
 }
 
-/// docs/spec/sync/keys.yaml, Trusted; docs/spec/principles.yaml, Explicit
+/// docs/spec/sync/keys.yaml, Trusted; docs/spec/principles.yaml, `OnePath`
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Owe {
     Owed,

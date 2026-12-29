@@ -91,4 +91,4 @@ Rotated:
     nothing: every device meets another epoch at its next identity read (sync/reset.md,
     Epoch), and a deployment cloned by import runs it to stop sharing the
     original's epoch.
-  from: [Diverged, principles.Authorization]
+  from: [Diverged]

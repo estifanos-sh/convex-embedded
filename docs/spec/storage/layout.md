@@ -149,7 +149,7 @@ the checksum and the base32 are the text's, which only the Convex edge carries.
 ## Kept
 
 Keys a commit reads again and again and rarely writes: a queue's front, a count, a table's
-deployment number, the deployment's epoch (Principle 7: a commit reads what it needs once).
+deployment number, the deployment's epoch (principles.Cost: a commit reads what it needs once).
 Each is read through `Keys::kept`, which answers the store's committed value from memory
 once it read it, so a key the store never wrote costs one read in the store's life rather than
 one in each commit.

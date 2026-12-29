@@ -114,7 +114,7 @@ Do not reopen these without new evidence of the kind above and the owner's word.
   Single-engine models keep their Lean theorems and have no trace parity.
 - **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;
   the SQLite and Turso store paths were deleted.
-- **No compatibility shims and no second path** (AGENTS.md, principles 9 and 2).
+- **No compatibility shims and no second path** (AGENTS.md, OnePath).
 - **No design input from other local-first databases or sync engines.** Convex is the
   specification. No other database or merge engine is a design we borrow, an argument for ours, or
   a bench subject: the bench measures only our own layers (owner, 2026-11-25).

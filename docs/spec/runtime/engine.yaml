@@ -253,7 +253,7 @@ Entered:
     state is the context's opaque pointer from before any JavaScript runs until it drops, and a host
     function runs only while the engine's call is on the stack, reaching the state and the port
     bound for that call through it alone; the port's binding is cleared when the call returns.
-  from: [principles.Explicit]
+  from: [principles.OnePath]
 
 Freed:
   rule: >-

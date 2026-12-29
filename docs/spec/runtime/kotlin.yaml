@@ -208,7 +208,7 @@ Serial:
     that thread, through one direct buffer the core reads before `give` returns, and only the
     device's state, one whole value, is read elsewhere. A call posted to a device that closed after
     its caller took it finds that thread shut and fails as a call after close.
-  from: [runtime/calls.Exchange, runtime/native.Platform, principles.Explicit]
+  from: [runtime/calls.Exchange, runtime/native.Platform, principles.OnePath]
 
 Jni:
   rule: >-
@@ -293,7 +293,7 @@ Signed:
     the session; the core holds the token it read and decides when
     to read another, so a pushed token installs a new bridge. A call runs as the identity set before
     it, and the device keeps each identity's rows and writes apart.
-  from: [Shape, runtime/calls.Providers, sync/auth/claims.Holder, principles.Explicit]
+  from: [Shape, runtime/calls.Providers, sync/auth/claims.Holder, principles.Events]
 
 Uploaded:
   rule: >-

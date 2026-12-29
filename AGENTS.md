@@ -9,8 +9,8 @@ reference to the relevant specification. Match the surrounding comment density.
 A local-first runtime for Convex applications: plain Convex queries, mutations, pagination and
 file storage run on a device's own durable store (browser, Node, Bun, iOS, Android) and replicate
 with a Convex deployment. What the code must do is [`docs/spec`](docs/spec/index.md), one
-derivation graph: nine of the eleven principles are its roots (`from: []` in
-`docs/spec/principles.yaml`; Explicit and Usage are corollaries), every spec rule derives from them (a `from: []` outside the principles is a gap to re-root or delete), and
+derivation graph: the eight principles are its roots (`from: []` in
+`docs/spec/principles.yaml`), every spec rule derives from them (a `from: []` outside the principles is a gap to re-root or delete), and
 some rules carry a `machine` that Lean checks. How code is written is `docs/engineering`, outside
 the graph. Patterns and procedures are skills (`.agents/skills`, linked for
 Claude Code under `.claude/skills`); load the ones your task touches:
@@ -96,29 +96,31 @@ A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
 
 ## Principles
 
-Every design question is decided by these, in order; the spec is their consequence. A question
-one of them answers is decided, not asked: until the stable release a new public API shape or
-protocol change is decided by them too, and only a new error code no existing one fits, a paid
-service or credential, or shared infrastructure goes to the owner.
+Every design question is decided by these; they have no order, since each decides a question the
+others do not, and the spec is their consequence. A question one of them answers is decided, not
+asked: until the stable release a new public API shape or protocol change is decided by them too,
+and only a new error code no existing one fits, a paid service or credential, or shared
+infrastructure goes to the owner.
 
-1. [Convex is the specification](docs/spec/principles.yaml): plain Convex behaves as Convex's does;
-   offline differs only as a rule states. A model of Convex refuses what Convex refuses.
-2. [One clean path](docs/spec/principles.yaml): one implementation per behaviour, with no fallback,
-   arbitrary number or threshold. A size may decide what is kept, never what an answer means. A
-   step's size may divide work, never change its result or refuse it. A shape two functions exchange
-   is declared once, and both take that declaration.
-3. [Events, never elapsed time](docs/spec/principles.yaml): every wait ends on an event it names; no
-   timeout, poll or probe. A count decides only what it counts.
-4. [Reads are deterministic](docs/spec/principles.yaml): a shown answer changes only with its version or the pending writes.
-5. [No write is lost](docs/spec/principles.yaml): an accepted write is applied exactly once or refused with a typed code, save three named exceptions. A write carries the state its writer was shown and is applied against it.
-6. [Authorization is the application's code](docs/spec/principles.yaml): outside an `e.audience` room, a sync answer carries no value that no answer of the reader's queries held.
-7. [Cost is what is required](docs/spec/principles.yaml): a path costs what it must read, write or return; a quadratic is a bug.
-8. [Typed and measured](docs/spec/principles.yaml): Embedded's failures are typed codes; size is reported, never gated. A new fault is one named case in the oracle, or in its domain's gate where the oracle cannot drive it, citing its rule.
-9. [Nothing ships for compatibility before release](docs/spec/principles.yaml): a layout change deletes the old path.
-10. [No state is implicit](docs/spec/principles.yaml): a value valid only in some combinations of its fields is one sum type.
-11. [Usage decides a trade-off](docs/spec/principles.yaml): between costs, follow the calls the product actually makes.
+- [Convex](docs/spec/principles.yaml): plain Convex behaves as Convex's does; offline differs only as
+  a rule states. A replicated write is its mutation, run again on the deployment.
+- [OnePath](docs/spec/principles.yaml): one implementation, declaration and representation per
+  behaviour, with no fallback, arbitrary number, threshold or path for an older version. A value
+  valid only in some combinations of its fields is one sum type.
+- [Events](docs/spec/principles.yaml): every wait ends on an event it names; no timeout, poll or
+  probe.
+- [Deterministic](docs/spec/principles.yaml): a shown answer changes only with its version or the
+  unconfirmed writes.
+- [NoLoss](docs/spec/principles.yaml): an accepted write is applied exactly once or refused with a
+  typed code; what only the device holds is deleted only by a call that says so.
+- [Reach](docs/spec/principles.yaml): placement and the application's code decide what leaves a
+  device and who reads it.
+- [Cost](docs/spec/principles.yaml): a path costs what it must read, write or return; a quadratic is
+  a bug.
+- [Typed](docs/spec/principles.yaml): Embedded's failures are typed codes; outside input fails only
+  its call, link or session.
 
-The linked file holds each one's full text, in this order; read it before deciding by one.
+The linked file holds each one's full text; read it before deciding by one.
 
 ## Lanes
 
@@ -154,7 +156,7 @@ rest is **review**: only a reader checks it. The skills show each rule in real c
   alone, and the rest reach it only through its input and effect types.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
-- **Reuse, never copy** (principle 2; enforced): the per-edit hook reports a copy, and `vp run dupes`
+- **Reuse, never copy** (OnePath; enforced): the per-edit hook reports a copy, and `vp run dupes`
   refuses a clone its baselines in `tools/dupes` do not hold.
 - **Fewer, more general**: a change to the spec or `docs/engineering` leaves them fewer and more general,
   never longer for the same behaviour. Merge rules with one cause; split a rule with two. Examples,

@@ -10,7 +10,7 @@ InPlace:
     settles the session; connection, queries and reconnect state carry on, counting no connection
     or failure, and a socket still opening reopens under the new token. An identity that keeps the
     store's partition keeps what each page's watch follows.
-  from: [principles.Convex, principles.NoLoss, principles.Authorization]
+  from: [principles.Convex, principles.NoLoss, principles.Reach]
 
 Paused:
   rule: >-
@@ -40,7 +40,7 @@ Paused:
       InPlace,
       mutations/admission.Bound,
       PartitionedLane,
-      principles.Authorization,
+      principles.Reach,
       principles.Events,
       principles.NoLoss,
     ]
@@ -69,7 +69,7 @@ PartitionedLane:
       sync/auth/partitions.Partition,
       sync/auth/partitions.Unpushed,
       sync/reset.Carried,
-      principles.Authorization,
+      principles.Reach,
     ]
 
 Refreshed:
@@ -82,7 +82,7 @@ Refreshed:
     partition the session is bound to. Its link renews meanwhile (sync/driver.yaml, Dial), so the
     deployment stays in reach and no watch reads the store for the restart; a token refetched
     before it expires (Refetch) keeps the deployment from refusing it.
-  from: [Paused, Ends, Reconnect, principles.Authorization]
+  from: [Paused, Ends, Reconnect, principles.Reach]
 
 Refetch:
   rule: >-

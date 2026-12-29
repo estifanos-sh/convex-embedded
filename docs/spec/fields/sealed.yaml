@@ -117,7 +117,7 @@ Stated:
     stated sealed in a keyless audience's, is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing,
     so neither side alone stands between a plain file and a sealed audience. The outbox spells a
     sealed file's record by its source, `sealed` (storage/outbox.md, Items).
-  from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.Explicit]
+  from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.OnePath]
 
 Named:
   rule: >-
@@ -139,7 +139,7 @@ Named:
       files/upload.Bind,
       files/upload.Order,
       sync/keys.Sender,
-      principles.Authorization,
+      principles.Reach,
     ]
 
 Served:
@@ -197,13 +197,13 @@ Frozen:
     them, under keys no later version can re-seal, so from then a later algorithm or layout is a new
     suite beside this one (Suited), every later version reads each suite it declares, and no
     contract rotation makes one unreadable; beside storage/outbox.md's Frozen and
-    sync/upgrade.yaml's Envelope, one of Principle 9's three frozen surfaces. Before 1.0 nothing of
+    sync/upgrade.yaml's Envelope, one of the three frozen surfaces. Before 1.0 nothing of
     them is frozen: a change to a layout rotates the `storage`, `host` and `wire` identities it is
     folded into (Layouts) like any contract, and a build reads only the layouts it declares. A later fact about a layout is a variant added beside the others, never a field added
     to one: an addition leaves every earlier entry's bytes, signature and digest as they were, and a
     reader before it refuses the new tag as out of range, so a store that held one is never read by
     a version that cannot verify it.
-  from: [principles.NoCompat, principles.NoLoss]
+  from: [principles.OnePath, principles.NoLoss]
 
 Suited:
   rule: >-
@@ -228,7 +228,7 @@ Suited:
     holds the same declaration: it files no public and no envelope of a suite it does not declare,
     nor a public whose key is not its suite's length, each refused `EMBEDDED_SEALED` `unsuited`,
     writing nothing.
-  from: [Frozen, principles.NoCompat, principles.Typed, principles.Explicit]
+  from: [Frozen, principles.OnePath, principles.Typed]
 
 Ascended:
   rule: >-
@@ -244,7 +244,7 @@ Matched:
     to, a member's published one or a generation's, is malformed and opens nothing, and a sender
     record's signature covers its wrap's suite with the rest of its spelling
     (sync/seal.yaml, Entries), so no one who relays a record restates it.
-  from: [Suited, sync/seal.Wrapped, principles.Explicit]
+  from: [Suited, sync/seal.Wrapped, principles.OnePath]
 
 Audience:
   rule: >-
@@ -274,7 +274,7 @@ Audience:
     field one member must not read is kept in another room or in a table that names no audience; an
     invite's token, linking the row that holds it to its invite, is kept sealed or in such a table
     (sync/keys.yaml, Invited). Online, what a member's query returns is still
-    the deployment's answer (principles.yaml, Authorization). An audience decides five things
+    the deployment's answer (principles.yaml, Reach). An audience decides five things
     alone: who is admitted (sync/keys.yaml, Added, Invited), which devices link as its room
     (sync/peers.yaml, Room), what crosses between them, its rows whole (sync/peers.yaml,
     Projected), the keyring its sealed fields seal under, and the domain a room write ranks in
@@ -298,7 +298,7 @@ Audience:
     a run leaves in a keyless audience, whose values are plain (Image), `EMBEDDED_INVALID_ARGUMENT`,
     writing nothing. Bytes too short to hold a sender
     handle name no keyring and are taken, for they open nowhere: an overwrite of the sealed value
-    the application's own authorization admitted (principles.Authorization), since the sender check
+    the application's own authorization admitted (principles.Reach), since the sender check
     keeps an envelope from reaching members it was not sealed to and gates no write. An envelope
     whose handle names no record is never taken, but under a root its own push carries
     (sync/keys.yaml, Borne): it is sealed again or refused (sync/keys.yaml, Resealed). The
@@ -310,7 +310,7 @@ Audience:
     sealed to another is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing, on the device and on
     the deployment, whoever called it. The application attaches the file again, naming in the moving
     call one sealed to the destination, and a row naming no file moves.
-  from: [principles.Authorization, principles.Typed, principles.Convex]
+  from: [principles.Reach, principles.Typed, principles.Convex]
 
 Unindexed:
   rule: >-
@@ -394,7 +394,7 @@ Rooted:
     field a run leaves holding an envelope logs none of its writes, a nested call's included. A
     plain sealed argument is refused unless its audience row states itself keyless, and its roots
     are checked as a write's are, in the run's one component call, a hosted run's and a record's
-    alike: a handler that saw it holds only what its own caller sent (principles.Authorization). The
+    alike: a handler that saw it holds only what its own caller sent (principles.Reach). The
     refusal takes back all the transaction did but the handler's log lines: where the audience
     turned keyed after the device last read its root, those lines can carry the plaintext the device
     sent into the deployment's retained logs, and the device's next read of the root keeps it from
@@ -475,8 +475,7 @@ Laid:
     a mark, nor while the installed pack seals an argument it holds in plain to an audience the
     device has not verified keyless: it waits for that, or its device refuses it at its barrier
     instead (mutations/online.yaml, Barrier).
-  from:
-    [Call, Unkeyed, Audience, errors/codes.Unheld, runtime/value.Names, principles.Authorization]
+  from: [Call, Unkeyed, Audience, errors/codes.Unheld, runtime/value.Names, principles.Reach]
 
 Typed:
   rule: >-
@@ -496,7 +495,7 @@ Typed:
     no one, until the store stands as that sign-in (storage/outbox.md, Refused; `unfiled`, `filed`),
     and where that sign-in is never accepted again, as a Convex Auth session the deployment gave up
     is not, what was typed is never shown and stays until the store is reset.
-  from: [Laid, runtime/kernel.Gated, principles.NoLoss, principles.Authorization]
+  from: [Laid, runtime/kernel.Gated, principles.NoLoss, principles.Reach]
 
 Relaid:
   rule: >-
@@ -506,7 +505,7 @@ Relaid:
     finds a read has named the call's account, while the process that was called lives, lays a call
     holding a stand-in again whole, as Laid states, where the installed pack still seals every argument
     it marked.
-  from: [Laid, principles.OnePath, principles.Authorization]
+  from: [Laid, principles.OnePath, principles.Reach]
 
 Looked:
   rule: >-
@@ -542,7 +541,7 @@ Looked:
       errors/codes.Inadmissible,
       runtime/limits/transactions.Declared,
       sync/link.Ticked,
-      principles.Authorization,
+      principles.Reach,
       principles.Cost,
       principles.Events,
     ]
@@ -618,7 +617,7 @@ Quoted:
       Laid,
       runtime/tabs.Receipt,
       principles.Convex,
-      principles.Authorization,
+      principles.Reach,
       principles.Typed,
     ]
 
@@ -696,14 +695,14 @@ Recorded:
     sealed value or a code: a call's span carries its function's name and no image of its
     arguments or its answer (sync/status.yaml, Emitted); a refusal quotes no sealed value or code
     (Call, Redacted; sync/keys.yaml, Codes), so a span's error carries none either.
-  from: [Call, Redacted, sync/keys.Codes, sync/keys.Unlocked, principles.Authorization]
+  from: [Call, Redacted, sync/keys.Codes, sync/keys.Unlocked, principles.Reach]
 
 Signed:
   rule: >-
     A schema with any sealed field is built with `pack: { signingKey }`, or the bundler refuses it
     `EMBEDDED_DEFINITION`, since a device's `local` functions read its plaintext; its devices hold
     the trusted key and refuse an unsigned or foreign pack (runtime/pack/signature.yaml, Refused).
-  from: [principles.Authorization]
+  from: [principles.Reach]
 
 Layouts:
   rule: >-

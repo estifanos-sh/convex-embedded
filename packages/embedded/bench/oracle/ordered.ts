@@ -1,7 +1,7 @@
 /**
  * One table's documents in one index's order, persistent: a write returns a new order sharing
  * every node off the written document's path, so keeping an index costs a write a logarithmic
- * factor, and a range reads what it finds and the path to it, never the table (Principle 7). A
+ * factor, and a range reads what it finds and the path to it, never the table (principles.Cost). A
  * treap whose priorities are its keys' hashes, so its shape is the same for the same rows.
  */
 type Node<V> = {

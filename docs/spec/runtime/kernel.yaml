@@ -35,7 +35,7 @@ Owes:
     back to find nothing (storage/maintenance.md, Unit). An ending instance runs no watch, its queue
     the reopened instance's, and a halted stop waits only on the run in flight, so a sleeping
     action's wake is all it waits for.
-  from: [Turn, storage/maintenance.Unit, principles.Events, principles.Explicit]
+  from: [Turn, storage/maintenance.Unit, principles.Events]
 
 Broken:
   rule: >-
@@ -88,7 +88,6 @@ Broken:
       Counted,
       principles.NoLoss,
       principles.Typed,
-      principles.Explicit,
     ]
 
 Woken:
@@ -228,13 +227,7 @@ Gated:
     host retires answers its other waiting calls as left; a laid call ends only by its own run's
     verdict or by such a refusal.
   from:
-    [
-      Admitted,
-      runtime/calls.Call,
-      principles.Authorization,
-      principles.NoLoss,
-      mutations/revisions.Called,
-    ]
+    [Admitted, runtime/calls.Call, principles.Reach, principles.NoLoss, mutations/revisions.Called]
 
 Loaded:
   rule: >-
@@ -410,7 +403,7 @@ Recorded:
       runtime/limits/transactions.Replay,
       runtime/tabs.Receipt,
       storage/end.Failed,
-      principles.Explicit,
+      principles.Deterministic,
     ]
 
 Awaited:
@@ -532,7 +525,7 @@ Admitted:
   from:
     [
       Broken,
-      principles.Authorization,
+      principles.Reach,
       principles.Typed,
       principles.Events,
       principles.Convex,
@@ -737,7 +730,7 @@ Listened:
     failed. A `listen` the host could not open is answered closed with its failure
     (runtime/calls.yaml, Endpoint), which the core traces (`peer.listen`), and is asked again
     on an event: the device's key arriving, the network returning, the home relay moving, or the
-    relay socket's reconnect coming due, the clock Principle 3 leaves the peer transport
+    relay socket's reconnect coming due, the clock principles.Events leaves the peer transport
     (sync/peers.yaml, Relayed), which a failed listen holds as its own wait, doubling with each
     failure in a row and cleared by an open, and the core's wake names (Woken). The listing (the partition's key, the device's key and its proof) and the
     keys browsed for are derived again only on an event: the endpoint opening or closing, the

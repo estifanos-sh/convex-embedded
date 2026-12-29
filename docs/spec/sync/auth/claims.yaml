@@ -29,7 +29,7 @@ None:
   rule: >-
     A session no provider holds runs under none while the store holds an identity, so a leader never
     authenticates as its own page.
-  from: [Holder, principles.Authorization]
+  from: [Holder, principles.Reach]
 
 Frozen:
   rule: >-

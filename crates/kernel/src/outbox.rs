@@ -203,7 +203,7 @@ pub struct Outbox {
     stamped: Option<u64>,
     /// docs/spec/runtime/kernel.yaml, Released
     calls: BTreeMap<CallId, Call>,
-    /// docs/spec/principles.yaml, Cost, Explicit
+    /// docs/spec/principles.yaml, Cost, `OnePath`
     tracking: BTreeSet<CallId>,
     /// docs/spec/runtime/kernel.yaml, Released
     owed: BTreeMap<u32, (u64, Vec<Client>, Wait)>,

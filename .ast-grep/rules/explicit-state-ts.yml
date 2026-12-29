@@ -3,7 +3,7 @@ language: typescript
 severity: error
 message: A stage held beside the state, or as loose fields of a process; make it a variant of the owner's one state union.
 note: |
-  docs/spec/principles.yaml, Explicit, as explicit-state holds it for Rust. Reported: a `boolean` or
+  docs/spec/principles.yaml, OnePath, as explicit-state holds it for Rust. Reported: a `boolean` or
   optional field named for a stage (`closed`, `#ended`, `failed`, `settled`, an `-ing` word, ... or
   its `is`/`has` form) in a class that also has a `state`, `phase`, `life` or `stage` field; a
   mutable `boolean` named for a lifecycle (`closed`, `ended`, `failed`, `stopped`, ...) in a class

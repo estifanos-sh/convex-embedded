@@ -12,15 +12,15 @@
 //! host `listen` that does not bind, the deployment's answers to the
 //! queries a commit moved, a network change, a dropped connection, the deployment refusing a
 //! device, a relaunch, a power cut, an engine read as corrupt, a marker write the host's file system refuses and the deployment's clock reaching its next scheduled job;
-//! beside the demo's own calls. No timer stands between them (Principle 3), so these are every
-//! order the product can take.
+//! beside the demo's own calls. No timer stands between them (principles.Events), so these are
+//! every order the product can take.
 //!
 //! Checked after every step, from what the devices show and their calls answer:
 //!
 //! - **whole**: a page `pages:get` shows has its `meta`, which `pages:create` inserted in the same
-//!   transaction (Principle 1);
+//!   transaction (principles.Convex);
 //! - **written**: a write the demo makes to a page or block its device shows is never refused or
-//!   failed (Principle 5);
+//!   failed (principles.NoLoss);
 //! - **agreed**: a page view, one release of one client, lists each block once across its levels,
 //!   each level in its index's order; **landed**, so at the end of every core turn, and no block a
 //!   release listed missing from the next unless the world took it away;
@@ -186,7 +186,7 @@ pub(super) enum Act {
     /// (`members:update`), which the deployment refuses unless `at` is its owner when the write
     /// lands: an owner to editor, a viewer back to editor, and an editor to owner, or to viewer
     /// where `viewer`, whose room writes the app's own check then refuses, a device that has not
-    /// heard of it running them first (principles.yaml, Authorization).
+    /// heard of it running them first (principles.yaml, Reach).
     Role {
         at: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -709,7 +709,7 @@ pub(super) enum Act {
     /// on a page its account is no member of, by the hosted id a stale link carries, or, where
     /// `shown`, of a block its device's view lists. Its handler writes a block of its own and not
     /// that field, so the record commits nothing of the field's head (**entrusted**;
-    /// docs/spec/fields/log.yaml, Prepared; Principle 6).
+    /// docs/spec/fields/log.yaml, Prepared; principles.Reach).
     /// `forge` is the entry it carries.
     Pry {
         at: usize,
@@ -1511,7 +1511,7 @@ struct Searches {
     quieted: Option<String>,
 }
 
-/// Who ranks a search palette's answer (Principle 4).
+/// Who ranks a search palette's answer (principles.Deterministic).
 #[derive(Clone, PartialEq, Eq)]
 enum Ranked {
     /// The deployment, its answer the device's copy: asked online, or offline where the device
@@ -1667,8 +1667,8 @@ impl Excuse {
     fn widen(&mut self, codes: &'static [Refused], rule: &'static str) {
         match self {
             Self::Either(allowed) => allowed.push((codes, rule)),
-            // Its taken target's handler error stays Convex's answer (Principle 1).
-            Self::Taken => *self = Self::Either(vec![(THROWN, "Principle 1"), (codes, rule)]),
+            // Its taken target's handler error stays Convex's answer (principles.Convex).
+            Self::Taken => *self = Self::Either(vec![(THROWN, "principles.Convex"), (codes, rule)]),
             Self::None | Self::Unadmitted => *self = Self::Either(vec![(codes, rule)]),
             // Its account's verdict stays its answer (docs/spec/runtime/kernel.yaml, Gated).
             Self::Account | Self::Closed(_) => {
@@ -2030,17 +2030,17 @@ impl Expect {
     fn slotted(taken: bool) -> Self {
         let slotted = (UNSLOTTED, "docs/spec/runtime/kernel.yaml, Slotted");
         Self::RefusesAny(if taken {
-            vec![(THROWN, "Principle 1"), slotted]
+            vec![(THROWN, "principles.Convex"), slotted]
         } else {
             vec![slotted]
         })
     }
 
-    /// principles.yaml, Authorization: a viewer's write may also be refused by the app's own check,
+    /// principles.yaml, Reach: a viewer's write may also be refused by the app's own check,
     /// which its handler runs before any refusal at the commit, and a refusal a rule requires
     /// stays required.
     fn forbidden(self) -> Self {
-        let forbidden = (FORBIDDEN, "principles.yaml, Authorization");
+        let forbidden = (FORBIDDEN, "principles.yaml, Reach");
         match self {
             Self::Returns => Self::Either(vec![forbidden]),
             Self::Refuses { codes, rule } => Self::RefusesAny(vec![forbidden, (codes, rule)]),
@@ -2565,10 +2565,10 @@ enum Removal {
     Removed(Made),
     /// A remove its device made went with its app before it settled, or answered indeterminate:
     /// durable once it ran, it may land or not. The oracle cannot tell whether it ran: no bench host exposes the store's
-    /// outbox, and a view may answer with the deployment's copy (Principle 4), so a view that
-    /// lists the block shows nothing and one that dropped it still leaves the deployment free to
-    /// refuse the remove (docs/spec/storage/outbox.md, Kept). A block whose making went with a
-    /// store a copy replaced ([`Rooms::unparted`]) may land or not too.
+    /// outbox, and a view may answer with the deployment's copy (principles.Deterministic), so a
+    /// view that lists the block shows nothing and one that dropped it still leaves the deployment
+    /// free to refuse the remove (docs/spec/storage/outbox.md, Kept). A block whose making went
+    /// with a store a copy replaced ([`Rooms::unparted`]) may land or not too.
     Went,
 }
 
@@ -3334,8 +3334,8 @@ impl Rooms {
     /// What the devices, quiet between themselves with the deployment out of reach, must show:
     /// each block one made unsent, that one and every other lists wherever its view of the block's
     /// page shows the page, and each one removed unsent, none lists there; a co-member is judged
-    /// once the maker's own view agrees (**local**, docs/spec/sync/peers.yaml, Room; Principle 4:
-    /// offline, the store is the device's whole truth).
+    /// once the maker's own view agrees (**local**, docs/spec/sync/peers.yaml, Room;
+    /// principles.Deterministic: offline, the store is the device's whole truth).
     fn local(&mut self) {
         for (block, made) in self.blocks.iter().enumerate() {
             let (by, lists) = match (&made.made, &made.removed) {
@@ -3501,7 +3501,8 @@ impl Rooms {
         };
         let mut excuse = match (excused, signing) {
             (_, true) if self.replication.get(at) != Some(&Replication::Started) => {
-                // A taken target's handler error stays Convex's answer once it runs (Principle 1).
+                // A taken target's handler error stays Convex's answer once it runs
+                // (principles.Convex).
                 let mut excuse = if excused { Excuse::Taken } else { Excuse::None };
                 excuse.widen(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
                 excuse
@@ -4166,7 +4167,7 @@ impl Rooms {
             // is the application's to decide.
             _ if !self.own(at) => Expect::Either(vec![(
                 THROWN,
-                "docs/spec/runtime/kernel.yaml, Admitted; Principle 6",
+                "docs/spec/runtime/kernel.yaml, Admitted; principles.Reach",
             )]),
             // A device whose host refused its slot holds no key to sign a field with until it
             // opens again; the refusal names the keys or the slot's own failure.
@@ -4252,7 +4253,7 @@ impl Rooms {
             {
                 Expect::Either(vec![(THROWN, "docs/spec/mutations/online.yaml, Barrier")])
             }
-            _ if taken => Expect::Either(vec![(THROWN, "Principle 1")]),
+            _ if taken => Expect::Either(vec![(THROWN, "principles.Convex")]),
             _ => Expect::Returns,
         }
     }
@@ -8138,7 +8139,7 @@ impl Rooms {
                         _ if unnamed => (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
                         _ => (
                             SIGNED_OUT,
-                            "docs/spec/sync/keys.yaml, Unlocked; Principle 6",
+                            "docs/spec/sync/keys.yaml, Unlocked; principles.Reach",
                         ),
                     };
                     excuse.widen(codes, rule);
@@ -9098,15 +9099,15 @@ impl Rooms {
 
     /// Each device, quiet, still holds what only its store held at the last quiet: every
     /// `rejected` revision of a page it reaches and every pin it made, whatever emptied its store
-    /// between (**kept**, docs/spec/storage/outbox.md, Kept; Principle 5); then what it holds now
-    /// is read for the next. A page it held such a revision of is viewed until the device holds
-    /// it again, since an unheld page answers with the deployment's copy (Principle 4).
-    /// Once quiet, each page's title, a collaborative text each keystroke appends one character to,
-    /// holds every keystroke its devices' calls settled, a lost call's replay among them, unless a
-    /// device keeps a `rejected` revision of the page, in the partition it stands in or one it is
-    /// away from (docs/spec/storage/outbox.md, Claim, Replay), or a device expelled from its space,
-    /// whose app lists it none, keeps one holding every keystroke
-    /// (docs/spec/mutations/revisions.yaml, Archive).
+    /// between (**kept**, docs/spec/storage/outbox.md, Kept; principles.NoLoss); then what it holds
+    /// now is read for the next. A page it held such a revision of is viewed until the device holds
+    /// it again, since an unheld page answers with the deployment's copy
+    /// (principles.Deterministic). Once quiet, each page's title, a collaborative text each
+    /// keystroke appends one character to, holds every keystroke its devices' calls settled, a lost
+    /// call's replay among them, unless a device keeps a `rejected` revision of the page, in the
+    /// partition it stands in or one it is away from (docs/spec/storage/outbox.md, Claim, Replay),
+    /// or a device expelled from its space, whose app lists it none, keeps one holding every
+    /// keystroke (docs/spec/mutations/revisions.yaml, Archive).
     fn titles(&mut self, credits: &mut Outboxes) -> Result<(), String> {
         for page in 0..self.pages.len() {
             let Some((id, at, titled)) = self
@@ -9626,7 +9627,7 @@ impl Rooms {
                 let held = (path, text("code"));
                 // A call made under a token the core never read was made as no account, so only
                 // the signed-out partition lists it (docs/spec/mutations/revisions.yaml, Called;
-                // Principle 6).
+                // principles.Reach).
                 // It keeps its arguments, and no read returns them.
                 let credit = named
                     .is_none()
@@ -9919,7 +9920,7 @@ impl Rooms {
 
     /// Whether each table a device's view lists holds the deployment's cells, and each cell edit
     /// that returned since the last quiet, no other edit of that cell beside it, holds its text
-    /// (**tabled**; docs/spec/fields/kinds.yaml, Composed; Principle 5).
+    /// (**tabled**; docs/spec/fields/kinds.yaml, Composed; principles.NoLoss).
     fn tabled(&mut self) -> Result<(), String> {
         let held = self.world.socket.rows("blocks")?;
         let cells = |table: &serde_json::Value| -> TableRows {
@@ -10175,7 +10176,7 @@ impl Rooms {
     /// Whether no block a forged argument row's call inserted holds the text of the block the
     /// row named: each it inserted holds the text its call sent or was refused, a record the
     /// deployment never decided aside (**entrusted**; docs/spec/fields/log.yaml, Prepared;
-    /// Principle 6). One whose held entry names a reference that is not its cell's
+    /// principles.Reach). One whose held entry names a reference that is not its cell's
     /// inserted no block and was refused as naming it (docs/spec/fields/lineage.yaml, Aliased). The
     /// record of a device that has left the partition it was made in is undecided until that
     /// partition's next session pushes it.
@@ -10246,10 +10247,10 @@ impl Rooms {
 
     /// Whether the deployment's text of each block holds the letter of every edit of it that
     /// returned since the last quiet with no rewrite of the block after it, on a device that met no
-    /// event since (**edited**; Principle 5). A whole value replaces what its client was shown,
-    /// never a letter another edit added beside it (docs/spec/fields/base.yaml, Device), so a
-    /// letter gone is one its device keeps the refusal of, one whose call waits in a partition its
-    /// device left, or one a later record of the block took as plain Convex does, run at the
+    /// event since (**edited**; principles.NoLoss). A whole value replaces what its client was
+    /// shown, never a letter another edit added beside it (docs/spec/fields/base.yaml, Device), so
+    /// a letter gone is one its device keeps the refusal of, one whose call waits in a partition
+    /// its device left, or one a later record of the block took as plain Convex does, run at the
     /// deployment's head (docs/spec/fields/log.yaml, Resolved): never by a call an emptied store's
     /// outbox replayed, whose whole value is refused (docs/spec/fields/base.yaml, Restart).
     fn edited(&mut self, credits: &Outboxes) -> Result<(), String> {
@@ -11158,7 +11159,7 @@ impl Rooms {
         self.caused()?;
         self.entrusted()?;
         self.edited(credits)?;
-        // docs/spec/storage/outbox.md, Recovery; Principle 5
+        // docs/spec/storage/outbox.md, Recovery; principles.NoLoss
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
         for (at, block, waits, typed, saved) in std::mem::take(&mut self.closed) {
@@ -11327,8 +11328,8 @@ impl Rooms {
                 ));
             }
         }
-        // A call that never settles is a write lost to its caller (Principle 5), but one made as
-        // another account's tab may wait for a provider naming that account, and one made as its
+        // A call that never settles is a write lost to its caller (principles.NoLoss), but one made
+        // as another account's tab may wait for a provider naming that account, and one made as its
         // device's while such a tab holds the store waits for its own account's admission
         // (docs/spec/runtime/kernel.yaml, Gated); one its outbox holds behind a root whose `Key`
         // its unreadable slot holds back waits too ([`Self::trailing`]).
@@ -11436,7 +11437,8 @@ impl Rooms {
                 && self.membership(at, &space)?.is_some()
             {
                 // A removal the deployment refused stays visible to its owner: the Members sheet's
-                // `members:refused` names it (docs/spec/mutations/revisions.yaml, Archive; Principle 5).
+                // `members:refused` names it (docs/spec/mutations/revisions.yaml, Archive;
+                // principles.NoLoss).
                 let owner = self.co(at);
                 let card = self.world.call(
                     owner,
@@ -11503,7 +11505,7 @@ impl Rooms {
         // docs/spec/storage/outbox.md, Live).
         let mut parted = BTreeSet::new();
         // The pages whose refused create their maker keeps: gone at the deployment, a view of one
-        // answers null as Convex's read of a missing row does (Principle 5).
+        // answers null as Convex's read of a missing row does (principles.NoLoss).
         let mut kept_refused = BTreeSet::new();
         let refused: BTreeSet<String> = if unheld.is_empty() {
             BTreeSet::new()
@@ -11530,11 +11532,11 @@ impl Rooms {
                 &object(&[("id", id.clone())]),
             );
             // A refusal is kept as a `rejected` revision whatever its code, the app's own
-            // `ConvexError` as Embedded's (Principle 5). The page's create ran on the device and
-            // wrote its row, so its refusal is a revision of that row, which `rev:unsaved` lists
-            // beside refused calls once the row is gone (docs/spec/mutations/revisions.yaml,
+            // `ConvexError` as Embedded's (principles.NoLoss). The page's create ran on the device
+            // and wrote its row, so its refusal is a revision of that row, which `rev:unsaved`
+            // lists beside refused calls once the row is gone (docs/spec/mutations/revisions.yaml,
             // Refused); once its device is expelled from the page's space, the app's own access
-            // check refuses to read it back (Principle 6), so the deployment's refusal of the
+            // check refuses to read it back (principles.Reach), so the deployment's refusal of the
             // pushed create stands for it (keys.yaml, Sender).
             let expelled = self
                 .removed
@@ -12167,7 +12169,7 @@ impl Rooms {
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
                 // A page one account alone reads is the deployment's NOT_FOUND to a device signed
-                // in as another, as Convex's (Principle 6).
+                // in as another, as Convex's (principles.Reach).
                 let foreign = made
                     .alone
                     .and_then(|alone| self.user(alone))
@@ -12358,7 +12360,7 @@ impl Rooms {
     /// Valued, Rendered; docs/spec/fields/conflicts.yaml, Marks).
     fn marked(&mut self, blocks: &[serde_json::Value]) -> Result<(), String> {
         // A mark refused FORBIDDEN, its painter a viewer by the time it was pushed, painted
-        // nothing (docs/spec/principles.yaml, Authorization), nor did one carried across a reset
+        // nothing (docs/spec/principles.yaml, Reach), nor did one carried across a reset
         // ([`Self::crossed`]).
         let rejected = self.world.socket.rejected()?;
         let unpainted: BTreeSet<String> = rejected
@@ -12429,14 +12431,15 @@ impl Rooms {
     }
 
     /// Each file a device attached to a page that stands, the deployment holds as the device
-    /// stored it (**filed**, Principle 5): its `files` row under the attachment's token names a
-    /// `_storage` file of the bytes' size whose sha256, which the oracle computes, Convex spells in
-    /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest); in a sealed
-    /// space the file's envelope, never its bytes: a sha256 other than theirs and a size holding the
-    /// header and each 64 KiB chunk sealed (docs/spec/fields/sealed.yaml, File, Attached); or the
-    /// attaching device keeps the refused write among the page's refusals, `rejected`, of the
-    /// block it made: a store emptied unread lost the file its upload awaited, and the replay naming
-    /// it settles refused (docs/spec/storage/outbox.md, Kept; files/upload.yaml, Named).
+    /// stored it (**filed**, principles.NoLoss): its `files` row under the attachment's token names
+    /// a `_storage` file of the bytes' size whose sha256, which the oracle computes, Convex spells
+    /// in base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest); in a
+    /// sealed space the file's envelope, never its bytes: a sha256 other than theirs and a size
+    /// holding the header and each 64 KiB chunk sealed (docs/spec/fields/sealed.yaml, File,
+    /// Attached); or the attaching device keeps the refused write among the page's refusals,
+    /// `rejected`, of the block it made: a store emptied unread lost the file its upload awaited,
+    /// and the replay naming it settles refused (docs/spec/storage/outbox.md, Kept;
+    /// files/upload.yaml, Named).
     fn filed(&mut self) -> Result<(), String> {
         use sha2::Digest as _;
         let files = self.world.socket.rows("files")?;
@@ -12654,9 +12657,9 @@ impl Rooms {
 
     /// Every `rejected` revision device `at` keeps, where its account was expelled from page
     /// `page`'s space: the app's own access check refuses that account the page's revisions
-    /// (Principle 6), as Convex's would, so what the device keeps stands for what its app would
-    /// list (Principle 5; docs/spec/mutations/revisions.yaml, Refused), none while its Not saved
-    /// list loads. None where the account reads the page.
+    /// (principles.Reach), as Convex's would, so what the device keeps stands for what its app
+    /// would list (principles.NoLoss; docs/spec/mutations/revisions.yaml, Refused), none while its
+    /// Not saved list loads. None where the account reads the page.
     fn barred<'a>(
         &self,
         lists: &'a [Option<Unsaved>],
@@ -12731,9 +12734,9 @@ impl Rooms {
 
     /// Each open view of a quiet world shows what the deployment answers another client of the
     /// account its device is signed in to asking the same query, as the canonical encoding writes both (**answered**,
-    /// Principle 4: online, an answer is the deployment's copy): the page and its space, of the
-    /// room's pages. The in-process deployment pages no other client, so `pages:blocks` is held
-    /// by **online** instead, and a private space's sealed fields answer
+    /// principles.Deterministic: online, an answer is the deployment's copy): the page and its
+    /// space, of the room's pages. The in-process deployment pages no other client, so
+    /// `pages:blocks` is held by **online** instead, and a private space's sealed fields answer
     /// another client as envelopes, so its pages are held by **lost** and **online**.
     fn copied(
         &mut self,
@@ -12781,7 +12784,7 @@ impl Rooms {
                     };
                     // A page queued in the partition its maker left never landed, so no client
                     // asks the deployment for it; its maker's device, in another account, shows
-                    // none of it (Principle 6).
+                    // none of it (principles.Reach).
                     if name == "pages:get"
                         && parted.contains(&page)
                         && (at != by || !matches!(shown, Some(Value::Object(_))))
@@ -13367,8 +13370,8 @@ impl Rooms {
 
     /// Whether device `at`'s whole view of `page` lists its body as the deployment holds it once
     /// the world is quiet: every level the deployment holds under a block the view lists, each in
-    /// its index's order, each block by its key and text (Principle 4: online, an answer is the
-    /// deployment's copy). Silent while a level the view reads is not whole.
+    /// its index's order, each block by its key and text (principles.Deterministic: online, an
+    /// answer is the deployment's copy). Silent while a level the view reads is not whole.
     fn bodied(
         &self,
         (at, page): (usize, usize),
@@ -13565,7 +13568,7 @@ impl Rooms {
 
     /// Whether every answer a device's core published shows each of its watches only rows the
     /// deployment answers that query to the account the watch's provider stood in as the core
-    /// published it, never a row it answers another account (**disclosed**; Principle 6;
+    /// published it, never a row it answers another account (**disclosed**; principles.Reach;
     /// docs/spec/runtime/kernel.yaml, Admitted; sync/auth/switch.yaml, `PartitionedLane`). That
     /// account is the one the token of the provider's last admission names, none before its first
     /// or where it named none, and a row is compared by its ids as the deployment spells them, each
@@ -13913,7 +13916,7 @@ impl Rooms {
     /// took it away (its removal asked or answered, a revert deleting it unanswered
     /// ([`Self::reverting`]), or the deployment no longer holding it): a block a release showed
     /// leaves only once a release shows its removal or its move, never while one page of a
-    /// transition has landed and another stands at the version before (Principle 4;
+    /// transition has landed and another stands at the version before (principles.Deterministic;
     /// docs/spec/queries/watches.yaml, Landed), or, out of the deployment's reach, the block is
     /// one the device's emptied store replays (docs/spec/storage/outbox.md, Hidden). What it found
     /// where one vanished.
@@ -14186,7 +14189,8 @@ fn lineage(row: &serde_json::Value) -> Option<&str> {
 /// Whether `revision` is the `rejected` revision of block `row`, keyed `key`, a split's patch of it
 /// left: the block's landed copy with what the split wrote over it, so its key is the landed
 /// copy's where its device could hold one and absent where the deployment held none, never a value
-/// another account's write rendered (docs/spec/mutations/revisions.yaml, Archive; Principle 6).
+/// another account's write rendered (docs/spec/mutations/revisions.yaml, Archive;
+/// principles.Reach).
 fn patched(revision: &Value, row: &str, (key, landed): (&str, Landed)) -> bool {
     let kept = revision.get("value").and_then(|value| value.get("key"));
     rejected(revision).is_some()

@@ -138,8 +138,9 @@ export function unsavedTitle(unsaved: Unsaved): string {
 
 /**
  * A card's page line, under its heading: the page's name once `rev:page` answers it readable, `""`
- * while that read is out, so the line keeps its height and the card never moves (Principle 4),
- * and `undefined` for a card that names no page or whose page its reader cannot read.
+ * while that read is out, so the line keeps its height and the card never moves
+ * (principles.Deterministic), and `undefined` for a card that names no page or whose page its
+ * reader cannot read.
  */
 export function unsavedContext(
   unsaved: Unsaved,

@@ -121,10 +121,11 @@ function described(revision: EmbeddedRowRevision): { what: string; why: string; 
 
 /**
  * A page's history as a strip along time under the page: each saved version and each write of it
- * the deployment refused, kept as a revision rather than lost (Principle 5). Choosing one says what
- * it is; restoring writes its values back as an ordinary replicated mutation, so every device
- * converges on it. Under the strip is every edit of the page and its blocks that wasn't saved,
- * dismissed or not, one of a block since deleted among them (`rev:refused`). No API names the device that wrote a revision, so its tick carries no colour.
+ * the deployment refused, kept as a revision rather than lost (principles.NoLoss). Choosing one
+ * says what it is; restoring writes its values back as an ordinary replicated mutation, so every
+ * device converges on it. Under the strip is every edit of the page and its blocks that wasn't
+ * saved, dismissed or not, one of a block since deleted among them (`rev:refused`). No API names
+ * the device that wrote a revision, so its tick carries no colour.
  */
 /** How many revisions a page of the history reads. */
 

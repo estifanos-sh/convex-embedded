@@ -3,7 +3,7 @@
 Version: `bench/7` (2026-12-25). A change to anything below that changes what a number means bumps
 the version, and a report states the version it was measured under.
 
-The bench holds the product to what only a count, a byte or a second port can fail: principle 8's
+The bench holds the product to what only a count, a byte or a second port can fail: the
 one seeded whole-system oracle (`docs/engineering/shape.yaml`, Gates), and the gates the oracle cannot catch (two-port parity, a
 replaced pack, a run's own answer under a held write, tenfold growth). There are no example suites.
 `node packages/embedded/bench/run.ts --help` runs it (the `lanes-and-landing` skill, "Commands");

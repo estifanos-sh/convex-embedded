@@ -1,5 +1,5 @@
 // The types a set of source files declares, as `tools/citations.ts` binds them to the spec's
-// machines (docs/spec/principles.yaml, Explicit): each with its lines and, for a sum type, its
+// machines (docs/spec/principles.yaml, OnePath): each with its lines and, for a sum type, its
 // variants and the fields each holds. Rust, Swift and Kotlin are read through one ast-grep scan
 // whose rules name each language's type declarations; TypeScript through oxc.
 import { execFileSync } from "node:child_process";

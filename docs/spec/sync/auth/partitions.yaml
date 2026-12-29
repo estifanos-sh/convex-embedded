@@ -6,7 +6,7 @@ Partition:
     A device keeps a partition per principal (Principal) and one signed out, each its own replica,
     rows, id mappings and field copies; a reset empties it but for its unsent writes, which its
     outbox replays (storage/outbox.md, Reconcile).
-  from: [Principal, principles.Authorization, principles.NoLoss]
+  from: [Principal, principles.Reach, principles.NoLoss]
 
 Principal:
   rule: >-
@@ -25,7 +25,7 @@ Principal:
     (fields/log.yaml, Hold; sync/pages.yaml, Caller), is a `getSession` call taking `{ sessionId }`
     alone, with no options. Between a revocation and the identity read that reports it (a token read again, a
     reconnect), the device answers the user it holds; offline, until then.
-  from: [principles.Convex, principles.Authorization, principles.Cost]
+  from: [principles.Convex, principles.Reach, principles.Cost]
   source:
     - name: Convex Auth 2.1.0
       what: >-
@@ -88,7 +88,7 @@ Answered:
     drops state held across it. Writes and anything that moves the store run alone in arrival
     order, each grant rechecking the partition; a query call is a watch's first answer, so no move
     lands under it.
-  from: [Partition, principles.Authorization, principles.Deterministic]
+  from: [Partition, principles.Reach, principles.Deterministic]
 
 Fenced:
   rule: >-
@@ -96,7 +96,7 @@ Fenced:
     jobs work under one grant of their partition; one whose partition was left is refused before it
     begins (an action at its next effect), and a job's completion after a move is dropped, the job
     left to that partition's next lease.
-  from: [Answered, principles.Authorization]
+  from: [Answered, principles.Reach]
 
 Session:
   rule: >-

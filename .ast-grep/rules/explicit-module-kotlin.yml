@@ -3,7 +3,7 @@ language: kotlin
 severity: error
 message: Mutable state at module level or in an object; make it a property of the instance that owns it.
 note: |
-  docs/spec/principles.yaml, Explicit: a top-level `var`, or a `var` of an `object` or companion,
+  docs/engineering/shape.yaml, State: a top-level `var`, or a `var` of an `object` or companion,
   outlives every instance and has no owner thread.
 files:
   - packages/kotlin/src/**/*.kt

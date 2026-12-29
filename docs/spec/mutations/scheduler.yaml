@@ -18,7 +18,7 @@ Unleased:
     `_scheduled_functions` for `ctx.db.system` reads, the state spelled `pending` as Convex's
     `_scheduled_functions` spells it, and never leased while it replicates: the device runs no hosted
     code.
-  from: [Any, principles.Authorization]
+  from: [Any, principles.Convex]
 
 Once:
   rule: >-

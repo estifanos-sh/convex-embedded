@@ -100,7 +100,7 @@ Paused:
     none. Every host publishes it beside `ConnectionState` (`paused`, `subscribeToPaused`;
     `watchPaused`; `pausedFlow`), the current value first and then each change, so the application
     can say it waits to sign in; it is reported, never waited on or decided by.
-  from: [Derived, Convex, sync/auth/switch.Paused, principles.Events, principles.Explicit]
+  from: [Derived, Convex, sync/auth/switch.Paused, principles.Events]
 
 Protocol:
   rule: >-
@@ -215,7 +215,7 @@ Phase:
     A span's phase is one sum: `open`, `closed` at its end with its events, or `failed` at its end
     with its events and failure; each wait it is held open across (a push's round trip, a reconnect,
     a drain) is a variant of its owner's state holding the open span.
-  from: [Emitted, principles.Explicit]
+  from: [Emitted, principles.OnePath]
 
 Exported:
   rule: >-

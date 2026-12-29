@@ -61,7 +61,7 @@ Numbered:
 
 Clocked:
   rule: >-
-    The driver keeps exactly the four clocks Principle 3 leaves, each Convex's own as convex-js
+    The driver keeps exactly the four clocks principles.Events leaves it, each Convex's own as convex-js
     keeps them: `WebSocketManager`'s reconnect backoff and silence close of the socket it waits on,
     the store's next deadline, whose job is the core's to run, and `AuthenticationManager`'s token
     refetch (sync/auth/switch.yaml, Refetch). The backoff is
@@ -88,7 +88,7 @@ Retried:
     failures start over once everything that failed has succeeded and the session has synced past
     its last reconnect (`hasSyncedPastLastReconnect`). The clock outlives the replication client
     that armed it, so a client started after one that failed waits its turn.
-  from: [Clocked, principles.Explicit]
+  from: [Clocked]
 
 Linked:
   rule: >-
@@ -182,7 +182,7 @@ Tabled:
     has settled; a transfer the host asked for holds what the host moves bytes of until it lets go; a
     token the core reads to admit an identity outside any session is the core's, which a driver
     ending leaves.
-  from: [sync/driver.Operations, files/upload.Answer, sync/pages.Cost, principles.Explicit]
+  from: [sync/driver.Operations, files/upload.Answer, sync/pages.Cost, principles.OnePath]
 
 Positioned:
   rule: >-
@@ -333,7 +333,7 @@ Stepped:
     (`lean/Embedded/PageRecord.lean`), and the order its work is taken in is filed from the record.
   from:
     [
-      principles.Explicit,
+      principles.OnePath,
       mutations/admission.Verdict,
       sync/pages.Watch,
       sync/push.Resent,
@@ -363,7 +363,7 @@ Keyless:
     reclaim's rotation among them, which waits with it, for a rotation keys no held field; a held
     turn that moves the held fields, a page's landing and a local write each end the wait, and a
     refusal of the record does (fields/log.yaml, Unshown).
-  from: [fields/log.Unlanded, principles.Events, principles.Explicit, principles.Cost]
+  from: [fields/log.Unlanded, principles.Events, principles.Cost]
 
 Uploaded:
   rule: >-
@@ -386,7 +386,7 @@ Owed:
     runs owes another, which starts from the queue's front once that walk ends, and a walk a fence
     or a partition's move cut short is owed again; so no phase the commit arrived in leaves a file
     it stored for a later commit or a relaunch to send.
-  from: [Uploaded, Retried, principles.Explicit, principles.NoLoss]
+  from: [Uploaded, Retried, principles.NoLoss]
 
 Downloaded:
   rule: >-

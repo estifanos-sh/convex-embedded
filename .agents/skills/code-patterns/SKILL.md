@@ -156,9 +156,9 @@ export class Peer {
 }
 ```
 
-Its doc comment states the events that end each state (Principle 3): elapsed time never decides
+Its doc comment states the events that end each state (Events): elapsed time never decides
 an outcome, and every wait ends on its event. The union is the only place a phase lives
-(`docs/spec/principles.yaml`, Explicit): no `boolean`, `| undefined` field, counter or sentinel
+(`docs/engineering/shape.yaml`, Machines): no `boolean`, `| undefined` field, counter or sentinel
 beside it (`closed`, `pending`, `promise?`, `#through = -1`), no captured `let` or module `let`
 holding it, and a wait is a variant holding what ends it (`{ kind: "asked"; id }`, an answer for
 another id stale and dropped). `vp run shape` reports the shapes a pattern sees (the `explicit-*`
@@ -224,7 +224,7 @@ its reason.
   `no-three-way-ternary`).
 - Where Convex's own algorithm is the specification (search ranking, `.filter`), run it as Convex
   does, word for word, citing the upstream file and commit.
-- No path is quadratic (Principle 7). A loop inside a loop over two sizes that can both grow is a
+- No path is quadratic (Cost). A loop inside a loop over two sizes that can both grow is a
   bug, never a slow path.
 
 ## 11. Comments say what the code cannot
@@ -261,7 +261,7 @@ removes it.
    per file? A second name for an existing operation?
 4. **Boundaries.** Is untrusted input decoded once (`X.decode`, `decodeX`)? Any `is*` predicate,
    exported type predicate, `as`, `as unknown as`, `!` or `any`?
-5. **State** (`docs/spec/principles.yaml`, Explicit). Is a long-lived process a class with a
+5. **State** (`docs/engineering/shape.yaml`, Machines). Is a long-lived process a class with a
    `state` union, ended by events, not elapsed time, and does a second `close` await the first?
    Read for what no rule sees: two maps or sets keyed alike that must agree (one map of a record),
    a value stored beside the source it derives from (a getter), a method valid only after another

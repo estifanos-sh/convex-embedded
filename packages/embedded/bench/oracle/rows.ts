@@ -1,7 +1,7 @@
 /**
  * One table's documents at one version, persistent: a write returns a new table that shares every
  * node off the written key's path with the old, so a history of versions costs what its commits
- * wrote, never a copy of each table a commit touched (Principle 7). A hash array mapped trie of
+ * wrote, never a copy of each table a commit touched (principles.Cost). A hash array mapped trie of
  * fan 32; iteration is a `Map`'s, insertion order, a key set again keeping its place. Each index a
  * read ordered the table by is kept beside it ({@link ordered}), each write updating it.
  */

@@ -31,7 +31,7 @@ Owned:
     status failed; a service declares its pack last, so its objects drop first. A service formats
     every value into one result opened at its first use, and reads each formatted value, borrowed
     from that result, before formatting into it again.
-  from: [principles.Explicit]
+  from: [principles.OnePath]
 
 Called:
   rule: >-

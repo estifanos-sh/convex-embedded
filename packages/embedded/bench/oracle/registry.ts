@@ -291,7 +291,7 @@ export class Registry {
   readonly #reused = new Set<string>();
 
   /** The deployment's clock in milliseconds from its start, which only {@link elapse} moves: a
-   * job scheduled past it waits (Principle 3: a wake at the next deadline), and a token whose
+   * job scheduled past it waits (principles.Events: a wake at the next deadline), and a token whose
    * `exp` it passes is refused. */
   #now = 0;
 

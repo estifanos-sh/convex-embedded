@@ -28,7 +28,7 @@ Reached:
     name is a `_` table Convex does not show. A table's hosted id length, which a document is
     measured with as Convex counts it (its `_id` the hosted id), is read once a run, for only a page
     or a settlement, which never lands inside a run, changes it.
-  from: [Port, principles.Convex, principles.Authorization]
+  from: [Port, principles.Convex, principles.Reach]
 
 Located:
   rule: >-
@@ -167,7 +167,7 @@ Ends:
     or outside it; the empty prefix is an unbounded end. Ends with equal prefixes and sides compare
     equal, and an index's spans stay sorted and disjoint, a span filed merging those it overlaps or
     touches.
-  from: [principles.Explicit]
+  from: [principles.OnePath]
 
 Metered:
   rule: >-
@@ -276,7 +276,7 @@ Registered:
     registry's placements and shows a sealed argument only as `sealed` (fields/sealed.yaml,
     Recorded).
   from:
-    [runtime/limits/transactions.Guarded, fields/sealed.Call, principles.NoCompat, principles.Cost]
+    [runtime/limits/transactions.Guarded, fields/sealed.Call, principles.OnePath, principles.Cost]
 
 Revised:
   rule: >-
@@ -341,7 +341,7 @@ Run:
     and audience rows it moved as they stood before (sync/keys.yaml, Moved;
     sync/peers.yaml, Departed); and a refusal that fails the run whole whatever its handler caught
     (runtime/limits/transactions.yaml, Predicted, Carried).
-  from: [principles.Explicit, mutations/nested.Framed, Nested]
+  from: [principles.OnePath, mutations/nested.Framed, Nested]
 
 Readers:
   rule: >-

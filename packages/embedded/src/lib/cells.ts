@@ -1,7 +1,7 @@
 import { Rows } from "./rows";
-import type { Explicit } from "../../../../docs/spec/principles.yaml";
+import type { OnePath } from "../../../../docs/spec/principles.yaml";
 
-/** {@link Explicit} */
+/** {@link OnePath} */
 export class Cells<V = true> {
   readonly #rows = new Rows<Map<string, V>>();
 

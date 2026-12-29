@@ -47,7 +47,7 @@ Identities:
   rule: >-
     `runnerId`, `replicaId`, writers, `mutationId` and `convexClientHeader` are internal:
     applications never create, persist or authorize with them.
-  from: [principles.Authorization]
+  from: [principles.Reach]
 
 Client:
   rule: >-

@@ -9,7 +9,7 @@ Driven:
     but the store, whose jobs run inline on the core's thread, each one store job, so a job that
     panics answers its error instead of leaving its caller waiting. The durable engine is the
     store's, which stays network-free.
-  from: [sync/driver.Inputs, principles.Events, principles.Explicit]
+  from: [sync/driver.Inputs, principles.Events]
 
 Chunked:
   rule: >-

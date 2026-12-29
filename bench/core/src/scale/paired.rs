@@ -764,11 +764,11 @@ impl World {
     }
 
     /// Each device's clock moved to the wake it asked for and run (docs/spec/runtime/kernel.yaml,
-    /// Woken; Principle 3), except where the deployment settles the wait itself: its heartbeat
-    /// keeps a socket it holds from falling silent, so a wake a minute or more past the frame the
-    /// core last heard is that deadline, never due; and a device it refuses rests, for the rest of
-    /// the settle, once a wake did nothing but dial into that refusal, as Convex's reconnect
-    /// backoff would dial into it again for as long as it lasts. Whether any woke.
+    /// Woken; principles.Events), except where the deployment settles the wait itself: its
+    /// heartbeat keeps a socket it holds from falling silent, so a wake a minute or more past the
+    /// frame the core last heard is that deadline, never due; and a device it refuses rests, for
+    /// the rest of the settle, once a wake did nothing but dial into that refusal, as Convex's
+    /// reconnect backoff would dial into it again for as long as it lasts. Whether any woke.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -809,8 +809,9 @@ impl World {
 
     /// Device `at`'s stalled socket, which the deployment sends no transition, closed by its
     /// core's own inactivity clock and dialed again: the device's clock moved to each wake it asked
-    /// until a fresh socket ends the stall (docs/spec/sync/remote.yaml, Clocked; Principle 3). A
-    /// core that asks no wake waits on its host, whose answers are served first.
+    /// until a fresh socket ends the stall (docs/spec/sync/remote.yaml, Clocked;
+    /// principles.Events). A core that asks no wake waits on its host, whose answers are served
+    /// first.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

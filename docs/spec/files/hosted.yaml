@@ -12,7 +12,7 @@ Rows:
     return, or returned in part, is in no part of the answer, its digests included, nor is one only
     `db.system.query` listed; an answer says of no file that it is gone or was never stored
     (`lean/Embedded/ReadFiles.lean`, `blind`, `gone_discloses`).
-  from: [principles.Authorization, sync/pages.Unreturned]
+  from: [principles.Reach, sync/pages.Unreturned]
 
 Dated:
   rule: >-

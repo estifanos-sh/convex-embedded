@@ -15,10 +15,10 @@ type Window = { readonly start: number; readonly end: number };
 /**
  * A long list mounted a window at a time, as the iOS app's table, the Android app's lazy column and
  * the React Native app's flat list are: only the rows in view of `scroller`, and a screen of them
- * either side, so a change reconciles the rows shown, never every row loaded (Principle 7). `items`
- * is the in-order prefix the list has loaded (Principle 4); the rows not mounted keep their space
- * at the height the first mounted row measures, so the scrollbar spans the whole prefix and the
- * list's end, where it reads its next page, stays at the end.
+ * either side, so a change reconciles the rows shown, never every row loaded (principles.Cost).
+ * `items` is the in-order prefix the list has loaded (principles.Deterministic); the rows not
+ * mounted keep their space at the height the first mounted row measures, so the scrollbar spans the
+ * whole prefix and the list's end, where it reads its next page, stays at the end.
  */
 export function Rows<Item>(props: {
   items: readonly Item[];

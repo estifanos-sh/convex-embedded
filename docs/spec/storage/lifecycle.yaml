@@ -6,7 +6,7 @@ Handle:
     holding what a second close awaits, then closed; a failure ends it, keeping what close must
     still free. A second close is answered as the first, and a failed step stays fenced or ends,
     never reaching closed.
-  from: [principles.Explicit, principles.Events]
+  from: [principles.Events]
   machine:
     states:
       Open: {}
@@ -102,7 +102,7 @@ Stepped:
     or step on another thread neither sets nor reads that latch. A successful commit is the
     last fallible act and lands the input, as does returning successfully without a write.
     With the latch set, either exit fails instead. Only the outer exit clears the latch.
-  from: [storage/end.Failed, principles.Explicit]
+  from: [storage/end.Failed]
   machine:
     states:
       Idle: {}
@@ -119,7 +119,7 @@ Owed:
     One owed input starts fresh. A failed attempt owes the same input again
     only for a first failure a reread can mend. The retry keeps that first failure until the
     input lands, is dropped or ends the store. Other inputs and skipped turns make no move.
-  from: [storage/lifecycle.Stepped, principles.Explicit, principles.NoLoss]
+  from: [storage/lifecycle.Stepped, principles.NoLoss]
   machine:
     states:
       Fresh: { holds: { input: opaque } }
@@ -312,7 +312,7 @@ Call:
     A native host's call as its cancellation finds it, on the host's queue: unnumbered until the
     core numbers it, holding that number, or refuses it; a caller cancelled before it was made
     abandons it, and the core never sees it.
-  from: [Host, principles.Explicit]
+  from: [Host, principles.OnePath]
   machine:
     states:
       Unnumbered: {}
@@ -336,7 +336,7 @@ Copied:
     file (storage/durability.md, Barrier). A move appends past the runs of the file the newest
     index names in either, so no write reaches a byte an index a power cut can read names
     (storage/outbox.md, Compact, Kept).
-  from: [storage/outbox.Compact, storage/outbox.Kept, principles.NoLoss, principles.Explicit]
+  from: [storage/outbox.Compact, storage/outbox.Kept, principles.NoLoss]
   machine:
     states: { One: {}, Both: {} }
     inputs: { Move: {}, Copy: {}, Fence: {}, Cut: {} }

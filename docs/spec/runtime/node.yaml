@@ -114,7 +114,7 @@ Deferred:
     A step the thread starts and records in its state (an open, a teardown) reads the state only
     after its first await, by which the state that records it is current, and an open under way
     that finds the thread fenced closes what it opened before it settles.
-  from: [runtime/thread.Served, principles.Explicit]
+  from: [runtime/thread.Served]
 
 Shut:
   rule: >-

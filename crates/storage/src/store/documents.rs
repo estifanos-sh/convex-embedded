@@ -23,7 +23,7 @@ use crate::types::{Changed, CommitKept, IdMap, IdMappingContent, Range, TablePla
 use crate::walk::Walk;
 use std::collections::BTreeMap;
 
-/// docs/spec/principles.yaml, Explicit
+/// docs/spec/principles.yaml, `OnePath`
 pub(crate) struct Token(());
 
 /// docs/spec/mutations/revisions.yaml, Kept

@@ -3,7 +3,7 @@ language: swift
 severity: error
 message: A stage held beside the state, or as loose fields of a process; make it a case of the owner's one state enum.
 note: |
-  docs/spec/principles.yaml, Explicit, as explicit-state holds it for Rust. Reported: a stored `Bool` or
+  docs/spec/principles.yaml, OnePath, as explicit-state holds it for Rust. Reported: a stored `Bool` or
   optional `var` named for a stage (`closed`, `ended`, `failed`, `settled`, an `-ing` word, ... or
   its `is`/`has` form) in a type that also has a `state`, `phase`, `life` or `stage` property; a
   stored `var` `Bool` named for a lifecycle (`closed`, `ended`, `failed`, `stopped`, ...) in a type

@@ -1538,7 +1538,7 @@ const notes = {
       return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
     },
   }),
-  /** docs/spec/principles.yaml, Authorization: a note, and nothing to a reader its `label` bars. */
+  /** docs/spec/principles.yaml, Reach: a note, and nothing to a reader its `label` bars. */
   admitted: replicated.query({
     args: { id: v.id("notes") },
     handler: async (ctx, { id }) => {
