@@ -175,7 +175,8 @@ Guarded:
     output the module's static imports reach, itself among them, and the 3 its initialization reads
     (the `_udf_config` row, its environment's scope, the canonical URLs); a function counted none,
     or a pack replicating a mutation whose build counted no context of the component's `fields`
-    module or of the push endpoint, is no pack the device opens.
+    module, of the push endpoint or of either `keyrings` module (sync/keys.yaml, Paged), is no
+    pack the device opens.
     A call the handler makes counts the transaction as the handler reads its metrics, each read on
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
     `B` changes no outcome the handler sees. The device checks the

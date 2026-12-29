@@ -22,6 +22,8 @@ const COMPONENT = "_component/embedded/";
 const APPLICATION = "_application/";
 /** {@link Recorded} {@link Viewed} */
 const SETTLE = "_settle";
+/** {@link Recorded} */
+const KEYRINGS = "_embedded/keyrings";
 
 /** {@link Recorded} */
 export type Placement = "replicated" | "local";
@@ -184,7 +186,11 @@ export class Registry {
       })),
       ...Object.entries(this.hosted.contexts)
         .filter(
-          ([module]) => module.startsWith(COMPONENT) || module.includes(":") || module === SETTLE,
+          ([module]) =>
+            module.startsWith(COMPONENT) ||
+            module.includes(":") ||
+            module === SETTLE ||
+            module === KEYRINGS,
         )
         .map(([name, context]) => ({ name, kind: "context", context })),
     ];

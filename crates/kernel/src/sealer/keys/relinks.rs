@@ -325,7 +325,8 @@ impl Keys {
                     .map(|(member, published)| Claim::Wrap(*member, *published)),
             )
             .collect();
-        let adds = seal::pages((None, prior), &own, ops.iter().skip(heads).map(Item::Entry));
+        let rows = ops.iter().skip(heads).map(Item::Entry);
+        let adds = seal::pages((None, prior), &own, self.context, rows);
         let anchor = self.position(&account)?;
         let mut entries = Vec::new();
         let mut bytes = self.signed(&mut entries, Some(&anchor), ops)?;
@@ -369,7 +370,7 @@ impl Keys {
             recipient: holder.published().clone(),
             prev: None,
         };
-        let plan = planned((None, prior), &own, &[], &claims, &key_op);
+        let plan = planned((None, prior), (&own, self.context), &[], &claims, &key_op);
         bytes.extend(self.signed(&mut entries, Some(&anchor), vec![key_op])?);
         let (rows, own_wrap) =
             self.claim_rows(entropy, (root, &key), claims, &mut BTreeMap::new())?;

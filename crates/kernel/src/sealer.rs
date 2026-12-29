@@ -280,6 +280,8 @@ pub(crate) struct Sealer {
     audiences: Arc<BTreeMap<String, binding::AudienceDef>>,
     /// docs/spec/fields/sealed.yaml, Audience
     keyed_tables: BTreeMap<String, (String, Value)>,
+    /// docs/spec/sync/keys.yaml, Paged
+    context: usize,
     /// docs/spec/sync/sealer.yaml, Walked
     named: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Sealer
@@ -570,6 +572,12 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Paged
+    pub(crate) fn sized(mut self, context: usize) -> Self {
+        self.context = context;
+        self
+    }
+
     /// docs/spec/sync/keys.yaml, Labeled; docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn label(&mut self, label: &str) -> Result<(), Failure> {
         if !seal::labelable(label) {
@@ -692,6 +700,7 @@ impl Sealer {
             Err(error) => return Ok(self.fail(INVARIANT, unloaded(&error))),
         };
         keys.keyed_tables.clone_from(&self.keyed_tables);
+        keys.context = self.context;
         if self.held.failure().is_some() {
             self.restated = true;
         }

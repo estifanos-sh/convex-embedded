@@ -404,7 +404,13 @@ impl Keys {
             .map(|entry| &entry.body.op)
             .take(removed.len())
             .collect();
-        let plan = planned((Some(log), None), &own, &removals, &claims, &key_op);
+        let plan = planned(
+            (Some(log), None),
+            (&own, self.context),
+            &removals,
+            &claims,
+            &key_op,
+        );
         let kept = self
             .audiences
             .get_mut(name)

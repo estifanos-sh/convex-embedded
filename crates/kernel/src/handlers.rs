@@ -688,6 +688,11 @@ impl Handlers {
         self.registry.placed()
     }
 
+    /// docs/spec/sync/keys.yaml, Paged
+    pub(crate) fn keyrings(&self) -> usize {
+        self.registry.keyrings
+    }
+
     /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn hosted(&self, name: &str) -> bool {
         self.registry.hosted(canonical(name)).is_some()

@@ -1020,19 +1020,19 @@ pub(super) type Plan = (Vec<usize>, Vec<usize>);
 /// docs/spec/sync/keys.yaml, Paged
 pub(super) fn planned(
     folds: (Option<&Fold>, Option<&Fold>),
-    own: &Digest,
+    (own, context): (&Digest, usize),
     removes: &[&Op],
     claims: &[Claim],
     key: &Op,
 ) -> Plan {
     let ahead = removes.iter().copied().map(Item::Entry);
     let claimed = claims.iter().map(Item::Claim).chain([Item::Entry(key)]);
-    if seal::pages(folds, own, ahead.clone().chain(claimed.clone())).len() == 1 {
+    if seal::pages(folds, own, context, ahead.clone().chain(claimed.clone())).len() == 1 {
         (Vec::new(), vec![claims.len() + 1])
     } else {
         (
-            seal::pages(folds, own, ahead),
-            seal::pages(folds, own, claimed),
+            seal::pages(folds, own, context, ahead),
+            seal::pages(folds, own, context, claimed),
         )
     }
 }

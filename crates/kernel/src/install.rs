@@ -260,12 +260,13 @@ impl Open {
         let options = self.options().cloned();
         match Handlers::open(root, turn.entropy, options.as_ref()) {
             Ok(handlers) => {
+                let context = handlers.keyrings();
                 self.repack(turn, Some(handlers));
                 // docs/spec/runtime/kernel.yaml, Loaded
                 self.calls.landed();
                 // docs/spec/mutations/online.yaml, Barrier
                 self.hosted.stir();
-                self.sealer = checked.sealer;
+                self.sealer = checked.sealer.sized(context);
                 if let Some(digest) = checked.opened {
                     record(turn, &digest);
                 }

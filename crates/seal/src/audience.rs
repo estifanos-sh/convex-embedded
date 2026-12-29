@@ -78,18 +78,16 @@ struct Signer {
 /// docs/spec/sync/keys.yaml, Anchored
 const ROOT: u32 = 0;
 
-/// docs/spec/sync/keys.yaml, Paged; docs/spec/runtime/bundler.yaml, Counted
-const TRANSPORT: usize = 15;
-/// docs/spec/sync/keys.yaml, Paged; docs/spec/runtime/bundler.yaml, Counted
-const COMPONENT: usize = 7;
 /// docs/spec/sync/keys.yaml, Paged
-const CALL: usize = 10 + TRANSPORT + COMPONENT;
+const CALL: usize = 10;
+/// docs/spec/sync/keys.yaml, Paged; docs/spec/sync/auth/partitions.yaml, Principal
+const SESSION: usize = 9;
 /// docs/spec/sync/keys.yaml, Paged
 const ADD: usize = 4;
 /// docs/spec/sync/keys.yaml, Paged
 const NODE: usize = 3;
-/// docs/spec/sync/keys.yaml, Anchored, Paged
-const REACH: usize = (Limits::INDEX_RANGES - CALL - ADD - NODE) / (2 * NODE);
+/// docs/spec/sync/keys.yaml, Anchored
+const REACH: usize = 676;
 
 /// docs/spec/sync/keys.yaml, Paged
 #[derive(Clone, Copy)]
@@ -1112,6 +1110,7 @@ impl Audience {
 pub fn pages<'a>(
     (fold, prior): (Option<&Audience>, Option<&Audience>),
     signer: &Digest,
+    context: usize,
     rows: impl IntoIterator<Item = Item<'a>>,
 ) -> Vec<usize> {
     let mut walked = BTreeSet::new();
@@ -1120,7 +1119,9 @@ pub fn pages<'a>(
         let mut next = total + ranges((fold, prior), sent, &mut walked);
         if pages.is_empty() || next > Limits::INDEX_RANGES {
             walked.clear();
-            next = CALL
+            next = context
+                + CALL
+                + SESSION
                 + NODE
                 + walk(fold, signer, &mut walked)
                 + ranges((fold, prior), sent, &mut walked);

@@ -122,6 +122,8 @@ const FIELDS: &str = "_component/embedded/fields";
 const CHUNKS: &str = "_component/embedded/chunks";
 /// docs/spec/runtime/dispatch.yaml, Registered
 const SETTLE: &str = "_settle";
+/// docs/spec/sync/keys.yaml, Paged; docs/spec/runtime/bundler.yaml, Counted
+const KEYRINGS: [&str; 2] = ["_embedded/keyrings", "_component/embedded/keyrings"];
 
 pub(crate) struct Function {
     pub(crate) kind: Kind,
@@ -172,6 +174,8 @@ pub(crate) struct Registry {
     hosted: FxHashMap<String, Kind>,
     /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen
     contexts: [usize; 4],
+    /// docs/spec/sync/keys.yaml, Paged
+    pub(super) keyrings: usize,
     /// docs/spec/runtime/dispatch.yaml, Registered
     described: Vec<Value>,
 }
@@ -190,7 +194,7 @@ fn malformed() -> StorageError {
 #[inline(never)]
 fn uncounted(module: &str) -> StorageError {
     StorageError::Invariant(format!(
-        "the pack counted no context of {module}, which a replay of its mutations predicts"
+        "the pack counted no context of {module}, which the device's calls are counted by"
     ))
 }
 
@@ -288,10 +292,13 @@ impl Registry {
             needed(CHUNKS)?,
             needed(SETTLE)?,
         ];
+        let [transport, component] = KEYRINGS;
+        let keyrings = needed(transport)? + needed(component)?;
         Ok(Self {
             functions,
             hosted,
             contexts,
+            keyrings,
             described: held,
         })
     }

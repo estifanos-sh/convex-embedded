@@ -1071,11 +1071,13 @@ Paged:
     and reads whether a path is dead, never writing it, so a place's move writes no node, member or
     staging (`lean/Embedded/RoomStanding.lean`, `suits_frame`; principles.OnePath). So an `Add`, a
     `Remove`, a claim or a `Key` costs index ranges only for what it touches, whatever the
-    audience's size. A device ends a page where its counted ranges, those loading the keyrings
-    transport and the component's module among them (runtime/bundler.yaml, Counted), would pass
-    Convex's, each call a transaction of its own (Borne). A generation's claims past its `Key`'s call are filed ahead of
-    it (Staged), `Remove`s past that call go ahead in calls of their own, which Generation's wait
-    covers, and an audience's root files its root alone, then its `Add`s in pages, then its first
+    audience's size. A device ends a page where the ranges its call reads, the signed-in caller's
+    session lookup among them, and those its build counted for loading the app's keyrings
+    transport and the component's module (runtime/bundler.yaml, Counted) would pass Convex's, each
+    call a transaction of its own (Borne). A generation's claims past its `Key`'s call are filed
+    ahead of it (Staged), `Remove`s past that call go ahead in calls of their own, which
+    Generation's wait covers, and an audience's root files its root alone, then its `Add`s in
+    pages, then its first
     generation's claims on the keyring they make, its `Key` last (Succeeded). A device sends a
     proposal's calls at once, those a push's root bears once the root lands (Borne), and the
     deployment runs one client's calls in order, so a page lands before the call it precedes; a page

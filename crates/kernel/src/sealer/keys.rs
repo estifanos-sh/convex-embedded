@@ -1352,6 +1352,8 @@ pub(crate) type Resolve<'r> = &'r dyn Fn(&str, &str) -> Option<String>;
 pub(crate) struct Keys {
     /// docs/spec/fields/sealed.yaml, Audience
     pub(crate) keyed_tables: BTreeMap<String, (String, Value)>,
+    /// docs/spec/sync/keys.yaml, Paged
+    pub(crate) context: usize,
     partition: String,
     user: String,
     device: Device,
@@ -1782,6 +1784,7 @@ impl Keys {
     fn new(partition: String, user: String, device: Device) -> Self {
         Self {
             keyed_tables: BTreeMap::new(),
+            context: 0,
             partition,
             user,
             device,

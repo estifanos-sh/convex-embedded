@@ -25,6 +25,7 @@ export const analysis = {
 
 // prettier-ignore
 export const contexts: Readonly<Record<string, number>> = {
+  "_embedded/keyrings": 10,
   "_embedded/transport/_settle": 11,
   "_embedded/transport/blocks": 24,
   "_embedded/transport/comments": 19,

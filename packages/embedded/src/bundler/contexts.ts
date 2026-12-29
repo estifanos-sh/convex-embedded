@@ -27,6 +27,9 @@ const APPLICATION = "_application";
 const PUSH = WIRE_SURFACE.endpoints.push;
 
 /** {@link Counted} */
+const KEYRINGS = "_embedded/keyrings";
+
+/** {@link Counted} */
 interface Output {
   readonly entry: string | undefined;
   readonly imports: readonly string[];
@@ -47,7 +50,7 @@ export class Contexts {
     const named: Record<string, number> = {};
     for (const [module, count] of Object.entries(this.reads))
       named[
-        module === PUSH
+        module === PUSH || module === KEYRINGS
           ? module
           : module.startsWith(`${COMPONENT}/`)
             ? `_reference/childComponent/${mount}/${module.slice(COMPONENT.length + 1)}`
@@ -75,6 +78,7 @@ export class Contexts {
     for (const [module, count] of await Contexts.#bundled(build, convexDir, node))
       if (module.startsWith(prefix)) reads[module.slice(prefix.length)] = count;
       else if (module === pushed) reads[PUSH] = count;
+      else if (module === KEYRINGS) reads[KEYRINGS] = count;
       else if (!module.startsWith(generated)) reads[`${APPLICATION}/${module}`] = count;
     for (const module of node) reads[`${APPLICATION}/${module}`] = 0;
     for (const [module, count] of await Contexts.#bundled(build, component, new Set()))
