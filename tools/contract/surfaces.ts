@@ -243,7 +243,9 @@ export const surfaces = async (root: string, target: string): Promise<Surfaces> 
     typescript: declarations(root),
     records: run("records"),
     frames: createHash("sha256").update(run("frames")).digest("hex"),
-    stored: createHash("sha256").update(Stored.lines()).digest("hex"),
+    stored: createHash("sha256")
+      .update(Stored.lines(run("rows")))
+      .digest("hex"),
     bytecode: createHash("sha256").update(run("bytecode")).digest("hex"),
     patches,
     linked: { groups: run("groups"), crates: linked(root) },

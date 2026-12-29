@@ -211,7 +211,7 @@ struct Issued {
 #[cfg(feature = "component")]
 mod lent;
 #[cfg(feature = "component")]
-pub(crate) use lent::decode_node;
+pub(crate) use lent::{decode_node, samples};
 
 #[cfg(feature = "component")]
 impl Node {

@@ -2,17 +2,24 @@ import { ConvexError, v, type Infer, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError, removedRefused, senderRefused, unsuited } from "../lib/error";
+import {
+  EmbeddedError,
+  EmbeddedInvariantError,
+  hostedError,
+  removedRefused,
+  senderRefused,
+  unsuited,
+} from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Suite, SUITES } from "../lib/suite";
 import { Published } from "../lib/published";
 import { Writer as Bytes } from "../lib/writer";
-import { Audience, type Minted, type Ordered as Judged, type Stager } from "./audience";
+import { Audience, type Mint, type Stager } from "./audience";
 import type { Decision } from "./carrier";
 import { Joined, type Role } from "./joined";
 import { Filings } from "./filings";
 import { Reaper } from "./reaper";
-import { Staged } from "./staged";
+import { Staged, unwrappedValidator } from "./staged";
 import { Roots } from "./roots";
 import { Stamp } from "./stamp";
 import {
@@ -86,6 +93,9 @@ export const escrowValidator = () =>
   v.object({ invite: v.string(), key: v.string(), bytes: v.bytes() });
 /** {@link Staging} */
 export const stageValidator = () => v.object({ key: v.string(), device: v.string() });
+/** {@link Staging} */
+export const claimValidator = () =>
+  v.object({ key: v.string(), member: v.string(), claim: unwrappedValidator() });
 export const appendedValidator = () =>
   v.object({
     root: v.optional(v.string()),
@@ -93,6 +103,7 @@ export const appendedValidator = () =>
     replaces: v.optional(v.string()),
     entries: v.array(v.bytes()),
     wraps: v.array(wrapValidator()),
+    claims: v.optional(v.array(claimValidator())),
     senders: v.array(senderValidator()),
     stage: v.optional(stageValidator()),
     invite: v.optional(inviteValidator()),
@@ -189,6 +200,7 @@ type Known = {
   signers: Map<string, Head | undefined>;
   fresh: Set<string>;
   wrapped: Set<string>;
+  signed: Set<string>;
 };
 /** {@link Appended} */
 type Draft = {
@@ -202,7 +214,15 @@ type Draft = {
   readonly outrun: Array<Id<"keyrings">>;
   key: string | undefined;
 };
-type Fields = Pick<Doc<"entries">, "member" | "removed" | "sealer" | "key" | "name">;
+type Fields = Pick<Doc<"entries">, "member" | "removed" | "key" | "name">;
+/** {@link Appended} */
+type Counted = {
+  readonly tip: string;
+  readonly length: number;
+  readonly generations: number;
+  readonly removals: number;
+  readonly keyed: string | undefined;
+};
 
 const ZERO = "0".repeat(64);
 const HANDLE_DIGITS = 16;
@@ -231,9 +251,6 @@ const SMALL = [
 export class Keyrings {
   /** {@link Rooted} */
   static readonly ROOTED = 2;
-
-  /** {@link Succeeded} */
-  readonly #prefixes = new Map<Id<"keyrings">, { old: Head; length: number }>();
 
   constructor(private readonly ctx: QueryCtx) {}
 
@@ -292,7 +309,9 @@ export class Keyrings {
         }
       : joining
         ? { head: await this.#audience(call.root), seat: "member" as const, fold: undefined }
-        : await this.#stood(call.principal, call.root, refuse);
+        : first === undefined
+          ? await this.#stood(call.principal, call.root, refuse)
+          : await this.#signing(call.principal, call.root, first, refuse);
     const { head, seat } = admitted;
     // {@link Filed}
     if (
@@ -321,7 +340,11 @@ export class Keyrings {
       throw refused(`keyring ${head.root} is succeeded by ${head.status.successor}`);
     const fold = head.user === undefined ? (admitted.fold ?? new Audience(ctx, head)) : undefined;
     // {@link Staging}
-    if (first?.entry.body.op.op === "add" && (await this.#seated(head, fold, first.entry)))
+    if (
+      fold === undefined &&
+      first?.entry.body.op.op === "add" &&
+      (await this.#seated(head, fold, first.entry))
+    )
       return { root: head.root, head: head.head, length: head.length };
     // {@link Approved}
     if (
@@ -347,50 +370,49 @@ export class Keyrings {
         signers: new Map(),
         fresh: new Set(),
         wrapped: new Set(),
+        signed: new Set(),
       },
       outrun: [],
       key: Keyrings.key(head),
     };
-    for (const signed of entries) {
-      const { entry, bytes, digest } = signed;
-      if (Hex.encode(entry.body.prev) !== tip)
-        throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
-      const { op } = entry.body;
-      if (op.op === "root" && tip !== ZERO) throw refused("a root after another entry");
-      const judged = fold === undefined ? undefined : await this.#judge(draft, fold, signed);
-      const fields =
-        judged === undefined ? await this.#entry(draft, signed, length) : judged.fields;
-      const generation = fields.key;
-      if (generation !== undefined) {
-        draft.known.fresh.add(generation);
-        if (draft.key !== undefined) superseded.add(draft.key);
-        generations += 1;
-        if (fold !== undefined) keyed = generation;
+    if (fold === undefined)
+      for (const signed of entries) {
+        const { entry, bytes, digest } = signed;
+        if (Hex.encode(entry.body.prev) !== tip)
+          throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
+        const { op } = entry.body;
+        if (op.op === "root" && tip !== ZERO) throw refused("a root after another entry");
+        const fields = await this.#entry(draft, signed, length);
+        const generation = fields.key;
+        if (generation !== undefined) {
+          draft.known.fresh.add(generation);
+          if (draft.key !== undefined) superseded.add(draft.key);
+          generations += 1;
+        }
+        if (op.op === "remove") removals += 1;
+        await ctx.db.insert("entries", {
+          keyring: head._id,
+          at: length,
+          bytes,
+          generations,
+          removals,
+          ...fields,
+        });
+        await new Audience(ctx, head).tenures(ctx, entry.body, bytes, length);
+        draft.key = generation ?? draft.key;
+        tip = digest;
+        length += 1;
       }
-      if (op.op === "remove") removals += 1;
-      await ctx.db.insert("entries", {
-        keyring: head._id,
-        at: length,
-        bytes,
-        generations,
-        removals,
-        ...fields,
-      });
-      if (fold === undefined) await new Audience(ctx, head).tenures(ctx, bytes, length);
-      else if (judged !== undefined) await this.#ordered(draft, fold, signed, judged);
-      draft.key = generation ?? draft.key;
-      tip = digest;
-      length += 1;
+    else {
+      const counted = await this.#order(draft, fold, entries);
+      if (counted === undefined) return { root: head.root, head: head.head, length: head.length };
+      ({ tip, length, generations, removals, keyed } = counted);
     }
     if (call.escrows !== undefined && call.escrows.length > 0) {
       if (fold === undefined || keyed === undefined)
         throw refused(`escrows beside no \`Key\` of audience ${head.root}`);
       for (const escrow of call.escrows) await this.#escrow(ctx, head, fold, keyed, escrow);
     }
-    if (keyed !== undefined && call.stage !== undefined && call.stage.key !== keyed)
-      throw refused(
-        `a staging of ${call.stage.key} beside the \`Key\` of ${keyed} in ${head.root}`,
-      );
     const { joined, known, outrun, key } = draft;
     // docs/spec/sync/keys.yaml, Retained, Readded
     if (key !== undefined && !known.fresh.has(key))
@@ -398,19 +420,19 @@ export class Keyrings {
         const { op } = entry.body;
         if (op.op !== "remove") continue;
         const member = Hex.encode(op.member.key);
+        // {@link Retained}
         const kept =
           fold === undefined
             ? await joined.holds(head._id, member)
-            : await Keyrings.#holds(fold, member);
+            : known.members.get(member) === true && (await Keyrings.#holds(fold, member));
         if (!kept) await this.#unwrap(ctx, head._id, key, member);
       }
     if (fold !== undefined) {
-      const staging = keyed === undefined ? call.stage : undefined;
+      const claimed = keyed ?? call.stage?.key;
       for (const wrap of call.wraps) {
-        if (wrap.key === keyed || wrap.key === staging?.key) continue;
+        if (wrap.key === claimed) continue;
         if (await Keyrings.#holds(fold, wrap.member)) await this.#wrap(ctx, head, key, wrap, known);
       }
-      if (staging !== undefined) await this.#stage(draft, fold, staging);
     } else {
       if (call.stage !== undefined) throw refused("a staging of an account's log");
       for (const old of superseded) await this.#drop(ctx, head._id, old);
@@ -432,7 +454,7 @@ export class Keyrings {
                   ? { ...head.status, key }
                   : { kind: "keyed" as const, key },
             }),
-        ...(fold?.head === undefined ? {} : { fold: fold.head, members: fold.count }),
+        ...(fold?.head === undefined ? {} : { fold: fold.head }),
       });
     await this.#filed(ctx, call, head);
     const reaper = new Reaper(ctx);
@@ -450,94 +472,137 @@ export class Keyrings {
     return held?.now === "member" && held.sealer === (op.member.kind === "sealer");
   }
 
-  /** {@link Appended} */
-  async #judge(
+  /** {@link Appended}, {@link Staging}, {@link Paged} */
+  async #order(
     draft: Draft,
     fold: Audience,
-    { entry, bytes }: Signed,
-  ): Promise<{ ordered: Judged; fields: Fields; stager: Stager | undefined }> {
-    const { call, head, staged } = draft;
-    const { anchor, op, signer, from } = entry.body;
+    entries: readonly Signed[],
+  ): Promise<Counted | undefined> {
+    const { ctx, call, head, known, staged } = draft;
+    const { stage } = call;
+    let generation: string | undefined;
+    let stager: Stager | undefined;
+    for (const { entry } of entries) {
+      const account = await this.#caller(draft, fold, entry.body);
+      const { op, signer } = entry.body;
+      if (op.op !== "key") continue;
+      generation = Hex.encode(op.id);
+      stager = { device: Hex.encode(signer), account };
+    }
+    const keyed = generation;
+    if (keyed !== undefined && stage !== undefined && stage.key !== keyed)
+      throw refused(`a staging of ${stage.key} beside the \`Key\` of ${keyed} in ${head.root}`);
+    if (generation === undefined && stage !== undefined) {
+      generation = stage.key;
+      stager = await this.#stager(draft, stage);
+    }
+    if (generation === undefined && (call.claims?.length ?? 0) > 0)
+      throw refused(`claims beside no staging of ${head.root}`);
+    const claims = generation === undefined ? [] : Staged.claims(call, generation);
+    let { length, generations, removals } = head;
+    let tip = head.head;
+    if (entries.length === 0 && claims.length === 0)
+      return { tip, length, generations, removals, keyed };
+    const staging = generation === undefined ? new Uint8Array(16) : Hex.decode(generation);
+    if (staging?.length !== 16) throw refused(`a staging of no generation ${generation}`);
+    const judged = await fold.judge({
+      entries: entries.map(({ bytes }) => bytes),
+      staging,
+      claims,
+    });
+    if (judged.kind === "refused") {
+      await this.#refused(draft, fold, entries[0], judged.error);
+      return undefined;
+    }
+    if (generation !== undefined && stager !== undefined)
+      await staged.claim(generation, stager.device, stager.account);
+    const superseded: string[] = [];
+    let minted: Mint | undefined;
+    for (const [at, { entry, bytes, digest }] of entries.entries()) {
+      const logged = judged.logged[at];
+      if (logged === undefined) throw new EmbeddedInvariantError(`no row of entry ${digest}`);
+      const { op, from } = entry.body;
+      if (op.op === "key") {
+        if (draft.key === undefined) draft.outrun.push(...(await this.#first(ctx, head)));
+        else superseded.push(draft.key);
+        draft.key = Hex.encode(op.id);
+        known.fresh.add(draft.key);
+        generations += 1;
+      }
+      if (op.op === "remove") removals += 1;
+      await ctx.db.insert("entries", {
+        keyring: head._id,
+        at: length,
+        bytes,
+        generations,
+        removals,
+        account: logged.account,
+        fold: logged.fold,
+        ...(logged.member === undefined ? {} : { member: logged.member }),
+        ...(logged.name === undefined ? {} : { name: logged.name }),
+        ...(op.op === "remove" ? { removed: true as const } : {}),
+        ...(op.op === "key" ? { key: Hex.encode(op.id) } : {}),
+      });
+      if (logged.member !== undefined) known.members.set(logged.member, op.op !== "remove");
+      if (op.op === "invited") await this.#spent(ctx, head, Hex.encode(op.invite));
+      if (op.op === "invite") {
+        if (from === undefined)
+          minted = { invite: digest, row: await this.#mint(call, head, op, draft.key) };
+        else {
+          await this.#moved(ctx, head, Hex.encode(from.tip));
+          fold.moved(Hex.encode(from.tip));
+        }
+      }
+      tip = digest;
+      length += 1;
+    }
+    await fold.write(ctx, judged.puts, { stager, minted });
+    await staged.file(fold, claims);
+    for (const key of superseded) await staged.supersede(key);
+    return { tip, length, generations, removals, keyed };
+  }
+
+  /** {@link Attributed}, {@link Invited} */
+  async #caller(
+    draft: Draft,
+    fold: Audience,
+    { anchor, op, signer }: Entry["body"],
+  ): Promise<string> {
+    const { call, head, known } = draft;
     if (anchor === undefined) throw refused("an audience entry with no anchor");
-    // {@link Attributed}
     const account = Hex.encode(anchor.account);
-    const signs = await this.#head(account);
-    if (signs?.user !== call.principal || (await this.#added(signs._id, signer)) !== "device")
-      throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
+    const signed = `${account}${Hex.encode(signer)}`;
+    if (!known.signed.has(signed)) {
+      const signs = await fold.account(account);
+      if (signs?.user !== call.principal || (await this.#added(signs._id, signer)) !== "device")
+        throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
+      known.signed.add(signed);
+    }
     if (op.op === "invited") {
       if (!draft.joining) throw refused("an `Invited` its call does not join by");
       const invite = await this.#minted(head, Hex.encode(op.invite));
       if (invite?.state !== "admitted" || invite.account !== account)
         throw refused(`an \`Invited\` of ${account} under no admitted join`);
     }
-    if (
-      op.op === "add" &&
-      op.member.kind === "account" &&
-      head.succeeds !== undefined &&
-      draft.key === undefined &&
-      from === undefined
-    ) {
-      const prefix = await this.#prefix(head);
-      const member = Hex.encode(op.member.key);
-      if (!(await this.#named(prefix, member)))
-        throw refused(
-          `an \`Add\` of ${member} to a successor of ${prefix.old.root}, which it did not name at ${prefix.length}`,
-        );
-    }
-    let stager: Stager | undefined;
-    let wraps: ReturnType<Staged["read"]> = [];
-    if (op.op === "key") {
-      const generation = Hex.encode(op.id);
-      if (draft.key === undefined && head.succeeds !== undefined) await this.#derived(head, fold);
-      if (draft.key === undefined) draft.outrun.push(...(await this.#first(draft.ctx, head)));
-      stager = { device: Hex.encode(signer), account };
-      await staged.claim(generation, stager.device, stager.account);
-      wraps = staged.read(call.wraps.filter((wrap) => wrap.key === generation));
-    }
-    const ordered = await fold.judge(bytes, wraps);
-    return { ordered, fields: Keyrings.#fields(op, account), stager };
+    return account;
   }
 
-  /** {@link Appended} */
-  async #ordered(
+  /** {@link Staging} */
+  async #refused(
     draft: Draft,
     fold: Audience,
-    { entry }: Signed,
-    { ordered, stager }: { ordered: Judged; stager: Stager | undefined },
+    first: Signed | undefined,
+    error: Error,
   ): Promise<void> {
-    const { ctx, call, head, staged } = draft;
-    const { op, from } = entry.body;
-    if (op.op === "invite" && from !== undefined)
-      await this.#moved(ctx, head, Hex.encode(from.tip));
-    const minted =
-      op.op === "invite" && from === undefined
-        ? await this.#mint(call, head, op, draft.key)
-        : undefined;
-    if (await fold.write(ctx, ordered, { stager, minted })) staged.ended();
-    if (op.op === "invited") await this.#spent(ctx, head, Hex.encode(op.invite));
-    if (op.op !== "key") return;
-    await staged.file(call.wraps.filter((wrap) => wrap.key === Hex.encode(op.id)));
-    if (draft.key !== undefined) await staged.supersede(draft.key);
-  }
-
-  static #fields(this: void, op: Op, account: string): Fields {
-    switch (op.op) {
-      case "root":
-        return { member: Hex.encode(op.member.key) };
-      case "add":
-        return {
-          member: Hex.encode(op.member.key),
-          ...(op.member.kind === "sealer" ? { sealer: true as const } : {}),
-        };
-      case "remove":
-        return { member: Hex.encode(op.member.key), removed: true };
-      case "invited":
-        return { member: account };
-      case "key":
-        return Keyrings.#generation(op);
-      default:
-        return {};
+    const { call, head, joining } = draft;
+    if (first?.entry.body.op.op !== "root" && !joining) {
+      const seat = await this.#seat(call.principal, head, fold);
+      if (seat === undefined) throw refused(DENIED);
+      if (seat === "sealer")
+        throw refused(`keyring ${head.root} takes only sender records from its sealer`);
     }
+    if (first?.entry.body.op.op !== "add" || !(await this.#seated(head, fold, first.entry)))
+      throw error;
   }
 
   static #generation(this: void, op: Extract<Op, { op: "key" }>): Fields {
@@ -857,7 +922,7 @@ export class Keyrings {
     head: Head,
     op: Extract<Op, { op: "invite" }>,
     key: string | undefined,
-  ): Promise<Minted> {
+  ): Promise<Mint["row"]> {
     const registered = call.invite;
     if (registered === undefined || !TOKEN.test(registered.token))
       throw refused("an `Invite` registering no token");
@@ -903,25 +968,16 @@ export class Keyrings {
   }
 
   /** {@link Staging} */
-  async #stage(
-    draft: Draft,
-    fold: Audience,
-    stage: Infer<ReturnType<typeof stageValidator>>,
-  ): Promise<void> {
-    const { ctx, call, head, known, joined, staged } = draft;
+  async #stager(draft: Draft, stage: Infer<ReturnType<typeof stageValidator>>): Promise<Stager> {
+    const { call, head, known, joined } = draft;
     const device = Hex.decode(stage.device);
-    const id = Hex.decode(stage.key);
     const signs =
       device?.length === 32
         ? await this.#signs(head, call.principal, device, known, joined)
         : undefined;
-    if (signs === undefined || id?.length !== 16)
+    if (signs === undefined)
       throw refused(`a staging of keyring ${head.root} by no device the caller signs as`);
-    await staged.claim(stage.key, stage.device, signs.root);
-    const wraps = call.wraps.filter((wrap) => wrap.key === stage.key);
-    const filed = await fold.file(id, staged.read(wraps));
-    await fold.stage(ctx, filed, { device: stage.device, account: signs.root });
-    await staged.file(wraps);
+    return { device: stage.device, account: signs.root };
   }
 
   /** {@link Succeeded} */
@@ -1026,7 +1082,9 @@ export class Keyrings {
     const key = Keyrings.key(head);
     if (key === undefined) return null;
     const wrap = await Staged.wrap(this.ctx.db, head._id, key, member);
-    return wrap === null ? null : { key, recipient: wrap.recipient, bytes: wrap.bytes };
+    return wrap === null || !("bytes" in wrap)
+      ? null
+      : { key, recipient: wrap.recipient, bytes: wrap.bytes };
   }
 
   /** {@link Sender} */
@@ -1183,7 +1241,6 @@ export class Keyrings {
         : {
             table: name.table,
             row: name.row,
-            members: 0,
             ...(succeeds === undefined ? {} : { succeeds }),
           }),
       head: ZERO,
@@ -1225,72 +1282,6 @@ export class Keyrings {
   }
 
   /** {@link Succeeded} */
-  async #prefix(head: Head): Promise<{ old: Head; length: number }> {
-    const held = this.#prefixes.get(head._id);
-    if (held !== undefined) return held;
-    const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
-    const stated = await this.#logged(head, 1);
-    const op = stated === undefined ? undefined : Keyrings.entry(stated.bytes).entry.body.op;
-    if (old === null || op?.op !== "succeeds")
-      throw refused(`keyring ${head.root} states no log it succeeds`);
-    const prefix = { old, length: op.length };
-    this.#prefixes.set(head._id, prefix);
-    return prefix;
-  }
-
-  /** {@link Succeeded} */
-  async #named({ old, length }: { old: Head; length: number }, member: string): Promise<boolean> {
-    const newest = await this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_member_and_at", (q) =>
-        q.eq("keyring", old._id).eq("member", member).lt("at", length),
-      )
-      .order("desc")
-      .first();
-    return newest !== null && newest.removed !== true && newest.sealer !== true;
-  }
-
-  /** {@link Succeeded} */
-  async #derived(head: Head, fold: Audience): Promise<void> {
-    const prefix = await this.#prefix(head);
-    const { old, length } = prefix;
-    const rooted = await this.#logged(head, 0);
-    const root = rooted === undefined ? undefined : Keyrings.entry(rooted.bytes).entry.body.op;
-    if (root?.op !== "root" || !(await this.#named(prefix, Hex.encode(root.member.key))))
-      throw refused(`a successor of ${old.root} rooted by an account it did not name at ${length}`);
-    const touched = new Set<string>();
-    const signers = new Set<string>();
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", old._id).gte("at", length))) {
-      const { op, signer } = Keyrings.entry(row.bytes).entry.body;
-      signers.add(Hex.encode(signer));
-      const sealer = row.sealer === true || (op.op === "remove" && op.member.kind === "sealer");
-      if (row.member !== undefined && !sealer) touched.add(row.member);
-    }
-    const before = new Audience(this.ctx, old);
-    let count = before.count;
-    for (const member of touched) {
-      if (await this.#named(prefix, member)) count += 1;
-      if (await Keyrings.#holds(before, member)) count -= 1;
-    }
-    const left = new Set<string>();
-    for (const signer of signers)
-      for await (const account of this.#seating(signer)) {
-        if (
-          !left.has(account.root) &&
-          !(await Keyrings.#holds(fold, account.root)) &&
-          (await this.#named(prefix, account.root))
-        )
-          left.add(account.root);
-      }
-    if (fold.count + left.size !== count)
-      throw refused(
-        `a successor of ${old.root} naming ${fold.count} of the ${count} members it named at ${length}, ${left.size} of them signers past it`,
-      );
-  }
-
-  /** {@link Succeeded} */
   async #logged(head: Head, at: number): Promise<Doc<"entries"> | undefined> {
     return (await Audience.entry(this.ctx.db, head._id, at)) ?? undefined;
   }
@@ -1319,6 +1310,23 @@ export class Keyrings {
     const { head, seat, fold } = await this.#stood(principal, root, refused);
     if (seat === undefined) throw refused(DENIED);
     return { head, seat, fold };
+  }
+
+  /** {@link Appended} */
+  async #signing(
+    principal: string,
+    root: string | undefined,
+    { entry }: Signed,
+    refuse: Refuse,
+  ): Promise<{ head: Head; seat: Seat | undefined; fold: Audience }> {
+    const head = root === undefined ? null : await this.#head(root);
+    if (head === null) throw refuse(DENIED);
+    const fold = new Audience(this.ctx, head);
+    const { anchor } = entry.body;
+    const user =
+      head.user ??
+      (anchor === undefined ? undefined : (await fold.account(Hex.encode(anchor.account)))?.user);
+    return { head, seat: user === principal ? "member" : undefined, fold };
   }
 
   /** {@link Appended} */

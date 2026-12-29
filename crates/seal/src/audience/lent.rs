@@ -139,6 +139,63 @@ impl Moves {
     }
 }
 
+/// docs/spec/sync/contracts.yaml, Stored
+pub(crate) fn samples() -> Vec<(&'static str, Vec<u8>)> {
+    let stances = [
+        Stance::Added { by: [1; 32] },
+        Stance::Joined { invite: [2; 32] },
+        Stance::Removed,
+    ];
+    let mut samples: Vec<(&'static str, Vec<u8>)> = stances
+        .into_iter()
+        .map(|stance| {
+            let standing = Stand {
+                kind: Kind::Account,
+                word: Some(Word {
+                    stance,
+                    at: 5,
+                    rests: 6,
+                }),
+                at: Some((
+                    Seen {
+                        length: 3,
+                        tip: [4; 32],
+                    },
+                    [7; 32],
+                )),
+            };
+            (
+                "standings.fold",
+                encoded(&mut |out| encode_standing(&standing, out)),
+            )
+        })
+        .collect();
+    let node = Node {
+        by: Signer {
+            account: [8; 32],
+            device: [9; 32],
+        },
+        anchor: 10,
+        rests: 11,
+        depth: 12,
+    };
+    let invite = Invite {
+        key: [13; 32],
+        at: 14,
+        rests: 15,
+        spent: Some(16),
+    };
+    samples.push((
+        "nodes.fold",
+        encoded(&mut |out| encode_node((17, &node), out)),
+    ));
+    samples.push((
+        "invites.fold",
+        encoded(&mut |out| encode_invite(&invite, out)),
+    ));
+    samples
+}
+
 fn encode_standing(standing: &Stand, out: &mut Writer) {
     standing.kind.encode(out);
     out.option(standing.word.as_ref(), &mut |out, word| {

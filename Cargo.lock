@@ -838,6 +838,7 @@ dependencies = [
  "pack",
  "remote",
  "runtime",
+ "seal",
  "sequence",
  "storage",
  "value",

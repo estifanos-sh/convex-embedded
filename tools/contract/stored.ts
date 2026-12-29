@@ -454,9 +454,12 @@ const PLAIN: Record<string, readonly string[]> = {
   retired: ["writer", "key"],
   keyrings: ["root", "user", "table", "row", "head", "status.key", "status.successor", "succeeds"],
   accounts: ["user", "root"],
-  entries: ["member", "key", "staged", "after.staged"],
-  standings: ["member", "pending.runs.key"],
-  stagings: ["key", "device", "account", "base", "tip"],
+  entries: ["member", "key", "name", "account"],
+  standings: ["member"],
+  nodes: ["account", "device"],
+  falls: ["account"],
+  tenures: ["account", "device"],
+  stagings: ["key", "device", "account"],
   seats: ["member"],
   wraps: ["key", "member"],
   invites: ["invite", "key", "token", "escrow.key", "account", "user"],
@@ -549,8 +552,16 @@ export class Stored {
    * Every sample, `column hex` a line; fails unless the samples and {@link PLAIN} name exactly the
    * columns of bytes and of text.
    */
-  static lines(): string {
+  static lines(rows: string): string {
     const bytes = samples();
+    const folded = new Map<string, Uint8Array[]>();
+    for (const line of rows.trim().split("\n")) {
+      const [column = "", hex = ""] = line.split(" ");
+      const row = Hex.decode(hex);
+      if (row === undefined) throw new Error(`the module's sample of ${column} is no hex`);
+      folded.set(column, [...(folded.get(column) ?? []), row]);
+    }
+    for (const [column, each] of folded) bytes[column] = each;
     const texts = Stored.texts();
     const plain = Object.entries(PLAIN).flatMap(([table, columns]) =>
       columns.map((column) => `${table}.${column}`),

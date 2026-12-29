@@ -20,7 +20,7 @@ const held = v.object({ member: v.string(), ...created });
 export const reapValidator = v.union(
   v.object({
     kind: v.literal("swept"),
-    state: v.union(v.literal("superseded"), v.literal("reaped"), v.literal("tainted")),
+    state: v.union(v.literal("superseded"), v.literal("reaped")),
     past: v.optional(v.object({ device: v.string(), ...created })),
     held: v.optional(v.object({ staging: v.id("stagings"), at: held })),
   }),
@@ -39,6 +39,10 @@ export const reapValidator = v.union(
   v.object({
     kind: v.literal("nodes"),
     past: v.optional(v.object({ at: v.number(), ...created })),
+  }),
+  v.object({
+    kind: v.literal("falls"),
+    past: v.optional(v.object({ account: v.string(), place: v.number(), ...created })),
   }),
   v.object({
     kind: v.literal("tenures"),
@@ -72,7 +76,7 @@ type Held = Infer<typeof held>;
 type State = Swept["state"];
 type Dropped = Exclude<Reap, Swept>;
 
-const STATES: readonly State[] = ["superseded", "reaped", "tainted"];
+const STATES: readonly State[] = ["superseded", "reaped"];
 
 /** {@link Retained}, {@link Staged}, {@link Gone} */
 export class Reaper {
@@ -193,7 +197,7 @@ export class Reaper {
 
   /** {@link Gone} */
   async #drop(
-    { _id: keyring, table, row }: Doc<"keyrings">,
+    { _id: keyring, root, table, row }: Doc<"keyrings">,
     at: Dropped | undefined,
   ): Promise<Dropped | undefined> {
     const walk = this.#walk;
@@ -246,6 +250,28 @@ export class Reaper {
         },
       ],
       [
+        "falls",
+        async () => {
+          const past = at?.kind === "falls" ? at.past : undefined;
+          return await walk.delete(
+            "falls",
+            walk.ranges(
+              "falls",
+              "by_keyring_and_account_and_place",
+              Walk.paired(
+                ["keyring", keyring],
+                ["account", "place"],
+                past && [past.account, past.place, past.created],
+              ),
+            ),
+            ({ account, place, _creationTime }) => ({
+              kind: "falls",
+              past: { account, place, created: _creationTime },
+            }),
+          );
+        },
+      ],
+      [
         "tenures",
         async () => {
           const past = at?.kind === "tenures" ? at.past : undefined;
@@ -253,9 +279,9 @@ export class Reaper {
             "tenures",
             walk.ranges(
               "tenures",
-              "by_keyring_and_device_and_from",
+              "by_account_and_device_and_from",
               Walk.paired(
-                ["keyring", keyring],
+                ["account", root],
                 ["device", "from"],
                 past && [past.device, past.from, past.created],
               ),

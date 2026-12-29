@@ -5,21 +5,27 @@ import { EmbeddedError, hostedError, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { readWrap } from "../lib/sealed";
 import { Suite } from "../lib/suite";
-import type { Wrapped } from "./audience";
-import type { wrapValidator } from "./keyring";
+import type { Audience } from "./audience";
+import type { Append, wrapValidator } from "./keyring";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Paged, Staged as Rule } from "../../../../docs/spec/sync/keys.yaml";
 
 export const stagingStateValidator = () =>
-  v.union(
-    v.literal("live"),
-    v.literal("keyed"),
-    v.literal("superseded"),
-    v.literal("reaped"),
-    v.literal("tainted"),
-  );
+  v.union(v.literal("staged"), v.literal("keyed"), v.literal("superseded"), v.literal("reaped"));
+
+/** {@link Rule} */
+export const unwrappedValidator = () => v.union(v.literal("mark"), v.literal("left"));
 
 type Wrap = Infer<ReturnType<typeof wrapValidator>>;
+
+/** {@link Rule} */
+export type Claimed =
+  | Wrap
+  | {
+      readonly key: string;
+      readonly member: string;
+      readonly kind: Infer<ReturnType<typeof unwrappedValidator>>;
+    };
 
 /** {@link Rule}, {@link Paged} */
 export class Staged {
@@ -35,16 +41,11 @@ export class Staged {
     return this.#reaping;
   }
 
-  /** docs/spec/sync/keys.yaml, Retained */
-  ended(): void {
-    this.#reaping = true;
-  }
-
   /** docs/spec/sync/keys.yaml, Staged */
   async claim(key: string, device: string, account: string): Promise<void> {
     const held = await Staged.held(this.ctx.db, this.keyring._id, key);
     if (held !== null) {
-      if (held.state !== "live")
+      if (held.state !== "staged")
         throw refused(`generation ${key} of ${this.#root} is ${held.state}, staged no more`);
       if (held.device !== device || held.account !== account)
         throw refused(`generation ${key} of ${this.#root} staged by another device`);
@@ -53,11 +54,11 @@ export class Staged {
     for (const other of await this.ctx.db
       .query("stagings")
       .withIndex("by_keyring_and_state_and_device", (q) =>
-        q.eq("keyring", this.keyring._id).eq("state", "live").eq("device", device),
+        q.eq("keyring", this.keyring._id).eq("state", "staged").eq("device", device),
       )
       .collect()) {
       await this.ctx.db.patch("stagings", other._id, { state: "reaped" });
-      this.ended();
+      this.#reaping = true;
     }
   }
 
@@ -66,31 +67,28 @@ export class Staged {
     const before = await Staged.held(this.ctx.db, this.keyring._id, key);
     if (before?.state !== "keyed") return;
     await this.ctx.db.patch("stagings", before._id, { state: "superseded" });
-    this.ended();
+    this.#reaping = true;
   }
 
   /** docs/spec/sync/keys.yaml, Staged */
-  read(wraps: readonly Wrap[]): Wrapped[] {
-    return wraps.map((wrap) => {
-      ensureWrap(wrap.bytes);
-      const member = Hex.decode(wrap.member);
-      if (member?.length !== 32 || wrap.recipient.byteLength !== 32)
-        throw refused("a wrap's member or recipient is not 32 bytes");
-      return [member, new Uint8Array(wrap.recipient)];
-    });
+  static claims(this: void, call: Pick<Append, "wraps" | "claims">, generation: string): Claimed[] {
+    const wraps = call.wraps.filter(({ key }) => key === generation).map(ensureWrap);
+    const unwrapped = (call.claims ?? []).map(({ key, member, claim }) => ({
+      key,
+      member,
+      kind: claim,
+    }));
+    if (unwrapped.some(({ key }) => key !== generation))
+      throw refused(`a claim of a generation beside the staging of ${generation}`);
+    return [...wraps, ...unwrapped];
   }
 
   /** docs/spec/sync/keys.yaml, Staged */
-  async file(wraps: readonly Wrap[]): Promise<void> {
-    for (const wrap of wraps) {
-      const held = await Staged.wrap(this.ctx.db, this.keyring._id, wrap.key, wrap.member);
-      if (held === null) await this.ctx.db.insert("wraps", { keyring: this.keyring._id, ...wrap });
-      else if (
-        !same(held.bytes, wrap.bytes) ||
-        !same(held.recipient, wrap.recipient) ||
-        held.kind !== wrap.kind
-      )
-        throw refused(`a second wrap to ${wrap.member} of ${this.#root}`);
+  async file(fold: Audience, claims: readonly Claimed[]): Promise<void> {
+    for (const claim of claims) {
+      const held = await fold.file(this.ctx, claim);
+      if (held !== null && !same(held, claim))
+        throw refused(`a second wrap to ${claim.member} of ${this.#root}`);
     }
   }
 
@@ -128,15 +126,24 @@ export class Staged {
   }
 }
 
-function same(left: ArrayBuffer, right: ArrayBuffer): boolean {
+function same(held: Claimed, claim: Claimed): boolean {
+  return (
+    held.kind === claim.kind &&
+    (!("bytes" in held) ||
+      !("bytes" in claim) ||
+      (equal(held.bytes, claim.bytes) && equal(held.recipient, claim.recipient)))
+  );
+}
+
+function equal(left: ArrayBuffer, right: ArrayBuffer): boolean {
   return Hex.encode(new Uint8Array(left)) === Hex.encode(new Uint8Array(right));
 }
 
-function ensureWrap(bytes: ArrayBuffer): void {
+function ensureWrap(wrap: Wrap): Wrap {
   try {
-    if (Suite.decode(new Uint8Array(bytes)) === undefined)
+    if (Suite.decode(new Uint8Array(wrap.bytes)) === undefined)
       throw unsuited("a wrap names a suite this version does not read.");
-    const input = new Reader(new Uint8Array(bytes));
+    const input = new Reader(new Uint8Array(wrap.bytes));
     readWrap(input);
     input.finish();
   } catch (error) {
@@ -144,6 +151,8 @@ function ensureWrap(bytes: ArrayBuffer): void {
       throw refused(`a wrap the layout refuses: ${error.message}`);
     throw error;
   }
+  if (wrap.recipient.byteLength !== 32) throw refused("a wrap's recipient is not 32 bytes");
+  return wrap;
 }
 
 function refused(message: string) {

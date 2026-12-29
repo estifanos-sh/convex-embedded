@@ -4,6 +4,8 @@
 //! - `frames`: the sequenced protocol's wire fixtures, `name hex` a line (`frames.rs`);
 //! - `records`: the bytes every record codec writes for the store's samples
 //!   (`storage::Samples`), which the layout identity digests;
+//! - `rows`: the bytes the audience fold's module writes into each column of the component's rows,
+//!   for fixed values, `column hex` a line, which the wire identity digests;
 //! - `digests`: every registered domain's digest over fixed parts, `name hex` a line
 //!   (`tools/contract/digests.ts`);
 //! - `groups`: the TLS code point of each key exchange group a peer link offers
@@ -69,6 +71,13 @@ fn called() {
     }
 }
 
+/// docs/spec/sync/contracts.yaml, Stored
+fn rows() {
+    for (column, row) in seal::component::samples() {
+        println!("{column} {}", Hex::encode(&row));
+    }
+}
+
 fn records() -> ExitCode {
     match storage::Samples::encode() {
         Ok(text) if std::io::stdout().lock().write_all(text.as_bytes()).is_ok() => {
@@ -90,6 +99,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("records") => records(),
+        Some("rows") => {
+            rows();
+            ExitCode::SUCCESS
+        }
         Some("groups") => {
             groups();
             ExitCode::SUCCESS
@@ -104,7 +117,9 @@ fn main() -> ExitCode {
         }
         Some("bytecode") => bytecode::run(),
         _ => {
-            eprintln!("usage: derive frames | records | digests | groups | called | bytecode");
+            eprintln!(
+                "usage: derive frames | records | rows | digests | groups | called | bytecode"
+            );
             ExitCode::FAILURE
         }
     }

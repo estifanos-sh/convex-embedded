@@ -6,17 +6,18 @@ import { EmbeddedInvariantError, hostedError, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Writer as Bytes } from "../lib/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Op } from "../lib/sealed";
 import { stored } from "./chunked/store";
-import { Staged } from "./staged";
+import { type Claimed, Staged } from "./staged";
 import type { Anchored, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
-const CALL = { judge: 0, file: 1, stands: 2, live: 3, account: 4 } as const;
+const CALL = { judge: 0, stands: 1, live: 2, account: 3 } as const;
 const ASKS = 0;
-const REFUSED = 6;
+const REFUSED = 5;
+/** docs/spec/sync/keys.yaml, Staged */
+const TAGS = { account: 0, device: 0, link: 0, recovery: 0, mark: 1, left: 2 } as const;
 /** {@link Anchored} */
 const OPEN = (1n << 64n) - 1n;
-/** docs/spec/sync/keys.yaml, Staged */
-const STATES = ["live", "keyed", "superseded", "reaped", "tainted"] as const;
 /** {@link Anchored} */
 const NOW = [undefined, "member", "dropped", "gone"] as const;
 
@@ -28,18 +29,10 @@ export interface Stood {
 }
 
 /** {@link Paged} */
-export interface Ordered {
-  readonly head: ArrayBuffer;
-  readonly count: number;
-  readonly puts: readonly Put[];
-  readonly out: readonly number[];
-}
-
-/** docs/spec/sync/keys.yaml, Staged */
-export interface Stage {
-  readonly key: string;
-  readonly state: (typeof STATES)[number];
-  readonly staged: number;
+export interface Logged {
+  readonly account: string;
+  readonly member: string | undefined;
+  readonly name: string | undefined;
   readonly fold: ArrayBuffer;
 }
 
@@ -50,19 +43,35 @@ export interface Stager {
 }
 
 /** docs/spec/sync/keys.yaml, Invited */
-export type Minted = Pick<Doc<"invites">, "key" | "token" | "escrow">;
+export interface Mint {
+  readonly invite: string;
+  readonly row: Pick<Doc<"invites">, "key" | "token" | "escrow">;
+}
 
 /** {@link Paged} */
 type Put =
   | { readonly kind: "member"; readonly member: string; readonly fold: ArrayBuffer }
   | {
       readonly kind: "node";
-      readonly node: Pick<Doc<"nodes">, "at" | "account" | "device" | "rests" | "alive" | "fold">;
+      readonly row: Pick<Doc<"nodes">, "at" | "account" | "device" | "rests" | "fold">;
     }
   | { readonly kind: "invite"; readonly invite: string; readonly fold: ArrayBuffer }
-  | { readonly kind: "stage"; readonly stage: Stage };
+  | {
+      readonly kind: "stage";
+      readonly key: string;
+      readonly keyed: boolean;
+      readonly fold: ArrayBuffer;
+    }
+  | { readonly kind: "fall"; readonly row: Pick<Doc<"falls">, "account" | "place" | "fold"> };
 
-export type Wrapped = readonly [member: Uint8Array, recipient: Uint8Array];
+/** {@link Paged} */
+export type Judged =
+  | {
+      readonly kind: "ordered";
+      readonly puts: readonly Put[];
+      readonly logged: readonly Logged[];
+    }
+  | { readonly kind: "refused"; readonly error: Refusal };
 
 /** {@link Paged} */
 export class Audience {
@@ -70,111 +79,121 @@ export class Audience {
   static #kept: WebAssembly.Instance | undefined;
 
   #head: ArrayBuffer | undefined;
-  #count: number;
-  readonly #accounts = new Map<string, Doc<"keyrings"> | null>();
+  readonly #accounts = new Map<string, Promise<Doc<"keyrings"> | null>>();
+  readonly #entries = new Map<string, Promise<Doc<"entries"> | null>>();
+  readonly #standings = new Map<string, Doc<"standings"> | null>();
+  readonly #invites = new Map<string, Doc<"invites"> | null>();
+  readonly #stagings = new Map<string, Doc<"stagings"> | null>();
+  readonly #claims = new Map<string, Claimed | null>();
 
   constructor(
     private readonly ctx: QueryCtx,
     private readonly keyring: Doc<"keyrings">,
   ) {
     this.#head = keyring.fold;
-    this.#count = keyring.members ?? 0;
   }
 
   get head(): ArrayBuffer | undefined {
     return this.#head;
   }
 
-  get count(): number {
-    return this.#count;
-  }
-
   /** {@link Anchored} */
-  async judge(entry: ArrayBuffer, wraps: readonly Wrapped[]): Promise<Ordered> {
+  async judge(call: {
+    readonly entries: readonly ArrayBuffer[];
+    readonly staging: Uint8Array;
+    readonly claims: readonly Claimed[];
+  }): Promise<Judged> {
     const head = this.#head;
-    const answer = await this.#call((out) => {
+    const [tag, answer] = await this.#call((out) => {
       out.byte(CALL.judge);
       out.bool(head !== undefined);
       if (head !== undefined) out.raw(new Uint8Array(head));
-      out.bytes(new Uint8Array(entry));
-      Audience.#wraps(out, wraps);
+      Audience.#list(out, call.entries, (entry) => out.bytes(new Uint8Array(entry)));
+      out.raw(call.staging);
+      Audience.#list(out, call.claims, (claim) => Audience.#claim(out, claim));
     });
-    const ordered = {
-      head: stored(answer.bytes()),
-      count: answer.u32(),
-      puts: answer.list(() => Audience.#put(answer)),
-      out: answer.list(() => answer.u32()),
-    };
-    this.#head = ordered.head;
-    this.#count = ordered.count;
-    return ordered;
+    if (tag === REFUSED) return { kind: "refused", error: Audience.#refusal(answer) };
+    this.#head = stored(answer.bytes());
+    answer.u32();
+    answer.u32();
+    const puts: Put[] = [];
+    const logged: Logged[] = [];
+    answer.list(() => Audience.#put(answer, puts, logged));
+    return { kind: "ordered", puts, logged };
   }
 
   async write(
     ctx: MutationCtx,
-    { puts, out }: Ordered,
-    beside: { readonly stager?: Stager | undefined; readonly minted?: Minted | undefined },
-  ): Promise<boolean> {
-    let ended = false;
+    puts: readonly Put[],
+    beside: { readonly stager?: Stager | undefined; readonly minted?: Mint | undefined },
+  ): Promise<void> {
+    const keyring = this.keyring._id;
     for (const put of puts) {
       switch (put.kind) {
         case "member":
           await this.#member(ctx, put.member, put.fold);
           break;
-        case "node": {
-          const held = await this.#node(put.node.at);
-          const row = { keyring: this.keyring._id, ...put.node };
-          if (held === null) await ctx.db.insert("nodes", row);
-          else await ctx.db.replace("nodes", held._id, row);
+        case "node":
+          await ctx.db.insert("nodes", { keyring, ...put.row });
+          break;
+        case "fall":
+          await ctx.db.insert("falls", { keyring, ...put.row });
+          break;
+        case "invite": {
+          const { invite, fold } = put;
+          if (beside.minted?.invite === invite) {
+            await ctx.db.insert("invites", {
+              keyring,
+              invite,
+              ...beside.minted.row,
+              state: "open",
+              fold,
+            });
+            break;
+          }
+          const held = this.#invites.get(invite) ?? (await this.#invite(invite));
+          if (held === null)
+            throw new EmbeddedInvariantError(`an invite ${invite} no entry minted`);
+          await ctx.db.patch("invites", held._id, { fold });
           break;
         }
-        case "invite": {
-          const held = await this.#invite(put.invite);
-          if (held !== null) await ctx.db.patch("invites", held._id, { fold: put.fold });
-          else if (beside.minted !== undefined)
-            await ctx.db.insert("invites", {
-              keyring: this.keyring._id,
-              invite: put.invite,
-              ...beside.minted,
-              state: "open",
+        case "stage": {
+          const state = put.keyed ? ("keyed" as const) : ("staged" as const);
+          const read = this.#stagings.get(put.key);
+          const held = read === undefined ? await this.#staging(put.key) : read;
+          if (held !== null) await ctx.db.patch("stagings", held._id, { state, fold: put.fold });
+          else if (beside.stager !== undefined)
+            await ctx.db.insert("stagings", {
+              keyring,
+              key: put.key,
+              ...beside.stager,
+              state,
               fold: put.fold,
             });
-          else throw new EmbeddedInvariantError(`an invite ${put.invite} no entry minted`);
+          else throw new EmbeddedInvariantError(`a staging of ${put.key} no device made`);
           break;
         }
-        case "stage":
-          await this.stage(ctx, put.stage, beside.stager);
-          ended ||= put.stage.state !== "live" && put.stage.state !== "keyed";
-          break;
       }
     }
-    for (const at of out) {
-      const held = await this.#node(at);
-      if (held !== null) await ctx.db.delete("nodes", held._id);
-    }
-    return ended;
+  }
+
+  /** {@link Anchored} */
+  moved(invite: string): void {
+    this.#invites.delete(invite);
   }
 
   /** docs/spec/sync/keys.yaml, Staged */
-  async file(id: Uint8Array, wraps: readonly Wrapped[]): Promise<Stage> {
-    const head = this.#head;
-    if (head === undefined) throw refused(`a staging in keyring ${this.keyring.root} with no root`);
-    const answer = await this.#call((out) => {
-      out.byte(CALL.file);
-      out.raw(new Uint8Array(head));
-      out.raw(id);
-      Audience.#wraps(out, wraps);
-    });
-    return Audience.#staged(answer);
-  }
-
-  /** docs/spec/sync/keys.yaml, Staged */
-  async stage(ctx: MutationCtx, stage: Stage, stager: Stager | undefined): Promise<void> {
-    const held = await Staged.held(this.ctx.db, this.keyring._id, stage.key);
-    if (held !== null) await ctx.db.patch("stagings", held._id, stage);
-    else if (stager !== undefined)
-      await ctx.db.insert("stagings", { keyring: this.keyring._id, ...stager, ...stage });
-    else throw new EmbeddedInvariantError(`a staging of ${stage.key} no device made`);
+  async file(ctx: MutationCtx, claim: Claimed): Promise<Claimed | null> {
+    const at = `${claim.key}${claim.member}`;
+    const read = this.#claims.get(at);
+    const held =
+      read === undefined
+        ? await Staged.wrap(ctx.db, this.keyring._id, claim.key, claim.member)
+        : read;
+    if (held !== null) return held;
+    await ctx.db.insert("wraps", { keyring: this.keyring._id, ...claim });
+    this.#claims.set(at, claim);
+    return null;
   }
 
   /** {@link Anchored} */
@@ -182,7 +201,7 @@ export class Audience {
     const head = this.#head;
     const account = Hex.decode(member);
     if (head === undefined || account?.length !== 32) return undefined;
-    const answer = await this.#call((out) => {
+    const answer = await this.#answered((out) => {
       out.byte(CALL.stands);
       out.raw(new Uint8Array(head));
       out.raw(account);
@@ -200,7 +219,7 @@ export class Audience {
     const head = this.#head;
     const entry = Hex.decode(invite);
     if (head === undefined || entry?.length !== 32) return false;
-    const answer = await this.#call((out) => {
+    const answer = await this.#answered((out) => {
       out.byte(CALL.live);
       out.raw(new Uint8Array(head));
       out.raw(entry);
@@ -209,19 +228,20 @@ export class Audience {
   }
 
   /** {@link Anchored} */
-  async tenures(ctx: MutationCtx, entry: ArrayBuffer, at: number): Promise<void> {
-    const open = await ctx.db
-      .query("tenures")
-      .withIndex("by_keyring_and_until", (q) =>
-        q.eq("keyring", this.keyring._id).eq("until", undefined),
-      )
-      .collect();
-    const answer = await this.#call((out) => {
+  async tenures(
+    ctx: MutationCtx,
+    { op }: { readonly op: Op },
+    entry: ArrayBuffer,
+    at: number,
+  ): Promise<void> {
+    const open = await this.#open(op);
+    const answer = await this.#answered((out) => {
       out.byte(CALL.account);
       out.bytes(new Uint8Array(entry));
       out.u64(BigInt(at));
-      out.count(open.length);
-      for (const { device, from } of open) Audience.#tenure(out, device, from, undefined);
+      Audience.#list(out, open, ({ device, from }) =>
+        Audience.#tenure(out, device, from, undefined),
+      );
     });
     for (const _ of Array.from({ length: answer.count() })) {
       const device = Hex.encode(answer.take(32));
@@ -229,34 +249,66 @@ export class Audience {
       const until = answer.u64();
       const held = open.find((each) => each.device === device && each.from === from);
       if (until === OPEN)
-        await ctx.db.insert("tenures", { keyring: this.keyring._id, device, from });
+        await ctx.db.insert("tenures", { account: this.keyring.root, device, from });
       else if (held !== undefined)
         await ctx.db.patch("tenures", held._id, { until: Number(until) });
     }
   }
 
-  async #call(write: (out: Bytes) => void): Promise<Reader> {
-    const lent: Array<{ readonly of: Uint8Array; readonly rows: readonly Uint8Array[] }> = [];
+  /** {@link Anchored} */
+  async #open(op: Op): Promise<ReadonlyArray<Doc<"tenures">>> {
+    const account = this.keyring.root;
+    if (op.op === "reset")
+      return await this.ctx.db
+        .query("tenures")
+        .withIndex("by_account_and_until", (q) => q.eq("account", account).eq("until", undefined))
+        .collect();
+    if (op.op !== "remove" || op.member.kind !== "device") return [];
+    const device = Hex.encode(op.member.key);
+    const newest = await this.ctx.db
+      .query("tenures")
+      .withIndex("by_account_and_device_and_from", (q) =>
+        q.eq("account", account).eq("device", device),
+      )
+      .order("desc")
+      .take(1);
+    return newest.filter(({ until }) => until === undefined);
+  }
+
+  /** {@link Paged} */
+  async #call(write: (out: Bytes) => void): Promise<readonly [tag: number, answer: Reader]> {
+    const instance = Audience.#instance();
+    let opening: ((out: Bytes) => void) | undefined = write;
+    let lent: ReadonlyArray<{ readonly of: Uint8Array; readonly rows: readonly Uint8Array[] }> = [];
     for (;;) {
       const answer = new Reader(
         Audience.#served(
+          instance,
           Bytes.encode((out) => {
-            write(out);
-            out.count(lent.length);
-            for (const { of, rows } of lent) {
+            out.bool(opening !== undefined);
+            opening?.(out);
+            Audience.#list(out, lent, ({ of, rows }) => {
               out.raw(of);
-              out.count(rows.length);
-              for (const row of rows) out.bytes(row);
-            }
+              Audience.#list(out, rows, (row) => out.bytes(row));
+            });
           }),
         ),
       );
-      const tag = answer.tag(7);
-      if (tag === REFUSED) Audience.#refuse(answer);
-      if (tag !== ASKS) return answer;
+      opening = undefined;
+      const tag = answer.tag(6);
+      if (tag !== ASKS) {
+        Audience.#kept = instance;
+        return [tag, answer];
+      }
       const asks = answer.list(() => this.#ask(answer));
-      lent.push(...(await Promise.all(asks.map(async (read) => await read()))));
+      lent = await Promise.all(asks.map(async (read) => await read()));
     }
+  }
+
+  async #answered(write: (out: Bytes) => void): Promise<Reader> {
+    const [tag, answer] = await this.#call(write);
+    if (tag === REFUSED) throw Audience.#refusal(answer);
+    return answer;
   }
 
   /** {@link Paged} */
@@ -269,13 +321,19 @@ export class Audience {
   }
 
   #read(of: Reader): () => Promise<ArrayBuffer[]> {
-    const tag = of.tag(17);
+    const tag = of.tag(21);
     const hex = (length: number) => Hex.encode(of.take(length));
     const db = this.ctx.db;
     const keyring = this.keyring._id;
     const one = (row: ArrayBuffer | undefined) => (row === undefined ? [] : [row]);
-    const folds = (rows: ReadonlyArray<{ fold: ArrayBuffer }>) => rows.map(({ fold }) => fold);
     const marked = (row: unknown) => (row === null ? [] : [new Uint8Array([1]).buffer]);
+    const within = async (
+      log: Promise<Doc<"keyrings"> | null>,
+      read: (held: Id<"keyrings">) => Promise<ArrayBuffer[]>,
+    ) => {
+      const held = await log;
+      return held === null ? [] : await read(held._id);
+    };
     switch (tag) {
       case 0: {
         const member = hex(32);
@@ -283,45 +341,44 @@ export class Audience {
       }
       case 1: {
         const at = of.u32();
-        return async () => one((await this.#node(at))?.fold);
+        return async () => one((await this.#node(keyring, at))?.fold);
       }
-      case 2:
-      case 3: {
+      case 2: {
         const account = hex(32);
         const device = hex(32);
-        const rests = tag === 2 ? of.u32() : undefined;
-        return async () =>
-          folds(
-            await db
-              .query("nodes")
-              .withIndex("by_keyring_and_signer", (q) => {
-                const signer = q
-                  .eq("keyring", keyring)
-                  .eq("account", account)
-                  .eq("device", device)
-                  .eq("alive", true);
-                return rests === undefined ? signer : signer.eq("rests", rests);
-              })
-              .collect(),
-          );
+        const rests = of.u32();
+        return async () => {
+          const newest = await db
+            .query("nodes")
+            .withIndex("by_keyring_and_signer", (q) =>
+              q
+                .eq("keyring", keyring)
+                .eq("account", account)
+                .eq("device", device)
+                .eq("rests", rests),
+            )
+            .order("desc")
+            .first();
+          return one(newest?.fold);
+        };
+      }
+      case 3: {
+        const account = hex(32);
+        return async () => {
+          const node = await db
+            .query("nodes")
+            .withIndex("by_keyring_and_signer", (q) =>
+              q.eq("keyring", keyring).eq("account", account),
+            )
+            .first();
+          return one(node?.fold);
+        };
       }
       case 4: {
-        const rests = of.u32();
-        return async () =>
-          folds(
-            await db
-              .query("nodes")
-              .withIndex("by_keyring_and_rests", (q) =>
-                q.eq("keyring", keyring).eq("rests", rests).eq("alive", true),
-              )
-              .collect(),
-          );
-      }
-      case 5: {
         const invite = hex(32);
         return async () => one((await this.#invite(invite))?.fold);
       }
-      case 6: {
+      case 5: {
         const key = hex(16);
         return async () =>
           marked(
@@ -331,7 +388,7 @@ export class Audience {
               .first(),
           );
       }
-      case 7: {
+      case 6: {
         const name = hex(32);
         return async () =>
           marked(
@@ -341,103 +398,137 @@ export class Audience {
               .first(),
           );
       }
-      case 8: {
+      case 7: {
         const account = hex(32);
         const length = of.u32();
-        return async () => {
-          const log = await this.#account(account);
-          return one(
-            log === null ? undefined : (await Audience.entry(db, log._id, length - 1))?.bytes,
+        return () =>
+          within(this.account(account), async (log) =>
+            one((await this.#at(log, length - 1))?.bytes),
           );
-        };
       }
-      case 9: {
+      case 8: {
         const account = hex(32);
         const device = hex(32);
         const length = of.u32();
         return async () => {
-          const log = await this.#account(account);
-          if (log === null) return [];
           const held = await db
             .query("tenures")
-            .withIndex("by_keyring_and_device_and_from", (q) =>
-              q.eq("keyring", log._id).eq("device", device).lt("from", length),
+            .withIndex("by_account_and_device_and_from", (q) =>
+              q.eq("account", account).eq("device", device).lt("from", length),
             )
             .order("desc")
-            .first();
-          return held === null ? [] : [Audience.#held(held)];
+            .take(1);
+          return held.map((tenure) => Audience.#tenured(tenure));
+        };
+      }
+      case 9: {
+        const account = hex(32);
+        const after = of.u32();
+        const before = of.u32();
+        return async () => {
+          const closed = await db
+            .query("tenures")
+            .withIndex("by_account_and_until", (q) =>
+              q.eq("account", account).gte("until", after).lt("until", before),
+            )
+            .take(1);
+          return closed.map((tenure) => Audience.#tenured(tenure));
         };
       }
       case 10: {
         const account = hex(32);
-        const after = of.u32();
-        const before = of.u32();
-        return async () => {
-          const log = await this.#account(account);
-          if (log === null) return [];
-          const closed = await db
-            .query("tenures")
-            .withIndex("by_keyring_and_until", (q) =>
-              q.eq("keyring", log._id).gte("until", after).lt("until", before),
-            )
-            .collect();
-          return closed.map((held) => Audience.#held(held));
-        };
+        const length = of.u32();
+        return () =>
+          within(this.account(account), async (log) => one(await this.#recipient(log, length)));
       }
       case 11: {
-        const account = hex(32);
         const length = of.u32();
-        return async () => {
-          const log = await this.#account(account);
-          return log === null ? [] : one(await this.#recipient(log._id, length));
-        };
+        return () =>
+          within(this.#succeeded(), async (old) => one((await this.#at(old, length - 1))?.bytes));
       }
       case 12: {
-        const length = of.u32();
-        return async () => {
-          const old = await this.#succeeded();
-          return one(
-            old === null ? undefined : (await Audience.entry(db, old._id, length - 1))?.bytes,
-          );
-        };
-      }
-      case 13: {
         const after = of.u32();
         const before = of.u32();
-        return async () => {
-          const old = await this.#succeeded();
-          if (old === null) return [];
-          const removes = await db
-            .query("entries")
-            .withIndex("by_keyring_and_removed_and_at", (q) =>
-              q
-                .eq("keyring", old._id)
-                .eq("removed", true)
-                .gte("at", after)
-                .lt("at", before - 1),
-            )
-            .collect();
-          return removes.map(({ bytes }) => bytes);
-        };
-      }
-      case 14:
-        return async () =>
-          folds(
-            await db
-              .query("stagings")
-              .withIndex("by_keyring_and_state_and_device", (q) =>
-                q.eq("keyring", keyring).eq("state", "live"),
+        return () =>
+          within(this.#succeeded(), async (old) => {
+            const removes = await db
+              .query("entries")
+              .withIndex("by_keyring_and_removed_and_at", (q) =>
+                q
+                  .eq("keyring", old)
+                  .eq("removed", true)
+                  .gte("at", after)
+                  .lt("at", before - 1),
               )
-              .collect(),
-          );
-      case 15: {
-        const key = hex(16);
-        return async () => one((await Staged.held(db, keyring, key))?.fold);
+              .collect();
+            return removes.map(({ bytes }) => bytes);
+          });
       }
-      default: {
+      case 13: {
+        const key = hex(16);
+        return async () => one((await this.#staging(key))?.fold);
+      }
+      case 14: {
         const key = hex(16);
         const member = hex(32);
-        return async () => one((await Staged.wrap(db, keyring, key, member))?.recipient);
+        return async () => {
+          const row = await Staged.wrap(db, keyring, key, member);
+          this.#claims.set(`${key}${member}`, row);
+          if (row === null) return [];
+          return [stored(Bytes.encode((out) => Audience.#claim(out, row)))];
+        };
+      }
+      case 15: {
+        const account = hex(32);
+        const place = of.u32();
+        return async () => one((await this.#fell(keyring, account, place))?.fold);
+      }
+      case 16: {
+        const member = hex(32);
+        const before = of.u32();
+        return () =>
+          within(this.#succeeded(), async (old) => {
+            const word = await db
+              .query("entries")
+              .withIndex("by_keyring_and_member_and_at", (q) =>
+                q.eq("keyring", old).eq("member", member).lt("at", before),
+              )
+              .order("desc")
+              .first();
+            return one(word?.fold);
+          });
+      }
+      case 17: {
+        const account = hex(32);
+        const from = of.u32();
+        return () =>
+          within(this.#succeeded(), async (old) => {
+            const past = await db
+              .query("entries")
+              .withIndex("by_keyring_and_account_and_at", (q) =>
+                q.eq("keyring", old).eq("account", account).gte("at", from),
+              )
+              .first();
+            return one(past?.bytes);
+          });
+      }
+      case 18: {
+        const at = of.u32();
+        return () =>
+          within(this.#succeeded(), async (old) => one((await this.#node(old, at))?.fold));
+      }
+      case 19: {
+        const account = hex(32);
+        const place = of.u32();
+        return () =>
+          within(this.#succeeded(), async (old) =>
+            one((await this.#fell(old, account, place))?.fold),
+          );
+      }
+      default: {
+        const length = of.u32();
+        return () =>
+          within(this.#succeeded(), async (old) => one((await this.#at(old, length - 1))?.fold));
       }
     }
   }
@@ -463,22 +554,29 @@ export class Audience {
       .unique();
   }
 
-  async #account(root: string): Promise<Doc<"keyrings"> | null> {
-    const held = this.#accounts.get(root);
-    if (held !== undefined) return held;
-    const log = await Audience.log(this.ctx.db, root);
+  /** {@link Paged} */
+  account(root: string): Promise<Doc<"keyrings"> | null> {
+    const log = this.#accounts.get(root) ?? Audience.log(this.ctx.db, root);
     this.#accounts.set(root, log);
     return log;
   }
 
+  /** {@link Paged} */
+  #at(keyring: Id<"keyrings">, at: number): Promise<Doc<"entries"> | null> {
+    const place = `${keyring} ${at}`;
+    const entry = this.#entries.get(place) ?? Audience.entry(this.ctx.db, keyring, at);
+    this.#entries.set(place, entry);
+    return entry;
+  }
+
   async #succeeded(): Promise<Doc<"keyrings"> | null> {
     const { succeeds } = this.keyring;
-    return succeeds === undefined ? null : await this.#account(succeeds);
+    return succeeds === undefined ? null : await this.account(succeeds);
   }
 
   /** docs/spec/sync/keys.yaml, Recipient */
   async #recipient(keyring: Id<"keyrings">, length: number): Promise<ArrayBuffer | undefined> {
-    const tip = await Audience.entry(this.ctx.db, keyring, length - 1);
+    const tip = await this.#at(keyring, length - 1);
     if (tip === null || tip.generations === 0) return undefined;
     const keyed = await this.ctx.db
       .query("entries")
@@ -486,80 +584,122 @@ export class Audience {
         q.eq("keyring", keyring).eq("generations", tip.generations),
       )
       .first();
-    const name = keyed?.name === undefined ? undefined : Hex.decode(keyed.name);
-    return name === undefined ? undefined : stored(name);
+    const name = Hex.decode(keyed?.name ?? "");
+    return name?.length === 32 ? stored(name) : undefined;
   }
 
-  #standing(member: string): Promise<Doc<"standings"> | null> {
-    return this.ctx.db
+  async #standing(member: string): Promise<Doc<"standings"> | null> {
+    const row = await this.ctx.db
       .query("standings")
       .withIndex("by_keyring_and_member", (q) =>
         q.eq("keyring", this.keyring._id).eq("member", member),
       )
       .unique();
+    this.#standings.set(member, row);
+    return row;
   }
 
   async #member(ctx: MutationCtx, member: string, fold: ArrayBuffer): Promise<void> {
-    const held = await this.#standing(member);
+    const read = this.#standings.get(member);
+    const held = read === undefined ? await this.#standing(member) : read;
     if (held === null)
       await ctx.db.insert("standings", { keyring: this.keyring._id, member, fold });
     else await ctx.db.patch("standings", held._id, { fold });
   }
 
-  #node(at: number): Promise<Doc<"nodes"> | null> {
+  #node(keyring: Id<"keyrings">, at: number): Promise<Doc<"nodes"> | null> {
     return this.ctx.db
       .query("nodes")
-      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", this.keyring._id).eq("at", at))
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring).eq("at", at))
       .unique();
   }
 
-  #invite(invite: string): Promise<Doc<"invites"> | null> {
+  /** {@link Anchored} */
+  #fell(keyring: Id<"keyrings">, account: string, place: number): Promise<Doc<"falls"> | null> {
     return this.ctx.db
+      .query("falls")
+      .withIndex("by_keyring_and_account_and_place", (q) =>
+        q.eq("keyring", keyring).eq("account", account).gt("place", place),
+      )
+      .first();
+  }
+
+  async #invite(invite: string): Promise<Doc<"invites"> | null> {
+    const row = await this.ctx.db
       .query("invites")
       .withIndex("by_keyring_and_invite", (q) =>
         q.eq("keyring", this.keyring._id).eq("invite", invite),
       )
       .unique();
+    this.#invites.set(invite, row);
+    return row;
   }
 
-  static #put(this: void, answer: Reader): Put {
-    switch (answer.tag(4)) {
+  async #staging(key: string): Promise<Doc<"stagings"> | null> {
+    const row = await Staged.held(this.ctx.db, this.keyring._id, key);
+    this.#stagings.set(key, row);
+    return row;
+  }
+
+  static #put(this: void, answer: Reader, puts: Put[], logged: Logged[]): void {
+    const hex = () => Hex.encode(answer.take(32));
+    const optional = () => (answer.bool() ? hex() : undefined);
+    switch (answer.tag(6)) {
       case 0: {
-        const member = Hex.encode(answer.take(32));
-        return { kind: "member", member, fold: stored(answer.bytes()) };
+        const member = hex();
+        puts.push({ kind: "member", member, fold: stored(answer.bytes()) });
+        break;
       }
       case 1: {
         const at = answer.u32();
-        const account = Hex.encode(answer.take(32));
-        const device = Hex.encode(answer.take(32));
+        const account = hex();
+        const device = hex();
         const rests = answer.u32();
-        const alive = answer.bool();
         const fold = stored(answer.bytes());
-        return { kind: "node", node: { at, account, device, rests, alive, fold } };
+        puts.push({ kind: "node", row: { at, account, device, rests, fold } });
+        break;
       }
       case 2: {
-        const invite = Hex.encode(answer.take(32));
-        return { kind: "invite", invite, fold: stored(answer.bytes()) };
+        const invite = hex();
+        puts.push({ kind: "invite", invite, fold: stored(answer.bytes()) });
+        break;
       }
-      default:
-        return { kind: "stage", stage: Audience.#staged(answer) };
+      case 3: {
+        const fold = stored(answer.bytes());
+        const key = Hex.encode(answer.take(16));
+        answer.u32();
+        answer.u32();
+        puts.push({ kind: "stage", key, keyed: answer.bool(), fold });
+        break;
+      }
+      case 4: {
+        const account = hex();
+        const place = answer.u32();
+        puts.push({ kind: "fall", row: { account, place, fold: stored(answer.bytes()) } });
+        break;
+      }
+      default: {
+        answer.u32();
+        const account = hex();
+        const member = optional();
+        const name = optional();
+        logged.push({ account, member, name, fold: stored(answer.bytes()) });
+      }
     }
   }
 
-  static #staged(this: void, answer: Reader): Stage {
-    const fold = stored(answer.bytes());
-    const state = STATES[answer.byte()];
-    if (state === undefined) return answer.refuse("a staging's state");
-    const key = Hex.encode(new Uint8Array(fold, 0, 16));
-    return { key, state, staged: answer.u32(), fold };
+  /** docs/spec/sync/keys.yaml, Staged */
+  static #claim(this: void, out: Bytes, claim: Claimed): void {
+    const member = Hex.decode(claim.member);
+    if (member?.length !== 32) throw refused("a claim's member is not 32 bytes");
+    out.byte(TAGS[claim.kind]);
+    out.raw(member);
+    if ("recipient" in claim) out.raw(new Uint8Array(claim.recipient));
   }
 
-  static #wraps(this: void, out: Bytes, wraps: readonly Wrapped[]): void {
-    out.count(wraps.length);
-    for (const [member, recipient] of wraps) {
-      out.raw(member);
-      out.raw(recipient);
-    }
+  static #list<T>(this: void, out: Bytes, items: readonly T[], write: (item: T) => void): void {
+    out.count(items.length);
+    for (const item of items) write(item);
   }
 
   static #tenure(
@@ -576,31 +716,35 @@ export class Audience {
     out.u64(until === undefined ? OPEN : BigInt(until));
   }
 
-  static #held(this: void, { device, from, until }: Doc<"tenures">): ArrayBuffer {
+  static #tenured(this: void, { device, from, until }: Doc<"tenures">): ArrayBuffer {
     return stored(Bytes.encode((out) => Audience.#tenure(out, device, from, until)));
   }
 
-  static #refuse(this: void, answer: Reader): never {
+  static #refusal(this: void, answer: Reader): Refusal {
     switch (answer.tag(4)) {
       case 0: {
         const account = Hex.encode(answer.take(32));
-        throw refused(
+        return refused(
           `an entry anchored where account ${account} holds no entry ${answer.u32()} of that digest`,
         );
       }
       case 1:
-        throw unsuited(`an entry of suite ${answer.u32()} this version does not read.`);
+        return unsuited(`an entry of suite ${answer.u32()} this version does not read.`);
       case 2:
-        throw refused("a key whose staging does not wrap every member");
+        return refused("a key whose staging does not wrap every member");
       default:
-        throw refused(answer.str());
+        return refused(answer.str());
     }
   }
 
-  static #served(this: void, request: Uint8Array): Uint8Array {
+  static #instance(this: void): WebAssembly.Instance {
     Audience.#compiled ??= new WebAssembly.Module(unbase64(encoded));
     const instance = Audience.#kept ?? new WebAssembly.Instance(Audience.#compiled);
     Audience.#kept = undefined;
+    return instance;
+  }
+
+  static #served(this: void, instance: WebAssembly.Instance, request: Uint8Array): Uint8Array {
     const { memory, room, call } = instance.exports;
     if (
       !(memory instanceof WebAssembly.Memory) ||
@@ -612,11 +756,12 @@ export class Audience {
     new Uint8Array(memory.buffer, at, request.length).set(request);
     const from = Number(call());
     const length = new DataView(memory.buffer).getUint32(from, true);
-    const answer = new Uint8Array(memory.buffer, from + 4, length).slice();
-    Audience.#kept = instance;
-    return answer;
+    return new Uint8Array(memory.buffer, from + 4, length).slice();
   }
 }
+
+/** {@link Paged} */
+type Refusal = ReturnType<typeof refused> | ReturnType<typeof unsuited>;
 
 function refused(message: string) {
   return hostedError("EMBEDDED_INVALID_ARGUMENT", message);

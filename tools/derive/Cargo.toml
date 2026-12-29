@@ -13,6 +13,7 @@ endpoint = { workspace = true }
 pack = { workspace = true }
 remote = { workspace = true }
 runtime = { workspace = true, features = ["compile"] }
+seal = { workspace = true, features = ["component"] }
 sequence = { workspace = true }
 storage = { workspace = true, features = ["counters"] }
 value = { workspace = true }

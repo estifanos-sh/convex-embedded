@@ -43,7 +43,7 @@ import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Published, Requested } from "../../../../docs/spec/sync/seal.yaml";
 import type { Validated } from "../../../../docs/spec/sync/reset.md";
 import { recipientValidator } from "./keyring";
-import { stagingStateValidator } from "./staged";
+import { stagingStateValidator, unwrappedValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
 
 /** docs/spec/fields/sealed.yaml, Named */
@@ -436,7 +436,6 @@ export default defineSchema({
       v.object({ kind: v.literal("reaped") }),
     ),
     succeeds: v.optional(v.string()),
-    members: v.optional(v.number()),
   })
     .index("by_root", ["root"])
     .index("by_row", ["row"])
@@ -455,13 +454,17 @@ export default defineSchema({
     removals: v.number(),
     member: v.optional(v.string()),
     removed: v.optional(v.literal(true)),
-    sealer: v.optional(v.literal(true)),
     key: v.optional(v.string()),
     /** docs/spec/sync/keys.yaml, Recipient */
     name: v.optional(v.string()),
+    /** docs/spec/sync/keys.yaml, Anchored */
+    account: v.optional(v.string()),
+    /** docs/spec/sync/keys.yaml, Succeeded */
+    fold: v.optional(v.bytes()),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
+    .index("by_keyring_and_account_and_at", ["keyring", "account", "at"])
     .index("by_keyring_and_key", ["keyring", "key"])
     .index("by_keyring_and_name", ["keyring", "name"])
     .index("by_keyring_and_generations", ["keyring", "generations", "at"])
@@ -479,28 +482,32 @@ export default defineSchema({
     account: v.string(),
     device: v.string(),
     rests: v.number(),
-    alive: v.boolean(),
     fold: v.bytes(),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
-    .index("by_keyring_and_signer", ["keyring", "account", "device", "alive", "rests"])
-    .index("by_keyring_and_rests", ["keyring", "rests", "alive"]),
+    .index("by_keyring_and_signer", ["keyring", "account", "device", "rests", "at"]),
+  /** docs/spec/sync/keys.yaml, Anchored */
+  falls: defineTable({
+    keyring: v.id("keyrings"),
+    account: v.string(),
+    place: v.number(),
+    fold: v.bytes(),
+  }).index("by_keyring_and_account_and_place", ["keyring", "account", "place"]),
   /** docs/spec/sync/keys.yaml, Anchored */
   tenures: defineTable({
-    keyring: v.id("keyrings"),
+    account: v.string(),
     device: v.string(),
     from: v.number(),
     until: v.optional(v.number()),
   })
-    .index("by_keyring_and_device_and_from", ["keyring", "device", "from"])
-    .index("by_keyring_and_until", ["keyring", "until"]),
+    .index("by_account_and_device_and_from", ["account", "device", "from"])
+    .index("by_account_and_until", ["account", "until"]),
   /** {@link Staged}, {@link Sealer} */
   stagings: defineTable({
     keyring: v.id("keyrings"),
     key: v.string(),
     device: v.string(),
     account: v.string(),
-    staged: v.number(),
     state: stagingStateValidator(),
     fold: v.bytes(),
   })
@@ -522,12 +529,22 @@ export default defineSchema({
     .index("by_keyring_and_joined", ["keyring", "joined"])
     .index("by_member_and_joined", ["member", "joined"]),
   /** {@link Retained} */
-  wraps: defineTable({
-    keyring: v.id("keyrings"),
-    key: v.string(),
-    ...recipientValidator().fields,
-    bytes: v.bytes(),
-  }).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
+  wraps: defineTable(
+    v.union(
+      v.object({
+        keyring: v.id("keyrings"),
+        key: v.string(),
+        ...recipientValidator().fields,
+        bytes: v.bytes(),
+      }),
+      v.object({
+        keyring: v.id("keyrings"),
+        key: v.string(),
+        member: v.string(),
+        kind: unwrappedValidator(),
+      }),
+    ),
+  ).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
   /** {@link Invited} */
   invites: defineTable({
     keyring: v.id("keyrings"),

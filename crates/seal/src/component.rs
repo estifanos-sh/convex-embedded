@@ -106,6 +106,10 @@ fn length_of(input: &mut Reader<'_>) -> Result<u32, Unread> {
     input.u32()
 }
 
+fn fall_row(at: u32) -> Vec<u8> {
+    encoded(&mut |out| out.u32(at))
+}
+
 /// docs/spec/sync/keys.yaml, Anchored, Succeeded
 fn entry_row(admitted: u32, word: Option<(bool, u32)>) -> Vec<u8> {
     encoded(&mut |out| {
@@ -446,6 +450,58 @@ fn decode_staging(input: &mut Reader<'_>) -> Result<([u8; KEY_ID], Stage, bool),
     Ok((id, stage, input.bool()?))
 }
 
+/// docs/spec/sync/contracts.yaml, Stored
+#[must_use]
+pub fn samples() -> Vec<(&'static str, Vec<u8>)> {
+    let head = |name: Name| {
+        let succeeds = Succession {
+            root: [4; 32],
+            length: 5,
+            tip: [6; 32],
+            successions: 7,
+            generations: 8,
+        };
+        let head = Head {
+            name,
+            creator: [1; 32],
+            root: [2; 32],
+            tip: [3; 32],
+            length: 9,
+            generations: 10,
+            suite: 11,
+            admitted: 12,
+            shaken: 13,
+            removed: Some(14),
+            succeeds: Some(succeeds),
+            reappended: 15,
+        };
+        encoded(&mut |out| head.encode(out))
+    };
+    let stage = Stage { base: 1, claims: 2 };
+    let mut samples = vec![
+        (
+            "keyrings.fold",
+            head(Name::Row {
+                table: "issues".to_owned(),
+                row: "issue".to_owned(),
+                keyed: true,
+            }),
+        ),
+        (
+            "keyrings.fold",
+            head(Name::Account {
+                user: "user".to_owned(),
+            }),
+        ),
+        ("falls.fold", fall_row(3)),
+        ("entries.fold", entry_row(4, Some((true, 5)))),
+        ("entries.fold", entry_row(6, None)),
+        ("stagings.fold", staging(&[7; KEY_ID], stage, true)),
+    ];
+    samples.extend(crate::audience::samples());
+    samples
+}
+
 pub(crate) fn encoded(write: &mut dyn FnMut(&mut Writer)) -> Vec<u8> {
     let mut out = Writer::new();
     write(&mut out);
@@ -677,7 +733,7 @@ fn judged(
         put.extend(moves.fallen().iter().map(|(account, place)| Put::Fall {
             account: *account,
             place: *place,
-            row: encoded(&mut |out| out.u32(at)),
+            row: fall_row(at),
         }));
         put.extend(moves.written(at));
         let account = *moves.signer();
