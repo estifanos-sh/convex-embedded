@@ -35,11 +35,17 @@ they match the installed version.
 1. Find what already does it: search the area (`rg`, `fallow dupes --near <path>`,
    `fallow inspect --file <path>`), then reuse or extend that primitive or receiver. Write new code
    only when nothing fits.
-2. Read the code your task names and the spec rule it cites. A change that adds or changes a
-   protocol message, a durable row, or a state or wait that two processes share is designed first,
-   modelled second and coded last (owner, 2026-12-23): one page comparing designs by their states,
-   messages, disclosure, cost and what they delete; then a Lean model that proves the properties
-   and reproduces the failures it replaces (`spike-method`, Model in Lean first); then the change.
+2. Read the code your task names and the spec rule it cites. Attack the rules before you build to
+   them (owner, 2026-12-29): a redesign first lists every rule it is held to, and deletes or
+   restates each one that does not follow from a principle or that says how today's code works
+   instead of what a user or peer can observe. A new fault names the rule that allowed it, or the
+   rule that is missing. A design that misses its budget names the rules that cost the points. A
+   rule that prevents a loss, a disclosure or a wrong answer keeps that behaviour, restated. A
+   change that adds or changes a protocol message, a durable row, or a state or wait that two
+   processes share is designed first, modelled second and coded last (owner, 2026-12-23): one page
+   comparing designs by their states, messages, disclosure, cost and what they delete; then a Lean
+   model that proves the properties and reproduces the failures it replaces (`spike-method`, Model
+   in Lean first); then the change.
    A review finding that names a state the model lacks goes back to the model, never to a patch.
    Four rounds of review are the most one piece of work gets, counted across every renamed branch
    (owner, 2026-12-23): a fourth that finds a fault means the core design is wrong, so the work
