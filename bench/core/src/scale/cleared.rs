@@ -21,6 +21,10 @@
 //! a write sealed under a sender record the device has just drawn settles once the deployment
 //! answered all it was asked, the frames of a round handed to one turn and no further input
 //! following. One `gate` line.
+//!
+//! The `reached` gate (docs/spec/runtime/dispatch.yaml, Readers): one local write that none of W
+//! watches reads, each shown the deployment's copy and learned, examines none of them, at W = 10
+//! and 100. One `gate` line.
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState, Sourced, TickEvent};
 use std::cell::RefCell;
@@ -785,6 +789,59 @@ fn sender(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     Ok(settlements(&settle(&mut driven, &mut socket)?))
 }
 
+/// The watches one local write that none reads examines, on a device holding `idle` watches of the
+/// lists of spaces, each a query of its own.
+fn examined(pack: &str, program: &str, dir: &Path, idle: u32) -> Result<u64, String> {
+    let (mut driven, mut socket, provider) = signing(pack, (program, "notes"), dir)?;
+    settle(&mut driven, &mut socket)?;
+    let watches = (1..=idle)
+        .map(|watch| {
+            let listed = Value::Object(Object::from([(
+                "paginationOpts",
+                Value::Object(Object::from([
+                    ("numItems", Value::Float64(f64::from(watch))),
+                    ("cursor", Value::Null),
+                ])),
+            )]));
+            CoreInput::Watch {
+                watch,
+                provider,
+                request: request(CallKind::Query, "spaces:list", &listed),
+                hosted: true,
+            }
+        })
+        .collect();
+    driven.drive(watches)?;
+    settle(&mut driven, &mut socket)?;
+    if let Some(watch) = (1..=idle).find(|watch| {
+        shows(&driven, 0, *watch)
+            .pop()
+            .is_none_or(|shown| shown != "page")
+    }) {
+        return Err(format!("watch {watch} shows no page"));
+    }
+    let page = value::Minted {
+        table: "pages",
+        bits: [1; 16],
+    }
+    .text();
+    let typed = Value::Object(Object::from([
+        ("page", Value::String(page)),
+        ("body", Value::String(TYPED.into())),
+    ]));
+    let before = driven.core.examined();
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "local/comments:save", &typed),
+    }])?;
+    let answer = driven.settled(call);
+    if !matches!(answer, Some(CoreAnswer::Returned { .. })) {
+        return Err(format!("the write ended {answer:?}"));
+    }
+    Ok(driven.core.examined() - before)
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let [pack, bench, program, dir] = args else {
         eprintln!(
@@ -846,8 +903,19 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "settled": format!("{sealed:?}"),
         })
     );
+    let idle =
+        [10, 100].map(|idle| examined(pack, program, &dir.join(format!("idle-{idle}")), idle));
+    let quiet = idle.iter().all(|examined| matches!(examined, Ok(0)));
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "reached: a write no watch reads examines none",
+            "pass": quiet,
+            "examined": format!("{idle:?}"),
+        })
+    );
     let landed = swept([pack, bench], program, dir);
-    if pass && held && said && landed {
+    if pass && held && said && quiet && landed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

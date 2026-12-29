@@ -117,6 +117,7 @@ import Embedded.Unrecorded
 import Embedded.Copies.Cases
 import Embedded.Behind
 import Embedded.Watch
+import Embedded.Watches
 import Embedded.Accounts
 import Embedded.Joined
 import Embedded.Cells

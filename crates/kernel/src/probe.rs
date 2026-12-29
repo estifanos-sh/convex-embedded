@@ -343,6 +343,13 @@ impl Core {
         self.open.calls.ungranted()
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn examined(&self) -> u64 {
+        self.open.watches.examined
+    }
+
     /// docs/spec/sync/pages.yaml, Fingerprint
     #[cfg(feature = "counters")]
     #[must_use]

@@ -323,7 +323,7 @@ impl Readers {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn table(&self, table: &str) -> Option<&Filers> {
+    pub(super) fn table(&self, table: &str) -> Option<&Filers> {
         self.numbers
             .get(table)
             .and_then(|number| self.tables.get(*number))
