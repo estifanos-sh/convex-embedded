@@ -244,6 +244,45 @@ fn unpacked(pack: &str, other: &str, dir: &Path) -> Result<(bool, String), Strin
     ))
 }
 
+/// An action in flight, and a mutation waiting on rows only the deployment can map, when the core
+/// closes with no `Close` asked: how each was answered. The mutation's answer shows that an answer
+/// settled inside the close can be read.
+fn closed(pack: &str, dir: &Path) -> Result<(bool, String), String> {
+    let mut driven = Driven::apart(pack, &dir.join("closed"))?;
+    let pay = Object::from([
+        ("owner", Value::String("alice".into())),
+        ("salary", Value::Float64(1.0)),
+    ]);
+    let mut args = Object::from([
+        (
+            "secret",
+            Value::String("j570e1r70w3ge1r70w3ge1r70w3gekrr".into()),
+        ),
+        (
+            "vault",
+            Value::String("j570j289144gj289144gj289144gjvs8".into()),
+        ),
+        ("run", Value::String("closed".into())),
+    ]);
+    args.insert("pay", Value::Object(pay));
+    let mutation = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call: mutation,
+        request: request(CallKind::Mutation, "vaults:repay", &Value::Object(args)),
+    }])?;
+    let asleep = Object::from([("ms", Value::Float64(3_600_000.0))]);
+    let action = started(&mut driven, "local/linear:sleeper", asleep)?;
+    let at = super::device::now(driven.step + 1);
+    driven.core.close(at).map_err(|error| error.to_string())?;
+    driven.drive(Vec::new())?;
+    let waited = driven.settled(mutation);
+    let (ended, answer) = lost(&mut driven, action);
+    Ok((
+        waited.is_some() && ended && driven.settled(action).is_none(),
+        format!("mutation {waited:?}, action {answer}"),
+    ))
+}
+
 fn gate(gate: &str, (pass, found): (bool, String)) -> bool {
     println!(
         "gate {}",
@@ -272,7 +311,12 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     let [ended, held] = refused(without, whole, dir)
         .unwrap_or_else(|error| [(false, error.clone()), (false, error)]);
     let unpacked = unpacked(without, whole, dir).unwrap_or_else(|error| (false, error));
+    let closed = closed(without, dir).unwrap_or_else(|error| (false, error));
     let pass = [
+        (
+            "relaid: an action in flight is told where the core closes",
+            closed,
+        ),
         (
             "relaid: an action in flight ends where an install replaces its pack",
             replaced,

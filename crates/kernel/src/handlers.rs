@@ -637,14 +637,12 @@ impl Handlers {
         out
     }
 
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn end(self) -> (u64, Advanced) {
+    /// docs/spec/runtime/kernel.yaml, Awaited, Freed
+    pub(crate) fn end(&mut self, message: &str, ends: fn(Runner) -> bool) -> (u64, Advanced) {
         // docs/spec/storage/end.md, Unknown
-        let failure = fault(
-            "EMBEDDED_COMMIT_INDETERMINATE",
-            "An install ended the pack this action ran under; some of it may have committed.",
-        );
-        let settled = self.runs.into_values().map(|active| Settled {
+        let failure = fault("EMBEDDED_COMMIT_INDETERMINATE", message);
+        let ended = self.runs.extract_if(|_, active| ends(active.runner));
+        let settled = ended.map(|(_, active)| Settled {
             runner: active.runner,
             ran: Ran {
                 opened: active.state.kept.exposed,

@@ -7,7 +7,7 @@ use value::{Mono, Time, Wall};
 
 use crate::calls::CallId;
 use crate::client::{Caller, ClientState};
-use crate::handlers::Handlers;
+use crate::handlers::{Handlers, Runner};
 use crate::life::{Life, Stop};
 use crate::open::Open;
 use crate::turn::{Decided, Turn};
@@ -188,6 +188,14 @@ impl Core {
             self.lend(now, Open::closes);
         }
         self.lend(now, |open, turn| {
+            // docs/spec/runtime/kernel.yaml, Freed
+            open.handled(turn, |handlers, _| {
+                let message =
+                    "The core closed while this action ran; some of it may have committed.";
+                handlers
+                    .end(message, |runner| matches!(runner, Runner::Call(_)))
+                    .1
+            });
             open.client = ClientState::default();
             open.refuse_calls(turn);
             open.send_hosted(turn);

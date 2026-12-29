@@ -414,7 +414,11 @@ impl Open {
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Installed
     pub(crate) fn repack(&mut self, turn: &mut Turn<'_>, next: Option<Handlers>) {
-        if let Some((last, ended)) = self.handlers.take().map(Handlers::end) {
+        if let Some((last, ended)) = self.handlers.take().map(|mut handlers| {
+            let message =
+                "An install ended the pack this action ran under; some of it may have committed.";
+            handlers.end(message, |_| true)
+        }) {
             self.fetches.runs = last;
             self.absorb(turn, ended);
         }

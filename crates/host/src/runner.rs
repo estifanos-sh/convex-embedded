@@ -476,7 +476,12 @@ impl Runner {
             }
         };
         self.release();
-        let closed = match catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last))) {
+        let closed = match catch_unwind(AssertUnwindSafe(|| {
+            let closed = self.core.close(self.clock.last);
+            // docs/spec/runtime/kernel.yaml, Freed
+            self.turn();
+            closed
+        })) {
             Ok(closed) => closed.map_err(Failure::from),
             Err(_) => Err(panicked()),
         };
