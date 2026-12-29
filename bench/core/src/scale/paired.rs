@@ -1521,11 +1521,10 @@ fn space(
     pack: &str,
     program: &str,
     dir: &Path,
-    (entropy, queues): (u64, bool),
+    entropy: u64,
     wire: Option<streams::Wire>,
 ) -> Result<(World, Value, [Value; 2]), String> {
     let mut world = World::on(Socket::serving(program, "notes", entropy)?);
-    world.socket.queues = queues;
     world.wire = wire;
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());

@@ -376,7 +376,7 @@ fn shared(
     rooms: usize,
     late: bool,
 ) -> Result<(bool, String), String> {
-    let (mut world, first, _) = space(pack, program, dir, (1, false), Some(Wire::new()))?;
+    let (mut world, first, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
     let mut spaces = vec![first];
     for _ in 1..rooms {
         spaces.push(audience(&mut world, 0, true)?);
@@ -400,7 +400,7 @@ fn shared(
 /// Device 0 names by hand an audience no one holds, then one device 1 holds and never invited
 /// it to.
 fn stranger((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), String> {
-    let (mut world, _, _) = space(pack, program, dir, (1, false), Some(Wire::new()))?;
+    let (mut world, _, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
     list(&mut world, 0)?;
     list(&mut world, 1)?;
     let private = audience(&mut world, 1, false)?;

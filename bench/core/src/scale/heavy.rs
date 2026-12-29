@@ -19,7 +19,10 @@ const ROUNDS: usize = 1_000_000;
 /// The session [`Socket::read`] speaks for, no device core's.
 const READER: u32 = u32::MAX;
 
-/// Whether Convex's sync worker queues `effect`'s frame: a mutation or an action.
+/// Whether Convex's sync worker queues `effect`'s frame: a mutation or an action. It schedules a
+/// transition as it takes a query set change and only queues these
+/// (`crates/sync/src/worker.rs`), so of frames that arrive together it may read a new query before
+/// the commit of a write sent ahead of it.
 fn queued(effect: &CoreEffect) -> bool {
     let CoreEffect::Send { message, .. } = effect else {
         return false;
@@ -37,8 +40,8 @@ pub(super) struct Socket {
     /// The sockets cores dialed that the deployment opened.
     pub(super) connects: u32,
     pub(super) sent: BTreeMap<String, u64>,
-    /// The frames the core sent and the deployment answered, in order, kept only for a gate that
-    /// reads them.
+    /// The frames the core sent, in the order sent, and the frames the deployment answered, kept
+    /// only for a gate that reads them.
     pub(super) heard: Option<Vec<String>>,
     /// The session whose frames `heard` keeps; every session's when none.
     pub(super) hearing: Option<u32>,
@@ -58,11 +61,6 @@ pub(super) struct Socket {
     /// Convex's sync worker sends one when a query the commit invalidated reran before the
     /// mutation's own answer reached it.
     pub(super) early: bool,
-    /// Whether a round's mutations and actions are answered after its other frames, each in the
-    /// order sent: Convex's sync worker schedules a transition as it takes a query set change and
-    /// only queues a mutation (`crates/sync/src/worker.rs`), so frames that arrive together may
-    /// read a new query before the commit of a write sent ahead of it.
-    pub(super) queues: bool,
     /// What the deployment answered that [`Self::framed`] has not handed the core yet.
     queued: std::collections::VecDeque<CoreInput<'static>>,
     /// Whether the last frame [`Self::framed`] handed was a mutation's response.
@@ -115,7 +113,6 @@ impl Socket {
             files: BTreeMap::new(),
             failed: Vec::new(),
             early: false,
-            queues: false,
             queued: std::collections::VecDeque::new(),
             session: 0,
             seated: BTreeMap::new(),
@@ -496,9 +493,15 @@ impl Socket {
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             let mut wire = std::mem::take(&mut driven.wire);
-            if self.queues {
-                wire.sort_by_cached_key(queued);
+            let hears = self.hearing.is_none_or(|session| session == self.session);
+            if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
+                heard.extend(wire.iter().filter_map(|effect| match effect {
+                    CoreEffect::Send { message, .. } => Some(message.clone()),
+                    _ => None,
+                }));
             }
+            // A round's mutations and actions are answered last, each group in the order sent.
+            wire.sort_by_cached_key(queued);
             for effect in wire {
                 let late = late.as_mut().map(|(late, kept)| (*late, &mut **kept));
                 self.reply(effect, withheld, late, &mut replies)?;
@@ -575,9 +578,6 @@ impl Socket {
                 *self.sent.entry(kind).or_default() += 1;
                 let line = serde_json::json!({ "frame": message }).to_string();
                 let hears = self.hearing.is_none_or(|session| session == self.session);
-                if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
-                    heard.push(message);
-                }
                 let mut texts = self.exchange(&line)?;
                 if pushed {
                     self.failed.extend(texts.iter().filter_map(|text| {

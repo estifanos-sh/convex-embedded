@@ -1,7 +1,6 @@
-//! `oracle <notes pack> <socket> <dir> [queues] [<n> <first seed> | replay <steps>]`: the
-//! whole-system oracle's room world, `n` histories drawn in process from seeds `first seed..`,
-//! each failure class shrunk and printed with its replay (`tape.rs`). `queues` runs each on a
-//! deployment that queues mutations ([`Socket::queues`](super::heavy::Socket)).
+//! `oracle <notes pack> <socket> <dir> [<n> <first seed> | replay <steps>]`: the whole-system
+//! oracle's room world, `n` histories drawn in process from seeds `first seed..`, each failure
+//! class shrunk and printed with its replay (`tape.rs`).
 //!
 //! The world is the notes demo where it ships: three real kernel cores over the demo's pack, on
 //! file-backed stores, signed in to its deployment's own functions in process (`socket.mjs notes`),
@@ -2925,13 +2924,13 @@ impl Rooms {
         pack: &str,
         program: &str,
         dir: &Path,
-        (entropy, queues): (u64, bool),
+        entropy: u64,
     ) -> Result<Self, String> {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
         remote::restated::clear();
         remote::ARGUED.with_borrow_mut(Vec::clear);
-        let (mut world, space, held) = super::space(pack, program, dir, (entropy, queues), None)?;
+        let (mut world, space, held) = super::space(pack, program, dir, entropy, None)?;
         let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
         second.boot()?;
         world.peers.push(second);
@@ -14294,33 +14293,28 @@ pub(super) struct Notes {
     pub(super) pack: String,
     pub(super) program: String,
     pub(super) dir: PathBuf,
-    /// The socket's `queues`, from each world's opening.
-    pub(super) queues: bool,
 }
 
 impl Notes {
     /// A fresh world, its deployment drawing from `entropy`.
     pub(super) fn open(&self, entropy: u64) -> Result<Rooms, String> {
-        Rooms::open(&self.pack, &self.program, &self.dir, (entropy, self.queues))
+        Rooms::open(&self.pack, &self.program, &self.dir, entropy)
     }
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program), Some(dir)) = (args.first(), args.get(1), args.get(2)) else {
         eprintln!(
-            "usage: bench-core scale oracle <notes pack> <socket.mjs> <dir> [queues] [<n> <first seed> | replay <steps> [<entropy>]]"
+            "usage: bench-core scale oracle <notes pack> <socket.mjs> <dir> [<n> <first seed> | replay <steps> [<entropy>]]"
         );
         return ExitCode::FAILURE;
     };
-    let rest = args.get(3..).unwrap_or_default();
-    let queues = rest.first().is_some_and(|word| word == "queues");
     let notes = Notes {
         pack: pack.clone(),
         program: program.clone(),
         dir: PathBuf::from(dir),
-        queues,
     };
-    tape::run(&notes, &rest[usize::from(queues)..])
+    tape::run(&notes, args.get(3..).unwrap_or_default())
 }
 
 /// The store at `path` and its outbox copied to their backup beside them, or, `restore`, put back
