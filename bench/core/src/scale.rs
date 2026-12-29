@@ -1,8 +1,8 @@
 //! The core's harness over an application's pack: `bench-core scale oracle`, the room world
 //! `packages/embedded/bench/run.ts --race oracle` drives, and `scale relaid`, `scale cleared` and
-//! `scale files`, `scale outrun`, `scale switching` and `scale created`, the gates its
-//! `--race gates --rows relaid,cleared,files,outrun,switching,created` runs. `scale swept` is a
-//! process `scale cleared` starts.
+//! `scale files`, `scale outrun`, `scale switching`, `scale created` and `scale unheld`, the gates
+//! its `--race gates --rows relaid,cleared,files,outrun,switching,created,unheld` runs. `scale swept`
+//! is a process `scale cleared` starts.
 
 mod cleared;
 mod created;
@@ -15,6 +15,7 @@ mod outrun;
 mod paired;
 mod relaid;
 mod switching;
+mod unheld;
 mod wire;
 
 use std::process::ExitCode;
@@ -31,6 +32,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("cleared", cleared::run),
     ("swept", cleared::share),
     ("created", created::run),
+    ("unheld", unheld::run),
     ("files", files::run),
     ("outrun", outrun::run),
     ("switching", switching::run),

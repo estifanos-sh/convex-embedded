@@ -48,6 +48,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               created     a device's watches under the id its own mutation
                                           returned, before and after the deployment answers it
                                           (bench-core scale created)
+                              unheld      a block split and moved before its split's push
+                                          settles (bench-core scale unheld)
                               streams     a write in each of 101 rooms two members share,
                                           over the two devices' own endpoints, and a room
                                           named by a device not in it (bench-core scale
@@ -73,6 +75,7 @@ const GROUPS = [
   "outrun",
   "switching",
   "created",
+  "unheld",
   "streams",
   "unreturned",
   "enterprise",
@@ -311,7 +314,15 @@ const unreturnedRace = async (): Promise<Ran> => {
 /** A `bench-core scale` gate over the packs `packs` places in its stores directory, which it is
  * also handed. */
 const coreRace = async (
-  harness: "relaid" | "cleared" | "files" | "outrun" | "switching" | "created" | "streams",
+  harness:
+    | "relaid"
+    | "cleared"
+    | "files"
+    | "outrun"
+    | "switching"
+    | "created"
+    | "unheld"
+    | "streams",
   packs: (stores: string) => Promise<string[]>,
 ): Promise<Ran> => {
   await workspace.cargo("-p", "bench-core", "--profile", "trace");
@@ -370,6 +381,10 @@ const switchingRace = (): Promise<Ran> => coreRace("switching", linearDeployed);
 const createdRace = (): Promise<Ran> =>
   coreRace("created", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
 
+/** The `unheld` gate (`bench-core scale unheld`), over what {@link createdRace} runs on. */
+const unheldRace = (): Promise<Ran> =>
+  coreRace("unheld", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
+
 /** The `streams` gate (`bench-core scale streams`): the notes demo's pack and the deployment's
  * socket it runs against. */
 const streamsRace = (): Promise<Ran> =>
@@ -397,6 +412,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("outrun")) ran.push(await outrunRace());
   if (groups.has("switching")) ran.push(await switchingRace());
   if (groups.has("created")) ran.push(await createdRace());
+  if (groups.has("unheld")) ran.push(await unheldRace());
   if (groups.has("streams")) ran.push(await streamsRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));

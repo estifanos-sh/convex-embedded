@@ -33,21 +33,21 @@ enum By {
     Hosted,
 }
 
-struct World {
-    driven: Driven,
-    socket: Socket,
-    provider: u32,
+pub(super) struct World {
+    pub(super) driven: Driven,
+    pub(super) socket: Socket,
+    pub(super) provider: u32,
 }
 
-fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
+pub(super) fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
     Value::Object(Object::from(entries))
 }
 
-fn paginated() -> Value {
+pub(super) fn paginated() -> Value {
     object([("numItems", Value::Float64(10.0)), ("cursor", Value::Null)])
 }
 
-fn said(answer: Option<&CoreAnswer>) -> String {
+pub(super) fn said(answer: Option<&CoreAnswer>) -> String {
     match answer {
         None => "loading".to_owned(),
         Some(CoreAnswer::Returned { value }) => match Value::decode(value) {
@@ -68,7 +68,7 @@ fn said(answer: Option<&CoreAnswer>) -> String {
 }
 
 impl World {
-    fn open(pack: &str, program: &str, dir: &Path) -> Result<Self, String> {
+    pub(super) fn open(pack: &str, program: &str, dir: &Path) -> Result<Self, String> {
         let (mut driven, mut socket, provider) = signing(pack, (program, "notes"), dir)?;
         settle(&mut driven, &mut socket)?;
         Ok(Self {
@@ -78,7 +78,7 @@ impl World {
         })
     }
 
-    fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+    pub(super) fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         let call = self.driven.next_call();
         self.driven.drive(vec![CoreInput::Call {
             call,
@@ -87,13 +87,14 @@ impl World {
         match self.driven.settled(call) {
             Some(CoreAnswer::Returned { value }) => match Value::decode(&value) {
                 Ok(Value::String(id)) => Ok(id),
+                Ok(Value::Null) => Ok(String::new()),
                 other => Err(format!("{name} returned {other:?}")),
             },
             other => Err(format!("{name} answered {other:?}")),
         }
     }
 
-    fn watch(&mut self, queries: &[(&str, Value)]) -> Result<(), String> {
+    pub(super) fn watch(&mut self, queries: &[(&str, Value)]) -> Result<(), String> {
         let inputs = (1..)
             .zip(queries)
             .map(|(watch, (name, args))| CoreInput::Watch {
@@ -107,7 +108,7 @@ impl World {
     }
 
     /// What each watch was handed from the `from`th publication on, repeats dropped.
-    fn shown(&self, queries: &[(&str, Value)], from: usize) -> String {
+    pub(super) fn shown(&self, queries: &[(&str, Value)], from: usize) -> String {
         (1u32..)
             .zip(queries)
             .map(|(watch, (name, _))| {
