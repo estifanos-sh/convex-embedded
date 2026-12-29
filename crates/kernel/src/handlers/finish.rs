@@ -210,7 +210,7 @@ impl Handlers {
         ended: Ended,
         met: u64,
     ) -> Ran {
-        let unreached = store.held().met() != met && ended.is_ok();
+        let unreached = store.held().met() != met;
         #[cfg(feature = "counters")]
         let wired = storage::Phase::enter("query reads");
         let reads = Box::new(reads_of(ending.tracker, &mut ending.meter, unreached));
