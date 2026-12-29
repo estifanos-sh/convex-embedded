@@ -1,6 +1,6 @@
 //! `bench-core scale <measure>`: the core's gates over an application's pack (`scale.rs`), and
-//! `bench-core standing oracle`, the audience fold held to its model (`standing.rs`), driven by
-//! `packages/embedded/bench/run.ts`. Never shipped.
+//! `bench-core standing oracle|staged`, the audience fold and its staging held to their model
+//! (`standing.rs`), driven by `packages/embedded/bench/run.ts`. Never shipped.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -24,7 +24,9 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "scale" => scale::run(rest),
         Some((measure, rest)) if measure == "standing" => standing::run(rest),
         _ => {
-            eprintln!("usage: bench-core scale <measure> | standing oracle <trace.json> [plain]");
+            eprintln!(
+                "usage: bench-core scale <measure> | standing oracle|staged <trace.json> [plain]"
+            );
             ExitCode::FAILURE
         }
     }

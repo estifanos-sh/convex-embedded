@@ -32,11 +32,6 @@ pub enum KeyringRead {
         asked: u64,
     },
     Published([u8; 32]),
-    Recipients {
-        ring: RingId,
-        key: [u8; 16],
-        cursor: KeyringCursor,
-    },
     Rescue(RingId),
     Ring {
         table: String,
@@ -51,13 +46,6 @@ pub enum KeyringRead {
     Wrap(RingId),
 }
 
-/// docs/spec/sync/keys.yaml, Staged
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum KeyringCursor {
-    Whole,
-    After(Option<[u8; 32]>),
-}
-
 impl KeyringRead {
     /// docs/spec/sync/remote.yaml, Keyrings
     const fn kind(&self) -> &'static str {
@@ -67,7 +55,6 @@ impl KeyringRead {
             Self::Entries(_) | Self::Page { .. } | Self::Past { .. } => "entries",
             Self::Wrap(_) | Self::Link(_) | Self::Rescue(_) => "wrap",
             Self::Published(_) => "published",
-            Self::Recipients { .. } => "recipients",
             Self::Senders { .. } => "senders",
             Self::Escrow(_) => "escrow",
         }

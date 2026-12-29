@@ -41,17 +41,8 @@ fn handle_of(sender: &str) -> Result<&[u8], StorageError> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeyringRecipient {
-    pub kind: u8,
-    pub member: [u8; 32],
-    pub length: u32,
-    pub tip: [u8; 32],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringEntry {
     pub bytes: Vec<u8>,
-    pub recipients: Vec<KeyringRecipient>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -375,21 +366,7 @@ fn root_of(bytes: &[u8]) -> Result<[u8; 32], StorageError> {
 
 fn entry_of(values: &mut Values<'_>) -> Result<KeyringEntry, StorageError> {
     let bytes = values.bytes()?.to_vec();
-    let count = values.count()?;
-    let mut recipients = Vec::with_capacity(count);
-    for _ in 0..count {
-        let kind = u8::try_from(values.int()?).map_err(|_| malformed())?;
-        let member = root_of(values.bytes()?)?;
-        let length = u32::try_from(values.int()?).map_err(|_| malformed())?;
-        let tip = root_of(values.bytes()?)?;
-        recipients.push(KeyringRecipient {
-            kind,
-            member,
-            length,
-            tip,
-        });
-    }
-    Ok(KeyringEntry { bytes, recipients })
+    Ok(KeyringEntry { bytes })
 }
 
 type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<(), StorageError> + 'v;
@@ -412,16 +389,7 @@ impl Keys<'_> {
                 .fixed(root)
                 .ordinal(at)
                 .into_bytes();
-            let mut record = Record::with_capacity(entry.bytes.len() + 72 * entry.recipients.len())
-                .bytes(&entry.bytes)
-                .count(entry.recipients.len());
-            for recipient in &entry.recipients {
-                record = record
-                    .int(i64::from(recipient.kind))
-                    .bytes(&recipient.member)
-                    .int(i64::from(recipient.length))
-                    .bytes(&recipient.tip);
-            }
+            let record = Record::with_capacity(entry.bytes.len()).bytes(&entry.bytes);
             self.write(key, record.into_bytes());
         }
     }
@@ -635,7 +603,6 @@ impl Keys<'_> {
                     };
                     entries.push(KeyringEntry {
                         bytes: bytes.clone(),
-                        recipients: Vec::new(),
                     });
                 }
             }
@@ -769,14 +736,7 @@ impl Keys<'_> {
             .bytes(&proposed.append)
             .count(proposed.entries.len());
         for entry in &proposed.entries {
-            record = record.bytes(&entry.bytes).count(entry.recipients.len());
-            for recipient in &entry.recipients {
-                record = record
-                    .int(i64::from(recipient.kind))
-                    .bytes(&recipient.member)
-                    .int(i64::from(recipient.length))
-                    .bytes(&recipient.tip);
-            }
+            record = record.bytes(&entry.bytes);
         }
         record = record.count(proposed.owed.len());
         for owed in &proposed.owed {

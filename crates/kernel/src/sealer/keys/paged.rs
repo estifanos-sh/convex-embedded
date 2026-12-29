@@ -1,9 +1,7 @@
-//! docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Staged
+//! docs/spec/sync/sealer.yaml, Asked
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
-use storage::KeyringRecipient;
 use value::{Limits, Value};
 
 use super::{PAGE, unordered::Unordered};
@@ -77,122 +75,5 @@ impl Paged {
             self.visited += 1;
         }
         self.held.remove(&tip)
-    }
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-pub(super) struct Unfiled {
-    pub(super) at: usize,
-    cuts: Vec<[u8; 32]>,
-    rows: BTreeMap<[u8; 32], KeyringRecipient>,
-    /// docs/spec/sync/keys.yaml, Staged
-    waits: BTreeMap<Option<[u8; 32]>, usize>,
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(super) visited: u64,
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-#[derive(Clone, Copy)]
-pub(super) enum Cursor {
-    /// docs/spec/sync/keys.yaml, Staged
-    Whole,
-    /// docs/spec/sync/keys.yaml, Staged
-    After(Option<[u8; 32]>),
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-pub(super) enum Filed {
-    Short,
-    Whole(Vec<KeyringRecipient>),
-    Apart,
-}
-
-impl Unfiled {
-    /// docs/spec/sync/keys.yaml, Staged
-    pub(super) fn new<'m>(
-        at: usize,
-        members: impl ExactSizeIterator<Item = &'m [u8; 32]>,
-        walked: usize,
-    ) -> Self {
-        let last = members.len().saturating_sub(1);
-        #[cfg(feature = "counters")]
-        let walked = (walked + members.len()) as u64;
-        #[cfg(not(feature = "counters"))]
-        let _ = walked;
-        let step = PAGE.unsigned_abs().try_into().unwrap_or(usize::MAX);
-        let cuts: Vec<[u8; 32]> = members
-            .enumerate()
-            .filter(|(index, _)| (index + 1) % step == 0 && *index < last)
-            .map(|(_, member)| *member)
-            .collect();
-        let waits = std::iter::once(None)
-            .chain(cuts.iter().copied().map(Some))
-            .zip(0..)
-            .collect();
-        Self {
-            at,
-            cuts,
-            rows: BTreeMap::new(),
-            waits,
-            #[cfg(feature = "counters")]
-            visited: walked,
-        }
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    pub(super) fn asks(&self) -> impl Iterator<Item = Option<[u8; 32]>> + '_ {
-        self.waits.keys().copied()
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    pub(super) fn answered(
-        &mut self,
-        cursor: Cursor,
-        page: Vec<KeyringRecipient>,
-        done: bool,
-    ) -> Filed {
-        let last = page.last().map(|row| row.member);
-        for row in page {
-            #[cfg(feature = "counters")]
-            {
-                self.visited += 1;
-            }
-            match self.rows.entry(row.member) {
-                Entry::Occupied(held) if *held.get() != row => return Filed::Apart,
-                Entry::Occupied(_) => {}
-                Entry::Vacant(free) => {
-                    free.insert(row);
-                }
-            }
-        }
-        #[cfg(feature = "counters")]
-        {
-            self.visited += 1;
-        }
-        let after = match cursor {
-            Cursor::Whole => {
-                self.waits.clear();
-                return Filed::Whole(std::mem::take(&mut self.rows).into_values().collect());
-            }
-            Cursor::After(after) => after,
-        };
-        if let Some(cut) = self.waits.remove(&after) {
-            let next = self.cuts.get(cut);
-            match last {
-                _ if done => {}
-                Some(last) if next.is_some_and(|next| *next <= last) => {}
-                Some(last) if after.is_none_or(|after| after < last) => {
-                    self.waits.insert(Some(last), cut);
-                }
-                _ => {
-                    self.waits.insert(after, cut);
-                }
-            }
-        }
-        if !self.waits.is_empty() {
-            return Filed::Short;
-        }
-        Filed::Whole(std::mem::take(&mut self.rows).into_values().collect())
     }
 }

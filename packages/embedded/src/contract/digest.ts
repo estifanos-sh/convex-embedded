@@ -315,12 +315,6 @@ export const DIGEST_DECLARATION = {
     link: true,
     about: "A keyring's log entry, which the next entry's `prev` names.",
   },
-  sealMembers: {
-    path: "seal/members",
-    hash: "sha256",
-    link: true,
-    about: "The members and recipients a keyring's key is wrapped to.",
-  },
   sealWrap: {
     path: "seal/wrap",
     hash: "sha256",

@@ -105,8 +105,6 @@ impl Domain {
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
     pub const SEAL_ENTRY: Self = Self::new(b"convex-embedded/seal/entry\0");
-    /// The members and recipients a keyring's key is wrapped to.
-    pub const SEAL_MEMBERS: Self = Self::new(b"convex-embedded/seal/members\0");
     /// A sender key's wrap, as its sender record signs it.
     pub const SEAL_WRAP: Self = Self::new(b"convex-embedded/seal/wrap\0");
     /// What a sealed value is bound to: its keyring, table and field.
@@ -169,7 +167,6 @@ impl Domain {
         ("ROOM_RANK", Self::ROOM_RANK),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
-        ("SEAL_MEMBERS", Self::SEAL_MEMBERS),
         ("SEAL_WRAP", Self::SEAL_WRAP),
         ("SEAL_BOUND", Self::SEAL_BOUND),
         ("SEAL_RECIPIENT", Self::SEAL_RECIPIENT),

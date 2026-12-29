@@ -1,7 +1,5 @@
 use value::{Digest, Refusal};
 
-use crate::key::KEY_ID;
-
 /// docs/spec/sync/seal.yaml, Refused; docs/spec/sync/keys.yaml, Split, Anchored, Staged; docs/spec/fields/sealed.yaml, Envelope
 #[derive(Debug, thiserror::Error)]
 pub enum SealError {
@@ -17,8 +15,6 @@ pub enum SealError {
     Split,
     #[error("an entry's anchor is past the account log this device holds")]
     Behind(Digest),
-    #[error("a key's recipients are not yet read whole")]
-    Unread([u8; KEY_ID]),
     /// docs/spec/fields/sealed.yaml, Suited
     #[error("suite {0} is not one this version reads")]
     Unsuited(u32),
@@ -71,14 +67,6 @@ impl SealError {
     #[must_use]
     pub const fn behind(account: Digest) -> Self {
         Self::Behind(account)
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    #[must_use]
-    pub const fn unread(key: [u8; KEY_ID]) -> Self {
-        Self::Unread(key)
     }
 
     /// docs/spec/fields/sealed.yaml, Suited

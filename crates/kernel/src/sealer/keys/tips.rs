@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 
 use remote::link::senders::{Range, Senders};
 use remote::link::wire::{Records, Tip};
-use remote::{KeyringAnswer, KeyringCursor, KeyringRead};
+use remote::{KeyringAnswer, KeyringRead};
 use seal::layout::{Entry, Name, Op};
 use storage::{KeyringWrap, KeyringsHeld, StorageError};
 use value::{Hex, Object, RingId, Value};
 
-use super::{HANDLE, Keys, kind_name, kind_of};
+use super::{HANDLE, Keys};
 
 /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Counted
 #[cfg(feature = "counters")]
@@ -221,7 +221,6 @@ impl Keys {
         records: Vec<Records>,
     ) -> Result<bool, StorageError> {
         let mut logs = Vec::new();
-        let mut filed = Vec::new();
         let mut keyed = Vec::new();
         let mut wraps = Vec::new();
         for records in records {
@@ -233,39 +232,6 @@ impl Keys {
                         ("at", Value::Int64(at.cast_signed())),
                         ("bytes", Value::Bytes(entry.bytes.clone())),
                     ]));
-                    let id = decoded(&entry.bytes).and_then(|decoded| match decoded.body.op {
-                        Op::Key { id, .. } => Some(id),
-                        _ => None,
-                    });
-                    let Some(id) = id.filter(|_| !entry.recipients.is_empty()) else {
-                        continue;
-                    };
-                    let recipients = entry
-                        .recipients
-                        .iter()
-                        .filter_map(|each| {
-                            Some(object(vec![
-                                (
-                                    "kind",
-                                    Value::String(kind_name(kind_of(each.kind)?).to_owned()),
-                                ),
-                                ("member", Value::String(Hex::encode(&each.member))),
-                                ("length", Value::Float64(f64::from(each.length))),
-                                ("tip", Value::Bytes(each.tip.to_vec())),
-                            ]))
-                        })
-                        .collect();
-                    filed.push(answer(
-                        KeyringRead::Recipients {
-                            ring,
-                            key: id,
-                            cursor: KeyringCursor::Whole,
-                        },
-                        object(vec![
-                            ("recipients", Value::Array(recipients)),
-                            ("done", Value::Boolean(true)),
-                        ]),
-                    ));
                 }
                 logs.push(answer(
                     KeyringRead::Entries(ring),
@@ -297,13 +263,12 @@ impl Keys {
         }
         let replayed = std::collections::BTreeSet::new();
         let logged = self.took(logs, &replayed);
-        let filed = self.took(filed, &replayed);
         let keyed = self.took(keyed, &replayed);
         let mut wrapped = false;
         for wrap in wraps {
             wrapped |= self.brought(wrap);
         }
-        let moved = logged || filed || keyed || wrapped;
+        let moved = logged || keyed || wrapped;
         self.untold |= moved;
         self.keep(store)?;
         Ok(moved)

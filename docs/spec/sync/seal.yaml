@@ -268,18 +268,10 @@ Refused:
     (`EMBEDDED_INADMISSIBLE` `limitExceeded`), bytes that are not their frozen layout (a layout the
     generated decoder refuses among them), a value, wrap or signature that does not authenticate,
     an entry or sender its log does not admit, an answer that does not extend a kept tip
-    (sync/keys.yaml, Split), and two waits: an entry whose anchor names more of an account log than
-    the verifier holds (sync/keys.yaml, Anchored), and a `Key` whose recipients are not yet read
-    whole (sync/keys.yaml, Staged), each naming what ends it. Every other kind is `EMBEDDED_SEALED`
-    once a call reaches it (fields/sealed.yaml, Envelope).
-  from:
-    [
-      sync/keys.Split,
-      sync/keys.Anchored,
-      sync/keys.Staged,
-      fields/sealed.Envelope,
-      principles.Typed,
-    ]
+    (sync/keys.yaml, Split), and one wait: an entry that names more of an account log than the
+    verifier holds (sync/keys.yaml, Anchored), naming what ends it. Every other kind is
+    `EMBEDDED_SEALED` once a call reaches it (fields/sealed.yaml, Envelope).
+  from: [sync/keys.Split, sync/keys.Anchored, fields/sealed.Envelope, principles.Typed]
 
 Entries:
   rule: >-
@@ -336,11 +328,11 @@ Spans:
     generation. An account's devices are spans of tenure, each from the entry adding a device to
     the one removing it, and a device signs under a generation when it was a device at its `Key` or
     added before the next, a later removal leaving it. An audience's member accounts are spans of
-    the generations each is wrapped at under one recipient, from the generation keying it to the
-    first past it, closed only by a `Key` that leaves the account out or wraps it afresh, so a
-    `Remove` leaves it open until the next `Key` and a record under the generation it was removed
-    in keeps opening (sync/keys.yaml, Sender); its sealers are spans alike, at the account
-    generation each `Add` names (sync/keys.yaml, Sealer). The account a device signs for under an
+    the generations each is wrapped at under one recipient: opened by its admission at the newest,
+    replaced from the next by a move of its place to a new recipient, and closed at the next by a
+    `Remove`, or at the first made after its drop, so a record under the generation it left in
+    keeps opening (sync/keys.yaml, Sender); its sealers are spans alike, at the account generation
+    each `Add` names (sync/keys.yaml, Sealer). The account a device signs for under an
     audience generation is the one it signed an entry of that generation for, else an account
     wrapped there whose generation it is wrapped at holds the device, read from that account's log
     as held now, so a log kept since and one verified afresh find the same.

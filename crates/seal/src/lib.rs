@@ -13,11 +13,12 @@ mod log;
 mod message;
 mod request;
 mod seed;
+mod staging;
 mod suite;
 mod text;
 mod wrap;
 
-pub use audience::{Audience, Moves, Now, Recipient, Refusal, Succession, committed};
+pub use audience::{Audience, Moves, Now, Refusal, Succession};
 pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
@@ -27,10 +28,11 @@ pub use error::SealError;
 pub use file::Stream;
 pub use invite::{INVITE, Invitation, proves};
 pub use key::{Device, Holder, KEY_ID, Key};
-pub use log::{Chain, Coded, Held, Joined, Labeled, Log, carries, enrolled};
+pub use log::{Chain, Coded, Held, Joined, Labeled, Log, carries};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};
+pub use staging::Stage;
 pub use suite::{ENCAPSULATED, PUBLIC, Suite, named, read};
 pub use text::Fingerprint;
 pub use wrap::{unwrap, wrap};

@@ -215,7 +215,7 @@ impl Keys {
         if held.failed || held.ring.split() || !log.names(&named) {
             return Err(Unopened::Unheld("verified keyring"));
         }
-        if !held.ring.reading.is_empty() || log.removing() {
+        if log.removing() {
             return Err(wait("generation past its pending removal"));
         }
         let pinned = log.sealer(&account).is_some_and(|by| {

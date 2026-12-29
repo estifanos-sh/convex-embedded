@@ -3,9 +3,8 @@
 use super::chain;
 use super::{
     Account, Audience, BTreeMap, BTreeSet, Chain, Counted, Digest, Entropy, Fold, Found, Held,
-    Holder, Holdings, KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member,
-    Name, Op, Recipient, Resend, Resolve, Ring, Seated, Seen, Successor, Tended, eras, ordinal,
-    room, wrap_of,
+    Holder, Holdings, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name,
+    Op, Resend, Resolve, Ring, Seated, Seen, Successor, Tended, eras, ordinal, room, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -17,10 +16,6 @@ struct Witnessed<'a> {
 impl Held for Witnessed<'_> {
     fn account(&self, root: &Digest) -> Option<&Log> {
         self.held.account(root)
-    }
-
-    fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
-        self.held.recipients(key)
     }
 
     fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
@@ -749,9 +744,6 @@ impl Keys {
         if ring.entries.is_empty() || ring.split() {
             return false;
         }
-        for (id, recipients) in ring.filed.drain(..) {
-            self.holdings.recipients.insert(id, recipients);
-        }
         let mut waits = false;
         let mut unread = None;
         *unanchored = None;
@@ -790,12 +782,9 @@ impl Keys {
         });
         let after = ring.log.as_ref().map_or_default(|log| log.length());
         self.counted.verified += after.saturating_sub(before);
-        // docs/spec/sync/keys.yaml, Staged
-        ring.verified((before, after));
         let mut awaits = false;
         match verified {
-            // docs/spec/sync/keys.yaml, Staged
-            Ok(()) | Err(seal::SealError::Unread(_)) => {}
+            Ok(()) => {}
             Err(seal::SealError::Split) => ring.parted(None, &mut self.unkept),
             // docs/spec/fields/sealed.yaml, Suited
             Err(seal::SealError::Unsuited(suite)) => ring.stopped(suite, &mut self.unkept),

@@ -2,10 +2,12 @@
 
 use seal::Now;
 
+use crate::handlers::Appended;
+
 use super::{
-    Account, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Fold, Generation, Grantee, KEY_ID,
-    Key, KeyringRecipient, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Recipient, Ringed,
-    Seen, Value, keyed, kind_byte, marked, ordinal,
+    Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Fold, Generation, Grantee,
+    KEY_ID, Key, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Ringed, Seen, Value, keyed,
+    ordinal,
 };
 
 impl Keys {
@@ -81,7 +83,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             wraps,
-            (Generation::Kept, None),
+            Generation::Kept,
             owed.into_iter().collect(),
             None,
         )?;
@@ -233,7 +235,7 @@ impl Keys {
             Ringed::Audience(name),
             (&entries, bytes),
             Vec::new(),
-            (Generation::Kept, None),
+            Generation::Kept,
             vec![owed],
             None,
         )?;
@@ -279,7 +281,8 @@ impl Keys {
             return Ok(false);
         }
         // docs/spec/sync/keys.yaml, Anchored, Generation
-        let mut current: BTreeMap<Digest, ([u8; 32], Seen)> = BTreeMap::new();
+        let mut current: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
+        let mut moving: BTreeMap<Digest, ([u8; 32], Seen)> = BTreeMap::new();
         for member in log
             .members()
             .filter(|member| member.kind == Kind::Account && !removed.contains(&member.key))
@@ -299,56 +302,46 @@ impl Keys {
             ) else {
                 return Err(seal::SealError::Malformed("a member account's key"));
             };
-            let seen = log
-                .seen(&member.key)
-                .filter(|seen| {
-                    member.key != own
-                        && seen.length >= log.place(&member.key)
-                        && log.latest_recipient(&member.key) == Some(public)
-                })
-                .cloned()
-                .unwrap_or(newest);
-            current.insert(member.key, (*public, seen));
+            let placed = *log
+                .latest_recipient(&member.key)
+                .ok_or(seal::SealError::Malformed("a member's recipient"))?;
+            current.insert(member.key, placed);
+            if member.key == own || placed != *public {
+                moving.insert(member.key, (*public, newest));
+            }
         }
-        let mut dropped = BTreeSet::new();
-        loop {
-            let places: Vec<(Digest, u32)> = std::iter::once((own, anchor.length))
+        let places = |moving: &BTreeMap<Digest, ([u8; 32], Seen)>| {
+            std::iter::once((own, anchor.length))
                 .chain(
-                    current
+                    moving
                         .iter()
                         .map(|(member, (_, seen))| (*member, seen.length)),
                 )
-                .collect();
-            let more = log.drops(&*self.holdings, &places);
-            let before = current.len();
-            current.retain(|member, _| !more.contains(member));
-            dropped.extend(more);
-            if current.len() == before {
-                break;
+                .collect::<Vec<(Digest, u32)>>()
+        };
+        let dropped = log.drops(&*self.holdings, &places(&moving));
+        moving.retain(|member, _| !dropped.contains(member));
+        let out = log.drops(&*self.holdings, &places(&moving));
+        current.retain(|member, _| !out.contains(member));
+        for (member, (public, _)) in &moving {
+            if let Some(to) = current.get_mut(member) {
+                *to = *public;
             }
         }
-        let recipients: Vec<Recipient> = current
+        let seen: Vec<Anchor> = moving
             .iter()
-            .map(|(member, (_, seen))| Recipient {
-                member: Member {
-                    kind: Kind::Account,
-                    key: *member,
-                },
-                seen: seen.clone(),
+            .filter(|(member, _)| **member != own)
+            .map(|(member, (_, seen))| Anchor {
+                account: *member,
+                length: seen.length,
+                tip: seen.tip,
             })
             .collect();
-        // docs/spec/sync/keys.yaml, Staged
-        let filed: Vec<KeyringRecipient> = recipients
-            .iter()
-            .filter(|each| log.seen(&each.member.key) != Some(&each.seen))
-            .map(|each| KeyringRecipient {
-                kind: kind_byte(Kind::Account),
-                member: each.member.key,
-                length: each.seen.length,
-                tip: each.seen.tip,
-            })
-            .collect();
-        let marks: BTreeSet<Digest> = filed.iter().map(|each| each.member).collect();
+        // docs/spec/sync/keys.yaml, Generation, Paged
+        let anchors = !seen.is_empty() || removed.is_empty() && anchor.length > log.place(&own);
+        if anchors && removed.len() + 1 + current.len() >= Appended::Key.rows() {
+            return self.anchor_only(name, &own, seen);
+        }
         let older_id = *older.id();
         let kept = audience
             .staging
@@ -371,21 +364,22 @@ impl Keys {
             ),
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };
-        let mut ops: Vec<(Op, Option<Seen>)> = removed
-            .iter()
-            .map(|key| {
-                let member = Member {
-                    kind: log.kind(key).unwrap_or(Kind::Account),
-                    key: *key,
-                };
-                (Op::Remove { member }, None)
-            })
+        let mut ops: Vec<(Op, Option<Seen>)> = anchors
+            .then_some((Op::Anchor { seen }, None))
+            .into_iter()
             .collect();
-        let leaving = ops.len();
+        ops.extend(removed.iter().map(|key| {
+            let member = Member {
+                kind: log.kind(key).unwrap_or(Kind::Account),
+                key: *key,
+            };
+            (Op::Remove { member }, None)
+        }));
+        let leaving = removed.len();
         // docs/spec/sync/keys.yaml, Invited
         let escrowed: Vec<(Digest, Public)> = if leaving == 0 {
             log.escrows(&*self.holdings)
-                .filter(|(invite, _)| log.inviter(invite).is_none_or(|by| !dropped.contains(by)))
+                .filter(|(invite, _)| log.inviter(invite).is_none_or(|by| !out.contains(by)))
                 .filter_map(|(invite, recipient)| Some((*invite, log.public(recipient)?.clone())))
                 .collect()
         } else {
@@ -395,7 +389,6 @@ impl Keys {
             Op::Key {
                 id,
                 recipient: public,
-                members: seal::committed(&recipients)?,
                 prev: Some(link),
             },
             from,
@@ -415,8 +408,8 @@ impl Keys {
             (None, Some(kept)) => kept,
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };
-        let mut wraps = Vec::with_capacity(recipients.len());
-        for (&member, (recipient, seen)) in &current {
+        let mut wraps = Vec::with_capacity(current.len());
+        for (&member, recipient) in &current {
             if staging.filed.contains(&member) {
                 continue;
             }
@@ -431,17 +424,10 @@ impl Keys {
                 staging.own = Some(Self::keyring_wrap(root, id, own, *recipient, &wrap));
             }
             let row = Self::wrap_row(&id, Kind::Account, &member, recipient, &wrap);
-            let row = if marks.contains(&member) {
-                marked(row, seen)
-            } else {
-                row
-            };
-            staging
-                .wraps
-                .insert(member, ((*recipient, seen.clone()), row.clone()));
+            staging.wraps.insert(member, (*recipient, row.clone()));
             wraps.push((member, row));
         }
-        let stored = keyed(&bytes, Some((bytes.len().saturating_sub(1), &filed)));
+        let stored = keyed(&bytes);
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let escrows = self.escrows(entropy, &root, &escrowed, &staging.key)?;
         // docs/spec/sync/keys.yaml, Staged, Paged
@@ -553,7 +539,7 @@ impl Keys {
             moved |= if keyed {
                 self.rekey(entropy, &name, &[], Vec::new(), None)
             } else {
-                self.anchor_only(&name, &own)
+                self.anchor_only(&name, &own, Vec::new())
             }
             .unwrap_or(false);
         }
@@ -565,6 +551,7 @@ impl Keys {
         &mut self,
         name: &(String, String),
         own: &Digest,
+        seen: Vec<Anchor>,
     ) -> Result<bool, seal::SealError> {
         let anchor = self.position(own)?;
         let Some(audience) = self.audiences.get(name) else {
@@ -577,12 +564,12 @@ impl Keys {
             return Ok(false);
         }
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), vec![Op::Anchor])?;
+        let bytes = self.signed(&mut entries, Some(&anchor), vec![Op::Anchor { seen }])?;
         self.proposed(
             Ringed::Audience(name),
             (&entries, bytes),
             Vec::new(),
-            (Generation::Kept, None),
+            Generation::Kept,
             Vec::new(),
             None,
         )?;
@@ -742,7 +729,6 @@ impl Keys {
         ops.push(Op::Key {
             id: *key.id(),
             recipient: holder.published().clone(),
-            members: seal::enrolled(&recipients)?,
             prev: Some(link),
         });
         let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
@@ -769,10 +755,7 @@ impl Keys {
             Ringed::Account(root),
             (&entries, bytes),
             wraps,
-            (
-                Generation::Fresh(own_wrap.map(|wrap| (key, holder, wrap))),
-                None,
-            ),
+            Generation::Fresh(own_wrap.map(|wrap| (key, holder, wrap))),
             Vec::new(),
             None,
         )?;

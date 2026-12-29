@@ -5,7 +5,7 @@ use super::{
     Ring, Signed, StorageError, Tended, Value, Wrapped, Wraps, args, fixed, float, number, ordinal,
     refused, roots_of, text,
 };
-use remote::{KeyringAsks as Reads, KeyringCursor, KeyringRead, KeyringSource as Source};
+use remote::{KeyringAsks as Reads, KeyringRead, KeyringSource as Source};
 use value::RingId;
 
 /// docs/spec/sync/sealer.yaml, Asked
@@ -561,27 +561,6 @@ impl Keys {
                 ]),
             );
         }
-        // docs/spec/sync/keys.yaml, Staged
-        for (id, reading) in &audience.ring.reading {
-            let key = Hex::encode(id);
-            for after in reading.asks() {
-                let asked = KeyringRead::Recipients {
-                    ring,
-                    key: *id,
-                    cursor: KeyringCursor::After(after),
-                };
-                let after = after.map_or_default(|after| Hex::encode(&after));
-                reads.insert(
-                    asked,
-                    named(args(&[
-                        ("root", text(&hex)),
-                        ("key", text(&key)),
-                        ("after", Value::String(after)),
-                        ("count", float(PAGE.unsigned_abs())),
-                    ])),
-                );
-            }
-        }
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
@@ -790,11 +769,6 @@ impl Keys {
                 continue;
             };
             let id = RingId::from_digest(root);
-            let paged = |key| KeyringRead::Recipients {
-                ring: id,
-                key,
-                cursor: KeyringCursor::After(None),
-            };
             let refusals = ring.get("refusals");
             let refused = |kind: &str| {
                 refusals
@@ -804,24 +778,8 @@ impl Keys {
             if let Some(refusal) = refused("wrap") {
                 taken.push(part(KeyringRead::Wrap(id), Err(refusal)));
             }
-            if let Some(refusal) = refused("recipients")
-                && let Some(key) = refusals
-                    .and_then(|refusals| refusals.get("key"))
-                    .and_then(Value::as_str)
-                    .and_then(fixed::<KEY_ID>)
-            {
-                taken.push(part(paged(key), Err(refusal)));
-            }
             if let Some(wrap) = ring.get("wrap") {
                 taken.push(part(KeyringRead::Wrap(id), Ok(wrap.clone())));
-            }
-            if let Some(recipients) = ring.get("recipients")
-                && let Some(key) = recipients
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .and_then(fixed::<KEY_ID>)
-            {
-                taken.push(part(paged(key), Ok(recipients.clone())));
             }
             if let Some(held) = ring.get("senders")
                 && let (Some(id), Some(records)) = (
@@ -1086,8 +1044,7 @@ impl Keys {
             KeyringRead::Entries(ring)
             | KeyringRead::Past { ring, .. }
             | KeyringRead::Wrap(ring)
-            | KeyringRead::Senders { ring, .. }
-            | KeyringRead::Recipients { ring, .. } => {
+            | KeyringRead::Senders { ring, .. } => {
                 let root = *ring.as_bytes();
                 if self
                     .account
@@ -1163,8 +1120,7 @@ impl Keys {
             KeyringRead::Entries(ring)
             | KeyringRead::Past { ring, .. }
             | KeyringRead::Wrap(ring)
-            | KeyringRead::Senders { ring, .. }
-            | KeyringRead::Recipients { ring, .. } => self.audience(ring.as_bytes()),
+            | KeyringRead::Senders { ring, .. } => self.audience(ring.as_bytes()),
             _ => None,
         };
         audience.is_some_and(|audience| std::mem::take(&mut audience.failed))
@@ -1265,13 +1221,6 @@ impl Keys {
                 asked,
             } => self.past_answered(*ring.as_bytes(), (*session, *asked), value),
             KeyringRead::Escrow(token) => self.escrowed(token, value),
-            KeyringRead::Recipients { ring, key, cursor } => {
-                let cursor = match *cursor {
-                    KeyringCursor::Whole => super::paged::Cursor::Whole,
-                    KeyringCursor::After(after) => super::paged::Cursor::After(after),
-                };
-                self.recipients_answered(*ring.as_bytes(), (key, cursor), value)
-            }
             KeyringRead::Wrap(ring) => self.wrap_answered(*ring.as_bytes(), value),
             KeyringRead::Link(ring) | KeyringRead::Rescue(ring) => {
                 self.act_wrapped(ring.as_bytes(), value)

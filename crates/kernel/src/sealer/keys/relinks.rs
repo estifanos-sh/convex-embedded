@@ -2,8 +2,8 @@
 
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Key,
-    KeyringEntry, KeyringRecipient, Keys, Kind, Member, Name, Op, Owed, Recipient, Ringed, Rooted,
-    Rooter, Successor, Value, audience_name, kind_byte, marked,
+    KeyringEntry, Keys, Kind, Member, Name, Op, Owed, Ringed, Rooted, Rooter, Successor, Value,
+    audience_name,
 };
 
 /// docs/spec/sync/keys.yaml, Linked
@@ -117,7 +117,7 @@ impl Keys {
             Ringed::Account(root),
             (&entries, bytes),
             vec![link_wrap],
-            (Generation::Kept, None),
+            Generation::Kept,
             Vec::new(),
             None,
         )?;
@@ -292,18 +292,6 @@ impl Keys {
                 public: None,
             });
         }
-        let recipients = joined
-            .keys()
-            .map(|root| {
-                Ok(Recipient {
-                    member: Member {
-                        kind: Kind::Account,
-                        key: *root,
-                    },
-                    seen: self.seen_of(root)?,
-                })
-            })
-            .collect::<Result<Vec<_>, seal::SealError>>()?;
         let anchor = self.position(&account)?;
         let mut entries = Vec::new();
         let mut bytes = self.signed(&mut entries, Some(&anchor), ops)?;
@@ -321,7 +309,6 @@ impl Keys {
                 .iter()
                 .map(|bytes| KeyringEntry {
                     bytes: bytes.clone(),
-                    recipients: Vec::new(),
                 })
                 .collect();
             let first = self.appended + 1;
@@ -349,13 +336,12 @@ impl Keys {
             vec![Op::Key {
                 id: *key.id(),
                 recipient: holder.published().clone(),
-                members: seal::committed(&recipients)?,
                 prev: None,
             }],
         )?);
-        let mut wraps = Vec::with_capacity(recipients.len());
+        let mut wraps = Vec::with_capacity(joined.len());
         let mut own_wrap = None;
-        for (recipient, (member, published)) in recipients.iter().zip(&joined) {
+        for (member, published) in &joined {
             let public = self.holdings.public(member, published)?;
             let wrap = seal::wrap(entropy, &root, &public, &key)?;
             self.counted.wrapped += 1;
@@ -363,18 +349,9 @@ impl Keys {
                 own_wrap = Some(Self::keyring_wrap(root, *key.id(), own, *published, &wrap));
             }
             let row = Self::wrap_row(key.id(), Kind::Account, member, published, &wrap);
-            wraps.push((*member, marked(row, &recipient.seen)));
+            wraps.push((*member, row));
         }
-        let filed: Vec<KeyringRecipient> = recipients
-            .iter()
-            .map(|each| KeyringRecipient {
-                kind: kind_byte(Kind::Account),
-                member: each.member.key,
-                length: each.seen.length,
-                tip: each.seen.tip,
-            })
-            .collect();
-        let stored = super::keyed(&bytes, Some((bytes.len().saturating_sub(1), &filed)));
+        let stored = super::keyed(&bytes);
         let wrap = own_wrap.ok_or(seal::SealError::Malformed("a root's own wrap"))?;
         let tip = entries
             .last()

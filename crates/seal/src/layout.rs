@@ -187,7 +187,6 @@ pub enum Op {
     Key {
         id: [u8; 16],
         recipient: Public,
-        members: [u8; 32],
         prev: Option<Link>,
     },
     Pin {
@@ -227,7 +226,9 @@ pub enum Op {
         invite: [u8; 32],
         proof: [u8; 64],
     },
-    Anchor,
+    Anchor {
+        seen: Vec<Anchor>,
+    },
     Joined {
         nonce: [u8; 12],
         sealed: [u8; 112],
@@ -249,7 +250,7 @@ impl Op {
             Self::Approved { .. } => self.encode_approved(out),
             Self::Invite { .. } => self.encode_invite(out),
             Self::Invited { .. } => self.encode_invited(out),
-            Self::Anchor => out.u64(12),
+            Self::Anchor { .. } => self.encode_anchor(out),
             Self::Joined { .. } => self.encode_joined(out),
         }
     }
@@ -310,7 +311,6 @@ impl Op {
         let Self::Key {
             id,
             recipient,
-            members,
             prev,
         } = self
         else {
@@ -319,7 +319,6 @@ impl Op {
         out.u64(3);
         out.raw(id);
         recipient.encode(out);
-        out.raw(members);
         out.option(prev.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
@@ -429,6 +428,17 @@ impl Op {
     }
 
     #[inline(never)]
+    fn encode_anchor(&self, out: &mut Writer) {
+        let Self::Anchor { seen } = self else {
+            return;
+        };
+        out.u64(12);
+        out.list(seen, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    #[inline(never)]
     fn encode_joined(&self, out: &mut Writer) {
         let Self::Joined { nonce, sealed } = self else {
             return;
@@ -452,7 +462,7 @@ impl Op {
             9 => Self::decode_approved(input)?,
             10 => Self::decode_invite(input)?,
             11 => Self::decode_invited(input)?,
-            12 => Self::Anchor,
+            12 => Self::decode_anchor(input)?,
             _ => Self::decode_joined(input)?,
         })
     }
@@ -488,7 +498,6 @@ impl Op {
         Ok(Self::Key {
             id: input.array::<16>()?,
             recipient: Public::decode(input)?,
-            members: input.array::<32>()?,
             prev: input.option(&mut |input| Link::decode(input))?,
         })
     }
@@ -559,6 +568,13 @@ impl Op {
         Ok(Self::Invited {
             invite: input.array::<32>()?,
             proof: input.array::<64>()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_anchor(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Anchor {
+            seen: input.list(&mut |input| Anchor::decode(input))?,
         })
     }
 

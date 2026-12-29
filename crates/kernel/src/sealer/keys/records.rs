@@ -177,12 +177,6 @@ impl Keys {
                 Unopened::Unheld("keyring a member this device trusts admitted it to")
             });
         }
-        // docs/spec/fields/sealed.yaml, Unkeyed
-        if !held.ring.reading.is_empty() {
-            return Err(wait(
-                "keyring whose newest generation's recipients are read",
-            ));
-        }
         // docs/spec/sync/keys.yaml, Generation
         if log.removing()
             || held

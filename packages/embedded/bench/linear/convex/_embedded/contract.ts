@@ -1655,22 +1655,7 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
-    "count": {
-      "kind": "query",
-      "placement": "replicated",
-      "visibility": "public"
-    },
-    "edit": {
-      "kind": "mutation",
-      "placement": "replicated",
-      "visibility": "public"
-    },
     "mine": {
-      "kind": "query",
-      "placement": "replicated",
-      "visibility": "public"
-    },
-    "minePage": {
       "kind": "query",
       "placement": "replicated",
       "visibility": "public"
@@ -1975,11 +1960,6 @@ const entries = {
       "placement": "remote",
       "visibility": "internal"
     },
-    "seen": {
-      "kind": "query",
-      "placement": "remote",
-      "visibility": "public"
-    },
     "spent": {
       "kind": "mutation",
       "placement": "remote",
@@ -2006,11 +1986,6 @@ const entries = {
       "visibility": "internal"
     },
     "vaulted": {
-      "kind": "mutation",
-      "placement": "remote",
-      "visibility": "public"
-    },
-    "who": {
       "kind": "mutation",
       "placement": "remote",
       "visibility": "public"
@@ -3827,7 +3802,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "4f7e44efa0437c50411bdd59effc18c315a0db38827ca8209466ca7a45e0d106";
+export const moduleGraphHash = "83b76ff217f8b78687155adc66316c295792ca086a3c1f3754b632c0112ef79c";
 
 export const schemaHash = "0fba15347c7bab9a6395ba3ba51b43c83b6f9f10282756bf69b5aa853437effb";
 

@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "outcome" | "standing";
+export type Domain = "register" | "outcome" | "standing" | "staged";
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its
  * control. */

@@ -129,8 +129,13 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn admits(&self, log: &Fold, anchor: &Anchor) -> bool {
-        Entry::signed(&self.device, *log.tip(), Some(anchor.clone()), Op::Anchor)
-            .is_ok_and(|probe| log.judge(&probe, &*self.holdings).is_ok())
+        Entry::signed(
+            &self.device,
+            *log.tip(),
+            Some(anchor.clone()),
+            Op::Anchor { seen: Vec::new() },
+        )
+        .is_ok_and(|probe| log.judge(&probe, &*self.holdings).is_ok())
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -212,18 +217,6 @@ impl Keys {
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         let recipient = *self.device.holder().public();
-        let mut committed = vec![
-            (
-                Member {
-                    kind: Kind::Device,
-                    key: device,
-                },
-                recipient,
-            ),
-            rescue.clone(),
-        ];
-        committed.sort_by_key(|(member, _)| member.key);
-        let members = seal::enrolled(&committed)?;
         let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
         let (label_nonce, label) = seal::label(entropy, &root, &key, &device, &self.label)?;
         bytes.extend(self.signed(
@@ -239,7 +232,6 @@ impl Keys {
                 Op::Key {
                     id: *key.id(),
                     recipient: holder.published().clone(),
-                    members,
                     prev: None,
                 },
                 linked,
@@ -252,7 +244,7 @@ impl Keys {
         let wrap = seal::wrap(entropy, &root, self.device.holder().published(), &key)?;
         let rescue_wrap = seal::wrap(entropy, &root, &rescue_public, &key)?;
         self.counted.wrapped += 2;
-        let stored = keyed(&bytes, None);
+        let stored = keyed(&bytes);
         let own = Self::keyring_wrap(root, *key.id(), device, recipient, &wrap);
         let wraps = vec![
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &wrap),

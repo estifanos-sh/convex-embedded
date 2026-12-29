@@ -114,8 +114,6 @@ export class Domain {
   static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
   /** A keyring's log entry, which the next entry's `prev` names. */
   static readonly SEAL_ENTRY = new Domain("convex-embedded/seal/entry");
-  /** The members and recipients a keyring's key is wrapped to. */
-  static readonly SEAL_MEMBERS = new Domain("convex-embedded/seal/members");
   /** A sender key's wrap, as its sender record signs it. */
   static readonly SEAL_WRAP = new Domain("convex-embedded/seal/wrap");
   /** What a sealed value is bound to: its keyring, table and field. */
@@ -178,7 +176,6 @@ export class Domain {
     ["ROOM_RANK", Domain.ROOM_RANK],
     ["SEAL_KEY", Domain.SEAL_KEY],
     ["SEAL_ENTRY", Domain.SEAL_ENTRY],
-    ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],
     ["SEAL_WRAP", Domain.SEAL_WRAP],
     ["SEAL_BOUND", Domain.SEAL_BOUND],
     ["SEAL_RECIPIENT", Domain.SEAL_RECIPIENT],

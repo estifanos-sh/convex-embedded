@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Keyrings
 
-use storage::{KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap};
+use storage::{KeyringEntry, KeyringSender, KeyringWrap};
 use value::{Reader, Refusal, Writer};
 
 use super::senders::Range;
@@ -75,12 +75,6 @@ pub(super) fn keys(out: &mut Writer, records: &Records) {
     out.u64(records.from);
     out.list(&records.entries, &mut |out, entry| {
         out.bytes(&entry.bytes);
-        out.list(&entry.recipients, &mut |out, recipient| {
-            out.byte(recipient.kind);
-            out.raw(&recipient.member);
-            out.u32(recipient.length);
-            out.raw(&recipient.tip);
-        });
     });
     out.option(records.wrap.as_ref(), &mut |out, wrap| {
         out.raw(&wrap.key);
@@ -102,14 +96,6 @@ pub fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
     let entries = input.list(&mut |input| {
         Ok(KeyringEntry {
             bytes: input.bytes()?,
-            recipients: input.list(&mut |input| {
-                Ok(KeyringRecipient {
-                    kind: input.byte()?,
-                    member: input.array::<32>()?,
-                    length: input.u32()?,
-                    tip: input.array::<32>()?,
-                })
-            })?,
         })
     })?;
     let wrap = input.option(&mut |input| {

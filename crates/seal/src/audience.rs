@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use value::{Digest, Domain, Hasher};
+use value::Digest;
 
 use crate::invite::proves;
 use crate::key::{KEY_ID, strong, verify};
@@ -10,13 +10,6 @@ use crate::layout::{Entry, Kind, Link, Member, Name, Op, Public, Seen, Sender};
 use crate::log::{Chain, Held, Log, reaches, sender_message};
 use crate::text::Fingerprint;
 use crate::{Holder, Key, SealError, unwrap};
-
-/// docs/spec/sync/seal.yaml, Entries
-#[derive(Clone, Debug, PartialEq)]
-pub struct Recipient {
-    pub member: Member,
-    pub seen: Seen,
-}
 
 /// docs/spec/sync/keys.yaml, Anchored
 #[derive(Debug)]
@@ -73,7 +66,10 @@ const ROOT: u32 = 0;
 struct Node {
     by: Signer,
     rests: u32,
-    dead: bool,
+    dead: Option<u32>,
+    members: u32,
+    leaves: u32,
+    children: u32,
 }
 
 /// docs/spec/sync/keys.yaml, Anchored, Invited
@@ -112,9 +108,9 @@ struct Span {
 /// docs/spec/sync/keys.yaml, Anchored
 struct Stand {
     kind: Kind,
-    place: u32,
     word: Option<Word>,
-    seen: Option<Named>,
+    /// docs/spec/sync/keys.yaml, Anchored, Recipient
+    at: Option<Named>,
     /// docs/spec/sync/keys.yaml, Trusted
     basis: Option<Vec<Digest>>,
     wraps: Vec<Span>,
@@ -124,12 +120,15 @@ impl Stand {
     const fn new() -> Self {
         Self {
             kind: Kind::Account,
-            place: 0,
             word: None,
-            seen: None,
+            at: None,
             basis: None,
             wraps: Vec::new(),
         }
+    }
+
+    fn place(&self) -> u32 {
+        self.at.as_ref().map_or_default(|(seen, _)| seen.length)
     }
 
     /// docs/spec/sync/seal.yaml, Spans
@@ -142,7 +141,10 @@ impl Stand {
     /// docs/spec/sync/seal.yaml, Spans
     fn wrap_to(&mut self, at: usize, recipient: [u8; 32]) {
         match self.wraps.last_mut().filter(|span| at < span.until) {
-            Some(span) if span.recipient == recipient => return,
+            Some(span) if span.recipient == recipient => {
+                span.until = usize::MAX;
+                return;
+            }
             Some(span) if span.from == at => {
                 span.recipient = recipient;
                 return;
@@ -174,7 +176,7 @@ struct Invite {
     by: Digest,
     signer: [u8; 32],
     /// docs/spec/sync/keys.yaml, Invited, Trusted
-    ended: Option<u32>,
+    spent: Option<u32>,
     /// docs/spec/sync/keys.yaml, Trusted
     entry: Digest,
 }
@@ -193,10 +195,38 @@ pub struct Succession {
 pub struct Moves {
     tip: Digest,
     signer: ([u8; 32], Digest),
-    places: Vec<(Digest, u32)>,
+    places: Vec<(Digest, Named)>,
     dead: BTreeSet<u32>,
+    killed: bool,
     said: Said,
     from: Option<u64>,
+}
+
+/// docs/spec/sync/keys.yaml, Staged
+impl Moves {
+    #[must_use]
+    pub const fn killed(&self) -> bool {
+        self.killed
+    }
+
+    #[must_use]
+    pub const fn removed(&self) -> Option<&Digest> {
+        match &self.said {
+            Said::Removes { member, .. } => Some(&member.key),
+            Said::Admits { .. }
+            | Said::Joins { .. }
+            | Said::Mints { .. }
+            | Said::Keys { .. }
+            | Said::Succeeds(_)
+            | Said::Nothing => None,
+        }
+    }
+
+    pub fn places(&self) -> impl Iterator<Item = (&Digest, &[u8; 32])> + '_ {
+        self.places
+            .iter()
+            .map(|(account, (_, recipient))| (account, recipient))
+    }
 }
 
 enum Said {
@@ -204,12 +234,10 @@ enum Said {
         by: Signer,
         member: Member,
         via: Option<Vec<Digest>>,
-        seen: Named,
     },
     Joins {
         by: Signer,
         invite: Digest,
-        seen: Named,
     },
     Removes {
         by: Signer,
@@ -227,7 +255,6 @@ enum Said {
         name: [u8; 32],
         public: Public,
         link: Option<Link>,
-        rows: Vec<(Digest, Named)>,
     },
     Succeeds(Succession),
     Nothing,
@@ -244,8 +271,11 @@ pub struct Audience {
     signed: BTreeMap<(Digest, [u8; 32], u32), u32>,
     leaves: BTreeSet<(u32, Leaf)>,
     invites: BTreeMap<Digest, Invite>,
-    open: BTreeMap<u32, Digest>,
-    dropped: BTreeSet<Digest>,
+    dead: BTreeSet<u32>,
+    count: usize,
+    sealers: BTreeSet<Digest>,
+    /// docs/spec/sync/keys.yaml, Invited
+    removes: Vec<u32>,
     /// docs/spec/sync/seal.yaml, Verifier
     removals: BTreeMap<Digest, u32>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
@@ -253,11 +283,6 @@ pub struct Audience {
     dropped_at: Option<u32>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
     signers: BTreeMap<([u8; 32], usize), Digest>,
-    /// docs/spec/sync/keys.yaml, Staged
-    unfiled: BTreeSet<[u8; KEY_ID]>,
-    /// docs/spec/sync/keys.yaml, Staged
-    #[cfg(feature = "counters")]
-    rebuilt: u64,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Succeeded
     succeeds: Option<Succession>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
@@ -286,13 +311,14 @@ fn read<'h>(held: &'h dyn Held, account: &Digest, seen: &Seen) -> Result<&'h Log
 }
 
 /// docs/spec/sync/keys.yaml, Anchored, Recipient
-fn recipient_at(held: &dyn Held, account: &Digest, seen: &Seen) -> Result<[u8; 32], Refusal> {
-    read(held, account, seen)?
+fn placed(log: &Log, seen: Seen) -> Result<Named, Refusal> {
+    let recipient = log
         .recipient_at(u64::from(seen.length))
         .copied()
         .ok_or_else(|| {
-            SealError::unadmitted("a recipient no generation of its account's log names").into()
-        })
+            SealError::unadmitted("a recipient no generation of its account's log names")
+        })?;
+    Ok((seen, recipient))
 }
 
 impl Audience {
@@ -336,15 +362,14 @@ impl Audience {
             signed: BTreeMap::new(),
             leaves: BTreeSet::new(),
             invites: BTreeMap::new(),
-            open: BTreeMap::new(),
-            dropped: BTreeSet::new(),
+            dead: BTreeSet::new(),
+            count: 0,
+            sealers: BTreeSet::new(),
+            removes: Vec::new(),
             removals: BTreeMap::new(),
             removing: BTreeSet::new(),
             dropped_at: None,
             signers: BTreeMap::new(),
-            unfiled: BTreeSet::new(),
-            #[cfg(feature = "counters")]
-            rebuilt: 0,
             succeeds: None,
             reappended: 0,
         };
@@ -357,28 +382,8 @@ impl Audience {
     pub fn extend(&mut self, answer: &[Entry], held: &dyn Held) -> Result<(), SealError> {
         let kept = self.chain.kept(answer)?;
         for entry in &answer[kept..] {
-            let filing = match &entry.body.op {
-                Op::Key { id, .. } if held.recipients(id).is_none() => Some(*id),
-                _ => None,
-            };
-            if let Some(id) = filing {
-                if self.unfiled.contains(&id) {
-                    return Err(SealError::unread(id));
-                }
-                #[cfg(feature = "counters")]
-                {
-                    self.rebuilt += self.count() as u64;
-                }
-            }
-            match self.judge(entry, held) {
-                Ok(moves) => self.apply(moves),
-                Err(refusal) => {
-                    if let (Some(id), Refusal::Refused(SealError::Unread(_))) = (filing, &refusal) {
-                        self.unfiled.insert(id);
-                    }
-                    return Err(refusal.into());
-                }
-            }
+            let moves = self.judge(entry, held)?;
+            self.apply(moves);
         }
         Ok(())
     }
@@ -406,28 +411,48 @@ impl Audience {
                 SealError::unadmitted("an anchor behind its account's place in the log").into(),
             );
         }
-        let mut places = vec![(anchor.account, anchor.length)];
-        let by = Signer {
-            account: anchor.account,
-            device: entry.body.signer,
-        };
-        let filed = match &entry.body.op {
+        // docs/spec/sync/keys.yaml, Anchored
+        let named: Vec<(Digest, Seen)> = match &entry.body.op {
             Op::Add {
                 member,
                 seen: Some(seen),
                 ..
-            } => {
-                places.push((member.key, seen.length));
-                Vec::new()
-            }
-            Op::Key { id, .. } => {
-                let filed = Self::filed(held, id)?;
-                places.extend(filed.iter().map(|(account, seen)| (*account, seen.length)));
-                filed
+            } => vec![(member.key, seen.clone())],
+            Op::Anchor { seen } => {
+                if seen
+                    .windows(2)
+                    .any(|pair| pair[0].account >= pair[1].account)
+                {
+                    return Err(SealError::malformed("an anchor's accounts out of order").into());
+                }
+                seen.iter()
+                    .map(|each| {
+                        let seen = Seen {
+                            length: each.length,
+                            tip: each.tip,
+                        };
+                        (each.account, seen)
+                    })
+                    .collect()
             }
             _ => Vec::new(),
         };
-        let dead = self.dies(held, &places);
+        let places =
+            std::iter::once(placed(log, own).map(|own| (anchor.account, own)))
+                .chain(named.into_iter().map(|(account, seen)| {
+                    Ok((account, placed(read(held, &account, &seen)?, seen)?))
+                }))
+                .collect::<Result<Vec<(Digest, Named)>, Refusal>>()?;
+        let dead = self.dies(
+            held,
+            places
+                .iter()
+                .map(|(account, (seen, _))| (*account, seen.length)),
+        );
+        let by = Signer {
+            account: anchor.account,
+            device: entry.body.signer,
+        };
         // docs/spec/sync/keys.yaml, Sealer
         if self.kind(&anchor.account) == Some(Kind::Sealer) {
             return Err(SealError::unadmitted("an audience entry's signer").into());
@@ -448,7 +473,6 @@ impl Audience {
                 by,
                 member: member.clone(),
                 via: None,
-                seen: (own.clone(), recipient_at(held, &anchor.account, &own)?),
             },
             Op::Add {
                 member,
@@ -473,7 +497,6 @@ impl Audience {
                     by,
                     member: member.clone(),
                     via: Some(based(member.key, anchor.account, via)),
-                    seen: (seen.clone(), recipient_at(held, &member.key, seen)?),
                 }
             }
             // docs/spec/sync/keys.yaml, Invited
@@ -492,7 +515,9 @@ impl Audience {
             }
             Op::Invited { invite, proof } => {
                 let invited = self
-                    .live(invite, &dead)
+                    .invites
+                    .get(invite)
+                    .filter(|held| self.live(held, &dead))
                     .ok_or_else(|| SealError::unadmitted("a join of no live invite"))?;
                 if !proves(&invited.key, proof, invite, &anchor.account) {
                     return Err(SealError::forged("a join's proof").into());
@@ -500,7 +525,6 @@ impl Audience {
                 Said::Joins {
                     by,
                     invite: *invite,
-                    seen: (own.clone(), recipient_at(held, &anchor.account, &own)?),
                 }
             }
             Op::Remove { member } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
@@ -516,38 +540,20 @@ impl Audience {
                     member: member.clone(),
                 }
             }
-            // docs/spec/sync/keys.yaml, Staged
+            // docs/spec/sync/keys.yaml, Anchored
             Op::Key {
                 id,
                 recipient,
-                members,
                 prev,
             } if matches!(self.chain.named_as(), Name::Row { keyed: true, .. }) => {
-                let name = self.chain.fresh(id, recipient, prev.as_ref())?;
-                let rows = self
-                    .committed(held, members, &filed, &dead)
-                    .map_err(|refusal| match refusal {
-                        Refusal::Refused(_) if held.recipients(id).is_none() => {
-                            SealError::unread(*id).into()
-                        }
-                        refusal => refusal,
-                    })?;
-                // docs/spec/sync/keys.yaml, Anchored
-                if let Some((_, (seen, _))) =
-                    rows.iter().find(|(account, _)| *account == anchor.account)
-                    && *seen != own
-                {
-                    return Err(SealError::unadmitted(
-                        "an entry naming its signer's account past its anchor",
-                    )
-                    .into());
+                if anchor.length != self.place(&anchor.account) {
+                    return Err(SealError::unadmitted("a key past its signer's place").into());
                 }
                 Said::Keys {
                     id: *id,
-                    name,
+                    name: self.chain.fresh(id, recipient, prev.as_ref())?,
                     public: recipient.clone(),
                     link: prev.clone(),
-                    rows,
                 }
             }
             // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Succeeded
@@ -566,72 +572,30 @@ impl Audience {
                     generations: *generations,
                 })
             }
-            Op::Anchor => Said::Nothing,
+            // docs/spec/sync/keys.yaml, Anchored
+            Op::Anchor { .. }
+                if places.iter().skip(1).all(|(account, (seen, _))| {
+                    *account != anchor.account
+                        && seen.length >= self.place(account)
+                        && self.after(account, &dead) == Some(Now::Member)
+                        && self.kind(account) == Some(Kind::Account)
+                }) =>
+            {
+                Said::Nothing
+            }
             // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Keyring
             _ => return Err(SealError::unadmitted("an audience entry").into()),
         };
+        let killed = dead.iter().any(|node| self.borne(*node));
         Ok(Moves {
             tip,
             signer: (entry.body.signer, anchor.account),
             places,
             dead,
+            killed,
             said,
             from,
         })
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    fn filed(held: &dyn Held, id: &[u8; KEY_ID]) -> Result<Vec<(Digest, Seen)>, Refusal> {
-        let rows = held.recipients(id).unwrap_or_default();
-        if rows
-            .windows(2)
-            .any(|pair| pair[0].member.key >= pair[1].member.key)
-        {
-            return Err(SealError::malformed("recipients out of order").into());
-        }
-        Ok(rows
-            .iter()
-            .filter(|row| row.member.kind == Kind::Account)
-            .map(|row| (row.member.key, row.seen.clone()))
-            .collect())
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged, Anchored
-    fn committed(
-        &self,
-        held: &dyn Held,
-        members: &Digest,
-        filed: &[(Digest, Seen)],
-        dead: &BTreeSet<u32>,
-    ) -> Result<Vec<(Digest, Named)>, Refusal> {
-        let stands = |account: &Digest| {
-            self.after(account, dead) == Some(Now::Member)
-                && self.kind(account) == Some(Kind::Account)
-        };
-        if filed.iter().any(|(account, _)| !stands(account)) {
-            return Err(SealError::forged("a key's members").into());
-        }
-        let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-        let mut rows = Vec::new();
-        for (account, standing) in &self.standings {
-            if !stands(account) {
-                continue;
-            }
-            let seen = match filed.binary_search_by(|(filed, _)| filed.cmp(account)) {
-                Ok(at) => filed.get(at).map(|(_, seen)| seen),
-                Err(_) => standing.seen.as_ref().map(|(seen, _)| seen),
-            }
-            .ok_or_else(|| SealError::forged("a key's members"))?;
-            if seen.length < standing.place {
-                return Err(SealError::forged("a key's members").into());
-            }
-            commit(&mut commitment, *account, seen);
-            rows.push((*account, (seen.clone(), recipient_at(held, account, seen)?)));
-        }
-        if commitment.finish() != *members {
-            return Err(SealError::forged("a key's members").into());
-        }
-        Ok(rows)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
@@ -669,11 +633,10 @@ impl Audience {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
-    fn dies(&self, held: &dyn Held, places: &[(Digest, u32)]) -> BTreeSet<u32> {
+    fn dies(&self, held: &dyn Held, places: impl Iterator<Item = (Digest, u32)>) -> BTreeSet<u32> {
         let mut queue: Vec<u32> = places
-            .iter()
             .filter(|(account, to)| *to > self.place(account))
-            .filter_map(|(account, to)| Some((*account, *to, held.account(account)?)))
+            .filter_map(|(account, to)| Some((account, to, held.account(&account)?)))
             .flat_map(|(account, to, log)| {
                 log.dismissed(self.place(&account), to)
                     .flat_map(move |device| {
@@ -709,9 +672,32 @@ impl Audience {
             .map(|(_, leaf)| *leaf)
     }
 
+    /// docs/spec/sync/keys.yaml, Staged, Invited
+    fn borne(&self, node: u32) -> bool {
+        let mut leaves = self
+            .leaves
+            .range((node, Leaf::Account([0; 32]))..=(node, Leaf::Invite(u32::MAX)));
+        matches!(leaves.next(), Some((_, Leaf::Account(_))))
+            || matches!(
+                self.leaves
+                    .range((node, Leaf::Invite(0))..=(node, Leaf::Invite(u32::MAX)))
+                    .next_back(),
+                Some((_, Leaf::Invite(mint))) if self.unremoved(*mint)
+            )
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited
+    fn unremoved(&self, mint: u32) -> bool {
+        self.removes.last().is_none_or(|at| mint > *at)
+    }
+
     /// docs/spec/sync/keys.yaml, Anchored
     fn voided(&self, rests: u32, dead: &BTreeSet<u32>) -> bool {
-        dead.contains(&rests) || self.nodes.get(&rests).is_some_and(|node| node.dead)
+        dead.contains(&rests)
+            || self
+                .nodes
+                .get(&rests)
+                .is_some_and(|node| node.dead.is_some())
     }
 
     fn word(&self, account: &Digest) -> Option<Word> {
@@ -727,10 +713,46 @@ impl Audience {
         })
     }
 
-    fn live(&self, invite: &Digest, dead: &BTreeSet<u32>) -> Option<&Invite> {
-        self.invites
-            .get(invite)
-            .filter(|held| held.ended.is_none() && !self.voided(held.rests, dead))
+    /// docs/spec/sync/keys.yaml, Invited
+    fn live(&self, invite: &Invite, dead: &BTreeSet<u32>) -> bool {
+        invite.spent.is_none() && self.unremoved(invite.at) && !self.voided(invite.rests, dead)
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited, Trusted
+    fn ended(&self, invite: &Invite) -> Option<u32> {
+        let removed = self
+            .removes
+            .get(self.removes.partition_point(|at| *at <= invite.at))
+            .copied();
+        let died = self.nodes.get(&invite.rests).and_then(|node| node.dead);
+        [invite.spent, removed, died].into_iter().flatten().min()
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn death(&self, account: &Digest) -> Option<u32> {
+        self.nodes.get(&self.word(account)?.rests)?.dead
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn chose(&self, account: &Digest) -> bool {
+        matches!(
+            self.word(account),
+            Some(Word {
+                stance: Stance::Removed,
+                ..
+            })
+        )
+    }
+
+    /// docs/spec/sync/seal.yaml, Spans
+    fn wrapped_at(&self, account: &Digest, at: usize) -> Option<&[u8; 32]> {
+        if self
+            .death(account)
+            .is_some_and(|died| at >= self.chain.made_before(died))
+        {
+            return None;
+        }
+        self.standings.get(account)?.wrapped(at)
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
@@ -760,27 +782,6 @@ fn based(member: Digest, by: Digest, via: &[Digest]) -> Vec<Digest> {
     basis
 }
 
-fn commit(hash: &mut Hasher, account: Digest, seen: &Seen) {
-    hash.fixed(&[Kind::Account as u8])
-        .fixed(&account)
-        .fixed(&seen.length.to_le_bytes())
-        .fixed(&seen.tip);
-}
-
-/// docs/spec/sync/seal.yaml, Entries
-pub fn committed(recipients: &[Recipient]) -> Result<Digest, SealError> {
-    let mut hash = Hasher::new(Domain::SEAL_MEMBERS);
-    for pair in recipients.windows(2) {
-        if pair[0].member.key >= pair[1].member.key {
-            return Err(SealError::malformed("recipients out of order"));
-        }
-    }
-    for recipient in recipients {
-        commit(&mut hash, recipient.member.key, &recipient.seen);
-    }
-    Ok(hash.finish())
-}
-
 impl Audience {
     /// docs/spec/sync/keys.yaml, Anchored, Generation, Invited
     #[expect(clippy::too_many_lines, reason = "docs/spec/sync/keys.yaml, Anchored")]
@@ -790,33 +791,24 @@ impl Audience {
             signer: (device, account),
             places,
             dead,
+            killed: _,
             said,
             from,
         } = moves;
         let at = u32::try_from(self.chain.length()).unwrap_or(u32::MAX);
         let newest = self.chain.generations().checked_sub(1);
-        for (account, place) in places {
-            let standing = self.standing(account);
-            standing.place = standing.place.max(place);
-        }
+        self.moved(places);
         for node in dead {
             self.kill(node, at);
         }
         match said {
-            Said::Admits {
-                by,
-                member,
-                via,
-                seen,
-            } => {
+            Said::Admits { by, member, via } => {
                 let rests = match via {
                     Some(_) => self.enter(at, by),
                     None => ROOT,
                 };
-                let standing = self.standing(member.key);
-                standing.kind = member.kind;
-                standing.basis = via;
-                self.seat(member.key, seen, newest);
+                self.seat(member.key, member.kind);
+                self.standing(member.key).basis = via;
                 self.speak(
                     member.key,
                     Word {
@@ -826,15 +818,13 @@ impl Audience {
                     },
                 );
             }
-            Said::Joins { by, invite, seen } => {
+            Said::Joins { by, invite } => {
                 let minted = self
                     .invites
                     .get(&invite)
                     .map(|held| (held.at, held.rests, held.by));
-                let standing = self.standing(by.account);
-                standing.kind = Kind::Account;
-                standing.basis = minted.map(|(_, _, minter)| vec![minter]);
-                self.seat(by.account, seen, newest);
+                self.seat(by.account, Kind::Account);
+                self.standing(by.account).basis = minted.map(|(_, _, minter)| vec![minter]);
                 let rests = minted.map_or(ROOT, |(_, rests, _)| rests);
                 self.speak(
                     by.account,
@@ -844,14 +834,16 @@ impl Audience {
                         rests,
                     },
                 );
-                if let Some((mint, ..)) = minted {
-                    self.end(mint, at);
+                if let Some(held) = self.invites.get_mut(&invite) {
+                    held.spent = Some(at);
+                    let mint = held.at;
+                    self.unleaf(rests, Leaf::Invite(mint));
+                    self.collect(rests);
                 }
             }
             Said::Removes { by, member } => {
                 let rests = self.enter(at, by);
                 self.leave(member.key, at);
-                self.dropped.remove(&member.key);
                 self.speak(
                     member.key,
                     Word {
@@ -861,9 +853,7 @@ impl Audience {
                     },
                 );
                 // docs/spec/sync/keys.yaml, Invited
-                while let Some((&mint, _)) = self.open.first_key_value() {
-                    self.end(mint, at);
-                }
+                self.removes.push(at);
             }
             Said::Mints {
                 by,
@@ -874,8 +864,7 @@ impl Audience {
             } => {
                 let rests = self.enter(at, by);
                 self.chain.publish(name, &public);
-                self.leaves.insert((rests, Leaf::Invite(at)));
-                self.open.insert(at, digest);
+                self.leaf(rests, Leaf::Invite(at));
                 self.invites.insert(
                     digest,
                     Invite {
@@ -885,7 +874,7 @@ impl Audience {
                         rests,
                         by: by.account,
                         signer: by.device,
-                        ended: None,
+                        spent: None,
                         entry: tip,
                     },
                 );
@@ -895,20 +884,8 @@ impl Audience {
                 name,
                 public,
                 link,
-                rows,
             } => {
-                let next = self.chain.generations();
-                for account in std::mem::take(&mut self.removing) {
-                    if self.now(&account) != Some(Now::Member) {
-                        self.standing(account).unwrap_from(next);
-                    }
-                }
-                for (account, seen) in rows {
-                    let standing = self.standing(account);
-                    standing.wrap_to(next, seen.1);
-                    standing.seen = Some(seen);
-                }
-                self.unfiled.remove(&id);
+                self.removing.clear();
                 self.chain.push(id, name, &public, link);
             }
             Said::Succeeds(succession) => self.succeeds = Some(succession),
@@ -926,15 +903,44 @@ impl Audience {
         self.standings.entry(account).or_insert_with(Stand::new)
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored, Recipient
-    fn seat(&mut self, account: Digest, seen: Named, newest: Option<usize>) {
-        self.removing.remove(&account);
-        self.dropped.remove(&account);
-        let standing = self.standing(account);
-        if let Some(newest) = newest {
-            standing.wrap_to(newest, seen.1);
+    /// docs/spec/sync/keys.yaml, Recipient; docs/spec/sync/seal.yaml, Spans
+    fn moved(&mut self, places: Vec<(Digest, Named)>) {
+        let next = self.chain.generations();
+        for (account, named) in places {
+            let member = self.member(&account);
+            let standing = self.standing(account);
+            if named.0.length > standing.place() {
+                if member {
+                    standing.wrap_to(next, named.1);
+                }
+                standing.at = Some(named);
+            }
         }
-        standing.seen = Some(seen);
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/seal.yaml, Spans
+    fn seat(&mut self, account: Digest, kind: Kind) {
+        let generations = self.chain.generations();
+        if let Some(died) = self.death(&account) {
+            if !self.chose(&account) {
+                self.removals.insert(account, died);
+            }
+            let made = self.chain.made_before(died);
+            if made < generations {
+                self.standing(account).unwrap_from(made);
+            }
+        }
+        self.removing.remove(&account);
+        if kind == Kind::Sealer {
+            self.sealers.insert(account);
+        } else {
+            self.sealers.remove(&account);
+        }
+        let standing = self.standing(account);
+        standing.kind = kind;
+        if let Some((_, recipient)) = standing.at {
+            standing.wrap_to(generations.saturating_sub(1), recipient);
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -950,18 +956,57 @@ impl Audience {
         self.nodes.entry(node).or_insert(Node {
             by,
             rests: from,
-            dead: false,
+            dead: None,
+            members: 0,
+            leaves: 0,
+            children: 0,
         });
-        self.under.insert((from, node));
+        if self.under.insert((from, node))
+            && let Some(parent) = self.nodes.get_mut(&from)
+        {
+            parent.children += 1;
+        }
         node
     }
 
-    fn speak(&mut self, account: Digest, word: Word) {
-        let before = self.standing(account).word.replace(word);
-        if let Some(before) = before {
-            self.leaves.remove(&(before.rests, Leaf::Account(account)));
+    fn leaf(&mut self, at: u32, leaf: Leaf) {
+        if self.leaves.insert((at, leaf))
+            && let Some(node) = self.nodes.get_mut(&at)
+        {
+            node.leaves += 1;
         }
-        self.leaves.insert((word.rests, Leaf::Account(account)));
+    }
+
+    fn unleaf(&mut self, at: u32, leaf: Leaf) {
+        if self.leaves.remove(&(at, leaf))
+            && let Some(node) = self.nodes.get_mut(&at)
+        {
+            node.leaves -= 1;
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/seal.yaml, Verifier
+    fn speak(&mut self, account: Digest, word: Word) {
+        let stood = self.stands(&account);
+        let standing = self.standing(account);
+        let account_kind = standing.kind == Kind::Account;
+        let before = standing.word.replace(word);
+        if let Some(before) = before {
+            self.unleaf(before.rests, Leaf::Account(account));
+            if stood {
+                self.count -= 1;
+                if let Some(node) = self.nodes.get_mut(&before.rests) {
+                    node.members -= 1;
+                }
+            }
+        }
+        self.leaf(word.rests, Leaf::Account(account));
+        if account_kind && !matches!(word.stance, Stance::Removed) {
+            self.count += 1;
+            if let Some(node) = self.nodes.get_mut(&word.rests) {
+                node.members += 1;
+            }
+        }
         if let Some(before) = before {
             self.collect(before.rests);
         }
@@ -969,13 +1014,16 @@ impl Audience {
 
     /// docs/spec/sync/keys.yaml, Anchored
     fn collect(&mut self, at: u32) {
-        if self.leaves(at).next().is_some() || self.under(at).next().is_some() {
-            return;
-        }
-        let Some(node) = self.nodes.remove(&at) else {
+        let Some(node) = self.nodes.get(&at) else {
             return;
         };
-        self.release(at, node.by, node.rests);
+        if node.leaves > 0 || node.children > 0 {
+            return;
+        }
+        let (by, rests) = (node.by, node.rests);
+        self.nodes.remove(&at);
+        self.dead.remove(&at);
+        self.release(at, by, rests);
     }
 
     fn release(&mut self, at: u32, by: Signer, rests: u32) {
@@ -983,7 +1031,11 @@ impl Audience {
         if self.signed.get(&key) == Some(&at) {
             self.signed.remove(&key);
         }
-        self.under.remove(&(rests, at));
+        if self.under.remove(&(rests, at))
+            && let Some(parent) = self.nodes.get_mut(&rests)
+        {
+            parent.children -= 1;
+        }
         self.collect(rests);
     }
 
@@ -992,59 +1044,28 @@ impl Audience {
         let Some(node) = self.nodes.get_mut(&at) else {
             return;
         };
-        node.dead = true;
-        let (by, rests) = (node.by, node.rests);
-        let leaves: Vec<Leaf> = self.leaves(at).collect();
-        for leaf in leaves {
-            match leaf {
-                Leaf::Account(account) => {
-                    if !matches!(
-                        self.word(&account),
-                        Some(Word {
-                            stance: Stance::Removed,
-                            ..
-                        })
-                    ) {
-                        self.leave(account, entry);
-                    }
-                    self.dropped.insert(account);
-                    self.dropped_at = Some(entry);
-                }
-                Leaf::Invite(mint) => self.end(mint, entry),
-            }
+        node.dead = Some(entry);
+        let (by, rests, members) = (node.by, node.rests, node.members);
+        if members > 0 {
+            self.count -= members as usize;
+            self.dropped_at = Some(entry);
         }
+        self.dead.insert(at);
         self.release(at, by, rests);
-    }
-
-    /// docs/spec/sync/keys.yaml, Invited
-    fn end(&mut self, mint: u32, entry: u32) {
-        let Some(invite) = self.open.remove(&mint) else {
-            return;
-        };
-        let Some(invite) = self.invites.get_mut(&invite) else {
-            return;
-        };
-        invite.ended = Some(entry);
-        let rests = invite.rests;
-        self.leaves.remove(&(rests, Leaf::Invite(mint)));
-        self.collect(rests);
     }
 
     /// docs/spec/sync/keys.yaml, Generation, Sealer
     fn leave(&mut self, account: Digest, entry: u32) {
-        let keyed = self.chain.generations() > 0;
         let next = self.chain.generations();
+        let cut = self
+            .death(&account)
+            .map_or(next, |died| self.chain.made_before(died));
         self.removals.insert(account, entry);
+        self.sealers.remove(&account);
         let standing = self.standing(account);
-        match standing.kind {
-            Kind::Sealer => {
-                standing.unwrap_from(next);
-                self.removing.insert(account);
-            }
-            _ if keyed => {
-                self.removing.insert(account);
-            }
-            _ => {}
+        standing.unwrap_from(cut);
+        if standing.kind == Kind::Sealer || next > 0 {
+            self.removing.insert(account);
         }
     }
 
@@ -1057,22 +1078,20 @@ impl Audience {
     /// docs/spec/sync/keys.yaml, Anchored
     #[must_use]
     pub fn place(&self, account: &Digest) -> u32 {
-        self.standings
-            .get(account)
-            .map_or_default(|standing| standing.place)
+        self.standings.get(account).map_or_default(Stand::place)
     }
 
     /// docs/spec/sync/keys.yaml, Recipient
     #[must_use]
     pub fn seen(&self, account: &Digest) -> Option<&Seen> {
-        let (seen, _) = self.standings.get(account)?.seen.as_ref()?;
+        let (seen, _) = self.standings.get(account)?.at.as_ref()?;
         Some(seen)
     }
 
     /// docs/spec/sync/keys.yaml, Recipient
     #[must_use]
     pub fn latest_recipient(&self, account: &Digest) -> Option<&[u8; 32]> {
-        let (_, recipient) = self.standings.get(account)?.seen.as_ref()?;
+        let (_, recipient) = self.standings.get(account)?.at.as_ref()?;
         Some(recipient)
     }
 
@@ -1085,7 +1104,7 @@ impl Audience {
     /// docs/spec/sync/keys.yaml, Anchored
     #[must_use]
     pub fn drops(&self, held: &dyn Held, places: &[(Digest, u32)]) -> BTreeSet<Digest> {
-        let dead = self.dies(held, places);
+        let dead = self.dies(held, places.iter().copied());
         dead.iter()
             .flat_map(|node| self.leaves(*node))
             .filter_map(|leaf| match leaf {
@@ -1097,26 +1116,36 @@ impl Audience {
 
     /// docs/spec/sync/keys.yaml, Anchored
     pub fn dropped(&self) -> impl Iterator<Item = &Digest> + '_ {
-        self.dropped.iter()
+        self.dead.iter().flat_map(|at| {
+            self.leaves
+                .range((*at, Leaf::Account([0; 32]))..=(*at, Leaf::Account([u8::MAX; 32])))
+                .filter_map(|(_, leaf)| match leaf {
+                    Leaf::Account(account) => Some(account),
+                    Leaf::Invite(_) => None,
+                })
+        })
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored
+    /// docs/spec/sync/keys.yaml, Anchored, Generation, Sealer
     #[must_use]
-    pub const fn dropped_at(&self) -> Option<u32> {
-        self.dropped_at
+    pub fn dropped_at(&self) -> Option<u32> {
+        let sealers = self.sealers.iter().filter_map(|sealer| self.death(sealer));
+        sealers.chain(self.dropped_at).max()
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
     pub fn removed(&self, account: &Digest) -> Option<u64> {
-        self.removals.get(account).copied().map(u64::from)
+        self.death(account)
+            .filter(|_| !self.chose(account))
+            .or_else(|| self.removals.get(account).copied())
+            .map(u64::from)
     }
 
     /// docs/spec/sync/peers.yaml, Room
     pub fn departed(&self) -> impl Iterator<Item = &Digest> + '_ {
-        self.removals
-            .keys()
-            .filter(|account| self.now(account) != Some(Now::Member))
+        let left: BTreeSet<&Digest> = self.removals.keys().chain(self.dropped()).collect();
+        left.into_iter().filter(|account| !self.member(account))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/peers.yaml, Room
@@ -1138,8 +1167,13 @@ impl Audience {
 
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
-    pub fn count(&self) -> usize {
-        self.members().count()
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged
+    pub(crate) fn stands(&self, account: &Digest) -> bool {
+        self.member(account) && self.kind(account) == Some(Kind::Account)
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -1195,7 +1229,7 @@ impl Audience {
         let (Some((_, at)), Some(held)) = (self.admitted(account), self.invites.get(invite)) else {
             return false;
         };
-        u64::from(held.at) < at && held.ended.is_none_or(|ended| at <= u64::from(ended))
+        u64::from(held.at) < at && self.ended(held).is_none_or(|ended| at <= u64::from(ended))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
@@ -1217,7 +1251,7 @@ impl Audience {
     pub fn invite(&self, key: &[u8; 32]) -> Option<(&Digest, &[u8; 32])> {
         self.invites
             .iter()
-            .find(|(_, held)| held.ended.is_none() && held.key == *key)
+            .find(|(_, held)| held.key == *key && self.live(held, &BTreeSet::new()))
             .map(|(digest, held)| (digest, &held.recipient))
     }
 
@@ -1226,7 +1260,7 @@ impl Audience {
     pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
         self.invites
             .get(invite)
-            .map(|held| (u64::from(held.at), held.ended.is_none()))
+            .map(|held| (u64::from(held.at), self.live(held, &BTreeSet::new())))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
@@ -1252,7 +1286,7 @@ impl Audience {
         self.invites
             .iter()
             .filter(|(_, invite)| {
-                invite.ended.is_none()
+                self.live(invite, &BTreeSet::new())
                     && held
                         .account(&invite.by)
                         .is_none_or(|log| log.device(&invite.signer))
@@ -1298,32 +1332,28 @@ impl Audience {
         self.reappended
     }
 
-    /// docs/spec/sync/keys.yaml, Staged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn rebuilt(&self) -> u64 {
-        self.rebuilt
-    }
-
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
     #[must_use]
     pub fn removing(&self) -> bool {
+        let generations = self.chain.generations();
         !self.removing.is_empty()
+            || generations > 0
+                && self
+                    .dropped_at()
+                    .is_some_and(|at| self.chain.made_before(at) == generations)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Staged
     #[must_use]
     pub fn wrapped(&self, account: &Digest) -> Option<&[u8; 32]> {
-        self.standings
-            .get(account)?
-            .wrapped(self.chain.generations().checked_sub(1)?)
+        self.wrapped_at(account, self.chain.generations().checked_sub(1)?)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Recipient
     #[must_use]
     pub fn recipient(&self, id: &[u8; KEY_ID], account: &Digest) -> Option<&[u8; 32]> {
         let at = usize::try_from(self.chain.ordinal(id)?).ok()?;
-        self.standings.get(account)?.wrapped(at)
+        self.wrapped_at(account, at)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
@@ -1343,7 +1373,7 @@ impl Audience {
         self.standings
             .get(account)
             .filter(|standing| standing.kind == kind)
-            .and_then(|standing| standing.wrapped(at))
+            .and_then(|_| self.wrapped_at(account, at))
             .and_then(|recipient| {
                 let log = held.account(account).filter(|log| log.root() == account)?;
                 Some((log, log.index_of(recipient)?))
@@ -1416,16 +1446,16 @@ impl Audience {
                 .is_some_and(|log| log.root() == account && log.device(signer))
         };
         self.standings
-            .iter()
-            .filter(|(account, _)| !covered || device(account))
-            .find(|(account, standing)| {
-                standing.wrapped(at).is_some_and(|recipient| {
+            .keys()
+            .filter(|account| !covered || device(account))
+            .find(|account| {
+                self.wrapped_at(account, at).is_some_and(|recipient| {
                     held.account(account)
                         .and_then(|log| Some((log, log.index_of(recipient)?)))
                         .is_none_or(|(log, keyed)| !log.superseded(keyed))
                 })
             })
-            .map(|(account, _)| *account)
+            .copied()
             .or_else(|| {
                 (at + 1 >= self.chain.generations()
                     && (!covered

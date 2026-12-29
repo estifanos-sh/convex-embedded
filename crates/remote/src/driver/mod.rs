@@ -45,8 +45,8 @@ use hosted::Hosted;
 pub use identity::AcceptedIdentity;
 use identity::{Identity, Parked, unnamed};
 pub use keyrings::{
-    KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringCursor, KeyringRead,
-    KeyringReads, KeyringRefusal, KeyringSource, KeyringWrite, Ridden,
+    KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringRead, KeyringReads,
+    KeyringRefusal, KeyringSource, KeyringWrite, Ridden,
 };
 use link::{Link, Received, Session};
 use ops::{Completion, Host, OpId, Retry, Waiter};

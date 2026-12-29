@@ -1,7 +1,9 @@
-//! `bench-core standing oracle <trace.json> [plain]`: the audience fold of `crates/seal` as a port of
-//! `lake exe oracle standing` (`lean/Oracle/Standing.lean`, which names the trace's layout). Each
-//! abstract account log and candidate audience entry is signed for real, folded, and printed as the
-//! model prints it. `plain` is the control: it drops nobody, printing a dropped account as a member.
+//! `bench-core standing oracle|staged <trace.json> [plain]`: the audience fold of `crates/seal` as a
+//! port of `lake exe oracle standing` (`lean/Oracle/Standing.lean`, which names the trace's layout),
+//! and its staging as a port of `lake exe oracle staged` (`lean/Oracle/Staged.lean`). Each abstract
+//! account log and candidate audience entry is signed for real, folded, and printed as the model
+//! prints it. `plain` is the control of `oracle`: it drops nobody, printing a dropped account as a
+//! member; that of `staged` ends no staging on an entry.
 
 #![expect(
     clippy::too_many_lines,
@@ -12,10 +14,7 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Seen};
-use seal::{
-    Audience, Device, Entropy, Held, Invitation, KEY_ID, Key, Log, Now, Recipient, Request,
-    SealError,
-};
+use seal::{Audience, Device, Entropy, Held, Invitation, Key, Log, Now, Request, SealError, Stage};
 use serde_json::{Value, json};
 use value::Digest;
 
@@ -65,8 +64,6 @@ impl Account {
             digests: vec![root],
             entries: vec![root_entry],
         };
-        let mut members: BTreeMap<[u8; 32], (Kind, [u8; 32])> =
-            BTreeMap::from([(first.key(), (Kind::Device, *first.holder().public()))]);
         let mut seated = BTreeMap::from([(0, first)]);
         let mut older: Option<Key> = None;
         for (at, op) in ops.iter().enumerate().skip(1) {
@@ -87,22 +84,9 @@ impl Account {
                         .as_ref()
                         .map(|older| seal::link(entropy, &root, &key, older))
                         .transpose()?;
-                    let enrolled: Vec<(Member, [u8; 32])> = members
-                        .iter()
-                        .map(|(key, (kind, recipient))| {
-                            (
-                                Member {
-                                    kind: *kind,
-                                    key: *key,
-                                },
-                                *recipient,
-                            )
-                        })
-                        .collect();
                     let op = Op::Key {
                         id: *key.id(),
                         recipient: holder.published().clone(),
-                        members: seal::enrolled(&enrolled)?,
                         prev: link,
                     };
                     older = Some(key);
@@ -110,7 +94,6 @@ impl Account {
                 }
                 "seat" if at == 2 => {
                     let held = rescue(number)?;
-                    members.insert(held.key(), (Kind::Recovery, *held.holder().public()));
                     let op = Op::Add {
                         member: Member {
                             kind: Kind::Recovery,
@@ -126,7 +109,6 @@ impl Account {
                     let added = device(number, number_of()?)?;
                     let proof = Request::new(&added, &root)?.proof(&root)?;
                     let signer = signer_of(&seated, None)?;
-                    members.insert(added.key(), (Kind::Device, *added.holder().public()));
                     let op = Op::Approved {
                         member: added.key(),
                         proof,
@@ -139,7 +121,6 @@ impl Account {
                     let gone = number_of()?;
                     let signer = signer_of(&seated, Some(gone))?;
                     let held = seated.remove(&gone).ok_or("a device to dismiss")?;
-                    members.remove(&held.key());
                     let op = Op::Remove {
                         member: Member {
                             kind: Kind::Device,
@@ -151,13 +132,6 @@ impl Account {
                 "reset" => {
                     let kept = device(number, number_of()?)?;
                     let recovery = rescue(number)?;
-                    members = BTreeMap::from([
-                        (
-                            recovery.key(),
-                            (Kind::Recovery, *recovery.holder().public()),
-                        ),
-                        (kept.key(), (Kind::Device, *kept.holder().public())),
-                    ]);
                     let op = Op::Reset {
                         keep: kept.key(),
                         public: kept.holder().published().clone(),
@@ -198,16 +172,11 @@ impl Account {
 #[derive(Default)]
 struct Read {
     accounts: BTreeMap<Digest, Log>,
-    rows: BTreeMap<[u8; KEY_ID], Vec<Recipient>>,
 }
 
 impl Held for Read {
     fn account(&self, root: &Digest) -> Option<&Log> {
         self.accounts.get(root)
-    }
-
-    fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
-        self.rows.get(key).map(Vec::as_slice)
     }
 
     fn holders(&self, _device: &[u8; 32]) -> Vec<Digest> {
@@ -221,44 +190,54 @@ fn pair(value: &Value) -> Result<(usize, u64), Refused> {
     Ok((usize::try_from(account)?, length))
 }
 
-/// Folds one sequence, `verdicts` gaining each candidate's and `states` each account's standing
-/// after each admitted one.
-fn fold(
-    sequence: &Value,
-    plain: bool,
-    verdicts: &mut Vec<Value>,
-    states: &mut Vec<Value>,
-) -> Result<(), Refused> {
-    let mut entropy = Entropy::new([3; 32]);
-    let logs = sequence
-        .get("accounts")
-        .and_then(Value::as_array)
-        .ok_or("account logs")?;
-    let mut accounts = Vec::with_capacity(ACCOUNTS);
-    for (number, ops) in logs.iter().enumerate() {
-        let ops = ops.as_array().ok_or("an account log")?;
-        accounts.push(Account::drawn(number, ops, &mut entropy)?);
+/// One sequence's account logs, and the audience log as it is drawn.
+struct Room {
+    entropy: Entropy,
+    accounts: Vec<Account>,
+    held: Read,
+    entries: Vec<Entry>,
+    audience: Option<Audience>,
+    older: Option<Key>,
+}
+
+impl Room {
+    fn open(sequence: &Value) -> Result<Self, Refused> {
+        let mut entropy = Entropy::new([3; 32]);
+        let logs = sequence
+            .get("accounts")
+            .and_then(Value::as_array)
+            .ok_or("account logs")?;
+        let mut accounts = Vec::with_capacity(ACCOUNTS);
+        for (number, ops) in logs.iter().enumerate() {
+            let ops = ops.as_array().ok_or("an account log")?;
+            accounts.push(Account::drawn(number, ops, &mut entropy)?);
+        }
+        let mut held = Read::default();
+        for account in &accounts {
+            held.accounts
+                .insert(*account.log.root(), Log::verify(&account.entries)?);
+        }
+        Ok(Self {
+            entropy,
+            accounts,
+            held,
+            entries: Vec::new(),
+            audience: None,
+            older: None,
+        })
     }
-    let roots: Vec<Digest> = accounts.iter().map(|each| *each.log.root()).collect();
-    let mut held = Read::default();
-    for account in &accounts {
-        held.accounts
-            .insert(*account.log.root(), Log::verify(&account.entries)?);
+
+    fn account(&self, number: usize) -> Result<&Account, Refused> {
+        Ok(self.accounts.get(number).ok_or("no such account")?)
     }
-    let account_of = |number: usize| accounts.get(number).ok_or("no such account");
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut audience: Option<Audience> = None;
-    let mut older: Option<Key> = None;
-    for entry in sequence
-        .get("entries")
-        .and_then(Value::as_array)
-        .ok_or("entries")?
-    {
-        let at = entries.len();
+
+    /// The candidate `entry` draws, signed at the log's tip, and the generation a `Key` makes.
+    fn draw(&mut self, entry: &Value) -> Result<(Entry, Option<Key>), Refused> {
+        let at = self.entries.len();
         let field = |name: &str| entry.get(name).and_then(Value::as_u64).ok_or("an entry");
         let number = usize::try_from(field("account")?)?;
         let signer = device(number, field("device")?)?;
-        let own = account_of(number)?;
+        let own = self.account(number)?;
         let seen = own.seen(field("len")?)?;
         let anchor = Anchor {
             account: *own.log.root(),
@@ -274,11 +253,11 @@ fn fold(
         let member = |number: usize| {
             Ok::<_, Refused>(Member {
                 kind: Kind::Account,
-                key: *account_of(number)?.log.root(),
+                key: *self.account(number)?.log.root(),
             })
         };
         let invitation = |at: usize| Invitation::new([u8::try_from(at).unwrap_or(u8::MAX); 16]);
-        let root = entries.first().map(Entry::digest).transpose()?;
+        let root = self.entries.first().map(Entry::digest).transpose()?;
         let mut keyed = None;
         let op = match kind {
             "root" => Op::Root {
@@ -295,7 +274,7 @@ fn fold(
                 let length = drawn.get(2).and_then(Value::as_u64).ok_or("a length")?;
                 Op::Add {
                     member: member(added)?,
-                    seen: Some(account_of(added)?.seen(length)?),
+                    seen: Some(self.account(added)?.seen(length)?),
                     via: Vec::new(),
                     public: None,
                 }
@@ -312,74 +291,113 @@ fn fold(
             }
             "invited" => {
                 let minted = target()?;
-                let invite = entries.get(minted).ok_or("an invite")?.digest()?;
+                let invite = self.entries.get(minted).ok_or("an invite")?.digest()?;
                 Op::Invited {
                     invite,
-                    proof: invitation(minted).prove(&invite, account_of(number)?.log.root())?,
+                    proof: invitation(minted).prove(&invite, self.account(number)?.log.root())?,
                 }
             }
             "key" => {
                 let root = root.ok_or("a key before the root")?;
-                let key = Key::fresh(&mut entropy)?;
-                let link = older
+                let key = Key::fresh(&mut self.entropy)?;
+                let link = self
+                    .older
                     .as_ref()
-                    .map(|older| seal::link(&mut entropy, &root, &key, older))
+                    .map(|older| seal::link(&mut self.entropy, &root, &key, older))
                     .transpose()?;
-                let mut rows = Vec::new();
-                for each in drawn.get(1).and_then(Value::as_array).ok_or("wraps")? {
-                    let (number, length) = pair(each)?;
-                    rows.push(Recipient {
-                        member: member(number)?,
-                        seen: account_of(number)?.seen(length)?,
-                    });
-                }
-                rows.sort_by_key(|row| row.member.key);
                 let op = Op::Key {
                     id: *key.id(),
                     recipient: key.holder()?.published().clone(),
-                    members: seal::committed(&rows)?,
                     prev: link,
                 };
-                held.rows.insert(*key.id(), rows);
                 keyed = Some(key);
                 op
             }
-            "anchor" => Op::Anchor,
+            "anchor" => {
+                let mut seen = Vec::new();
+                for each in drawn.get(1).and_then(Value::as_array).ok_or("lengths")? {
+                    let (number, length) = pair(each)?;
+                    let account = self.account(number)?;
+                    let at = account.seen(length)?;
+                    seen.push(Anchor {
+                        account: *account.log.root(),
+                        length: at.length,
+                        tip: at.tip,
+                    });
+                }
+                seen.sort_by_key(|each| each.account);
+                Op::Anchor { seen }
+            }
             _ => return Err("an op".into()),
         };
-        let prev = entries.last().map(Entry::digest).transpose()?;
-        entries.push(Entry::signed(
-            &signer,
-            prev.unwrap_or_default(),
-            Some(anchor),
-            op,
-        )?);
-        let taken = match &mut audience {
-            Some(audience) => audience.extend(&entries, &held),
-            None => Audience::verify(&entries, &held).map(|first| audience = Some(first)),
+        let prev = self.entries.last().map(Entry::digest).transpose()?;
+        let entry = Entry::signed(&signer, prev.unwrap_or_default(), Some(anchor), op)?;
+        Ok((entry, keyed))
+    }
+
+    /// Orders `entry` when the fold takes it and `ordered` does, answering whether the fold took it.
+    fn order(
+        &mut self,
+        (entry, keyed): (Entry, Option<Key>),
+        ordered: &mut dyn FnMut(&Audience, &seal::Moves) -> bool,
+    ) -> Result<bool, Refused> {
+        let Some(audience) = &mut self.audience else {
+            return Ok(match Audience::open(&entry, &self.held) {
+                Ok(first) => {
+                    self.audience = Some(first);
+                    self.entries.push(entry);
+                    true
+                }
+                Err(SealError::Unadmitted(_) | SealError::Forged(_) | SealError::Malformed(_)) => {
+                    false
+                }
+                Err(error) => return Err(error.into()),
+            });
         };
-        match taken {
-            Ok(()) => {}
-            Err(SealError::Unadmitted(_) | SealError::Forged(_)) => {
-                entries.pop();
-                verdicts.push(json!("refused"));
-                continue;
+        match audience.judge(&entry, &self.held) {
+            Ok(moves) => {
+                if ordered(audience, &moves) {
+                    audience.apply(moves);
+                    self.older = keyed.or_else(|| self.older.take());
+                    self.entries.push(entry);
+                }
+                Ok(true)
             }
-            Err(error) => return Err(error.into()),
+            Err(refusal) => match SealError::from(refusal) {
+                SealError::Unadmitted(_) | SealError::Forged(_) | SealError::Malformed(_) => {
+                    Ok(false)
+                }
+                error => Err(error.into()),
+            },
         }
-        verdicts.push(json!("admitted"));
-        older = keyed.or(older);
-        let audience = audience.as_ref().ok_or("a fold")?;
-        let state: Vec<Value> = roots
+    }
+
+    /// The name of generation `generation`, the first 1, of account `number`'s log.
+    fn recipient(&self, number: usize, generation: u64) -> Result<[u8; 32], Refused> {
+        let root = self.account(number)?.log.root();
+        let log = self.held.accounts.get(root).ok_or("an account log")?;
+        Ok(generation
+            .checked_sub(1)
+            .and_then(|at| u32::try_from(at).ok())
+            .and_then(|at| log.generation(at))
+            .map_or([0; 32], |(_, recipient)| *recipient))
+    }
+
+    /// Each account's standing, place and the generation of its recipient there, then the count.
+    fn state(&self, plain: bool) -> Result<Value, Refused> {
+        let audience = self.audience.as_ref().ok_or("a fold")?;
+        let mut state: Vec<Value> = self
+            .accounts
             .iter()
-            .map(|account| {
+            .map(|each| {
+                let account = each.log.root();
                 let now = audience.now(account).map(|now| match now {
                     Now::Dropped if !plain => "dropped",
                     Now::Member | Now::Dropped => "member",
                     Now::Gone => "gone",
                 });
                 let recipient = audience.latest_recipient(account).and_then(|recipient| {
-                    let log = held.accounts.get(account)?;
+                    let log = self.held.accounts.get(account)?;
                     let newest = log.newest()?;
                     (0..=newest)
                         .find(|at| {
@@ -391,14 +409,105 @@ fn fold(
                 json!([now, audience.place(account), recipient])
             })
             .collect();
-        states.push(Value::Array(state));
+        state.push(json!(audience.count()));
+        Ok(Value::Array(state))
+    }
+}
+
+/// Folds one sequence, `verdicts` gaining each candidate's and `states` each account's standing
+/// after each admitted one.
+fn fold(
+    sequence: &Value,
+    plain: bool,
+    verdicts: &mut Vec<Value>,
+    states: &mut Vec<Value>,
+) -> Result<(), Refused> {
+    let mut room = Room::open(sequence)?;
+    for entry in sequence
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or("entries")?
+    {
+        let drawn = room.draw(entry)?;
+        if room.order(drawn, &mut |_, _| true)? {
+            verdicts.push(json!("admitted"));
+            states.push(room.state(plain)?);
+        } else {
+            verdicts.push(json!("refused"));
+        }
     }
     Ok(())
 }
 
-fn folded(path: &str, plain: bool) -> Result<(), Refused> {
+fn shown(stage: Stage, wraps: usize) -> Value {
+    match stage {
+        Stage::Live(_) => json!(["live", wraps]),
+        Stage::Keyed | Stage::Superseded | Stage::Reaped | Stage::Tainted => json!(["ended"]),
+    }
+}
+
+/// Stages one sequence, `lines` gaining each step's answer and the staging after it.
+fn stage(sequence: &Value, plain: bool, lines: &mut Vec<Value>) -> Result<(), Refused> {
+    let mut room = Room::open(sequence)?;
+    let mut stage = Stage::Live(0);
+    let mut wraps: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
+    for step in sequence
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("steps")?
+    {
+        if step.is_array() {
+            let number = step.get(1).and_then(Value::as_u64).ok_or("an account")?;
+            let number = usize::try_from(number)?;
+            let generation = step.get(2).and_then(Value::as_u64).ok_or("a generation")?;
+            let account = *room.account(number)?.log.root();
+            let recipient = room.recipient(number, generation)?;
+            let filed = room.audience.as_ref().and_then(|audience| {
+                stage.file(audience, (&account, &recipient), wraps.get(&account))
+            });
+            let moved = filed.is_some_and(|filed| filed != stage);
+            if let Some(filed) = filed {
+                stage = filed;
+                wraps.insert(account, recipient);
+            }
+            lines.push(json!({ "filed": moved, "stage": shown(stage, wraps.len()) }));
+            continue;
+        }
+        let drawn = room.draw(step)?;
+        let key = matches!(drawn.0.body.op, Op::Key { .. });
+        let mut ordered = false;
+        let admitted = room.order(drawn, &mut |audience, moves| {
+            if key {
+                ordered = stage.keys(audience);
+                ordered
+            } else {
+                if !plain {
+                    stage = stage.carry(moves, &|account| wraps.get(account).copied());
+                }
+                true
+            }
+        })?;
+        if ordered {
+            stage = Stage::Live(0);
+            wraps.clear();
+        }
+        let verdict = if admitted { "admitted" } else { "refused" };
+        let mut line = json!({ "verdict": verdict, "stage": shown(stage, wraps.len()) });
+        if key && let Some(line) = line.as_object_mut() {
+            line.insert("ordered".to_owned(), json!(ordered));
+        }
+        lines.push(line);
+    }
+    Ok(())
+}
+
+fn read(path: &str) -> Result<Vec<Value>, Refused> {
     let trace: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-    for sequence in trace.as_array().ok_or("a trace")? {
+    Ok(trace.as_array().ok_or("a trace")?.clone())
+}
+
+fn folded(path: &str, plain: bool) -> Result<(), Refused> {
+    for sequence in &read(path)? {
         let name = sequence.get("name").cloned().unwrap_or_default();
         let (mut verdicts, mut states) = (Vec::new(), Vec::new());
         let line = match fold(sequence, plain, &mut verdicts, &mut states) {
@@ -412,11 +521,26 @@ fn folded(path: &str, plain: bool) -> Result<(), Refused> {
     Ok(())
 }
 
+fn staged(path: &str, plain: bool) -> Result<(), Refused> {
+    for sequence in &read(path)? {
+        let name = sequence.get("name").cloned().unwrap_or_default();
+        let mut steps = Vec::new();
+        let line = match stage(sequence, plain, &mut steps) {
+            Ok(()) => json!({ "name": name, "steps": steps }),
+            Err(error) => json!({ "name": name, "error": error.to_string(), "steps": steps }),
+        };
+        println!("{line}");
+    }
+    Ok(())
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let outcome = match args {
         [verb, path] if verb == "oracle" => folded(path, false),
         [verb, path, control] if verb == "oracle" && control == "plain" => folded(path, true),
-        _ => Err("usage: bench-core standing oracle <trace.json> [plain]".into()),
+        [verb, path] if verb == "staged" => staged(path, false),
+        [verb, path, control] if verb == "staged" && control == "plain" => staged(path, true),
+        _ => Err("usage: bench-core standing oracle|staged <trace.json> [plain]".into()),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

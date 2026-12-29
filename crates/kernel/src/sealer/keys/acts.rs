@@ -6,7 +6,6 @@ use binding::Failure;
 use remote::KeyringRead;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
 use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Request};
-use storage::KeyringRecipient;
 use value::{Digest, Hex, RingId};
 
 use super::invites::{Join, Joins, Minted, Owe, answered};
@@ -1044,7 +1043,7 @@ impl Keys {
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            (Generation::Kept, None),
+            Generation::Kept,
             Vec::new(),
             None,
         )
@@ -1056,7 +1055,7 @@ impl Keys {
         at: Ringed<'_>,
         (entries, bytes): (&[Entry], Vec<Vec<u8>>),
         wraps: Vec<value::Value>,
-        (generation, filed): (Generation, Option<(usize, Vec<KeyringRecipient>)>),
+        generation: Generation,
         owed: Vec<Owed>,
         invite: Option<value::Object>,
     ) -> Result<u64, seal::SealError> {
@@ -1075,12 +1074,7 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("an append"))?
             .digest()?;
-        let stored = keyed(
-            &bytes,
-            filed
-                .as_ref()
-                .map(|(at, recipients)| (*at, recipients.as_slice())),
-        );
+        let stored = keyed(&bytes);
         let appended = self.append(Some(&root), None, bytes, wraps, Vec::new());
         if let Some(invite) = invite {
             let at = self.appends.partition_point(|each| each.id < appended);
@@ -1213,7 +1207,7 @@ impl Keys {
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            (Generation::Joined((key, holder, wrap)), None),
+            Generation::Joined((key, holder, wrap)),
             Vec::new(),
             None,
         )
@@ -1310,23 +1304,6 @@ impl Keys {
         let mut entries = vec![reset, removed];
         let next = code.member(root, Kind::Recovery)?;
         let recipient = *self.device.holder().public();
-        let mut committed = vec![
-            (
-                Member {
-                    kind: Kind::Device,
-                    key: device,
-                },
-                recipient,
-            ),
-            (
-                Member {
-                    kind: Kind::Recovery,
-                    key: next.key(),
-                },
-                *next.holder().public(),
-            ),
-        ];
-        committed.sort_by_key(|(member, _)| member.key);
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         let ops = vec![
@@ -1342,7 +1319,6 @@ impl Keys {
             Op::Key {
                 id: *key.id(),
                 recipient: holder.published().clone(),
-                members: seal::enrolled(&committed)?,
                 prev: Some(seal::link(entropy, root, &key, &older)?),
             },
         ];
@@ -1367,7 +1343,7 @@ impl Keys {
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            (Generation::Fresh(Some((key, holder, wrap))), None),
+            Generation::Fresh(Some((key, holder, wrap))),
             Vec::new(),
             None,
         )

@@ -282,24 +282,29 @@ const chunkParity = async (prefix: string, say: string[]): Promise<string[]> => 
   ];
 };
 
-/** The audience fold (`bench-core standing oracle`) against the Lean oracle of who stands
- * (`lean/Oracle/Standing.lean`), over its named traces and a drawn one. Answers each red gate. */
-const standingParity = (prefix: string): string[] => {
-  const oracle = new Oracle(workspace, "standing");
-  const drawn = at(prefix, "standing-drawn-source.json");
-  oracle.draw(1, 100, drawn);
-  const ports: Port[] = [
-    { name: "rust", program: built("bench-core"), args: ["standing", "oracle"] },
-  ];
-  return [
-    ["named", join(workspace.root, "lean/fixtures/standing.json")],
-    ["drawn", drawn],
-  ].flatMap(([trace = "", source = ""]) =>
-    oracle
-      .compare(trace, source, at(prefix, `standing-${trace}.json`), ports, false)
-      .flatMap((parity) => parity.red),
-  );
-};
+/** The audience fold (`bench-core standing oracle`) and its staging (`bench-core standing staged`)
+ * against the Lean oracles of who stands (`lean/Oracle/Standing.lean`, `lean/Oracle/Staged.lean`),
+ * each over its named traces and a drawn one. Answers each red gate. */
+const standingParity = (prefix: string): string[] =>
+  [
+    ["standing", "oracle"],
+    ["staged", "staged"],
+  ].flatMap(([domain = "", verb = ""]) => {
+    const oracle = new Oracle(workspace, domain);
+    const drawn = at(prefix, `${domain}-drawn-source.json`);
+    oracle.draw(1, 100, drawn);
+    const ports: Port[] = [
+      { name: "rust", program: built("bench-core"), args: ["standing", verb] },
+    ];
+    return [
+      ["named", join(workspace.root, `lean/fixtures/${domain}.json`)],
+      ["drawn", drawn],
+    ].flatMap(([trace = "", source = ""]) =>
+      oracle
+        .compare(trace, source, at(prefix, `${domain}-${trace}.json`), ports, false)
+        .flatMap((parity) => parity.red),
+    );
+  });
 
 /** The chunk core's parity between the Rust and TypeScript ports over the
  * engine's laws, and the audience fold's and the outcome's ports against their Lean oracles. */

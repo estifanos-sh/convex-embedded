@@ -4,10 +4,10 @@ use remote::{KeyringAnswer, KeyringRefusal};
 
 use super::{
     Audience, BTreeSet, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry,
-    KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Record,
-    Resend, Ring, Rooted, Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped,
-    Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed,
-    refused, sender_of, unordered, unrootable, unrun, walk,
+    KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Record, Resend, Ring, Rooted,
+    Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart,
+    bytes_of, diverged, fixed, number, placed, refused, sender_of, unordered, unrootable, unrun,
+    walk,
 };
 
 /// docs/spec/sync/keys.yaml, Ordered, Filed
@@ -526,12 +526,10 @@ impl Keys {
                 )
                 .find(|own| own.bytes == bytes)
                 .cloned();
-            let whole = own.is_some();
             let held = own.unwrap_or_else(|| KeyringEntry {
                 bytes: bytes.to_vec(),
-                recipients: Vec::new(),
             });
-            if let Err(error) = ring.pushed(held, whole) {
+            if let Err(error) = ring.push(held) {
                 stopped = ring.unread(root, &error, &mut self.unkept);
                 break;
             }
@@ -571,47 +569,6 @@ impl Keys {
             *answered = (*answered).max(read);
         }
         moved || (read.is_some() && self.waiting.contains_key(&root))
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    pub(super) fn recipients_answered(
-        &mut self,
-        root: Digest,
-        cursor: (&[u8; KEY_ID], super::paged::Cursor),
-        value: &Value,
-    ) -> bool {
-        let (Some(Value::Array(rows)), Some(done)) = (
-            value.get("recipients"),
-            value.get("done").and_then(Value::as_bool),
-        ) else {
-            return false;
-        };
-        let page = rows
-            .iter()
-            .filter_map(|each| {
-                Some(KeyringRecipient {
-                    kind: kind_byte(kind_named(each.get("kind")?.as_str()?)?),
-                    member: fixed::<32>(each.get("member")?.as_str()?)?,
-                    length: u32::try_from(number(each.get("length"))?).ok()?,
-                    tip: each.get("tip").and_then(bytes_of)?.try_into().ok()?,
-                })
-            })
-            .collect();
-        let Some(audience) = self
-            .roots
-            .get(&root)
-            .and_then(|name| self.audiences.get_mut(name))
-            .and_then(|audience| audience.chained(&root))
-        else {
-            return false;
-        };
-        let filed = audience
-            .ring
-            .recipients(cursor, page, done, &mut self.unkept);
-        if filed == Some(true) {
-            self.touched.insert(root);
-        }
-        filed.is_some()
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded

@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use value::{Digest, Domain, Hasher, Limits, Writer};
+use value::{Digest, Domain, Limits, Writer};
 
-use crate::audience::Recipient;
 use crate::key::{KEY_ID, authored, strong, verify};
 use crate::layout::{
     Anchor, Body, Entry, Kind, Link, Member, Name, Op, Public, Seen, Sender, Wrap,
@@ -17,8 +16,6 @@ const SIGNED_SENDER: &[u8] = b"convex-embedded/seal/signed-sender\0";
 /// docs/spec/sync/seal.yaml, Verifier
 pub trait Held {
     fn account(&self, root: &Digest) -> Option<&Log>;
-    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Staged
-    fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]>;
     /// docs/spec/sync/seal.yaml, Verifier
     fn holders(&self, device: &[u8; 32]) -> Vec<Digest>;
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
@@ -48,6 +45,7 @@ pub struct Chain {
     tip: Digest,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
     tips: Vec<Digest>,
+    length: u64,
     generations: Vec<Generation>,
     /// docs/spec/sync/seal.yaml, Verifier
     ids: BTreeMap<[u8; KEY_ID], usize>,
@@ -63,6 +61,7 @@ impl Chain {
             name,
             tip: [0; 32],
             tips: Vec::new(),
+            length: 0,
             generations: Vec::new(),
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
@@ -76,6 +75,7 @@ impl Chain {
 
     pub(crate) fn advance(&mut self, tip: Digest) {
         self.tips.push(tip);
+        self.length += 1;
         self.tip = tip;
     }
 
@@ -114,8 +114,8 @@ impl Chain {
     }
 
     #[must_use]
-    pub fn length(&self) -> u64 {
-        self.tips.len() as u64
+    pub const fn length(&self) -> u64 {
+        self.length
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
@@ -225,6 +225,12 @@ impl Chain {
 
     pub(crate) const fn generations(&self) -> usize {
         self.generations.len()
+    }
+
+    /// docs/spec/sync/seal.yaml, Spans
+    pub(crate) fn made_before(&self, entry: u32) -> usize {
+        self.generations
+            .partition_point(|generation| generation.at <= u64::from(entry))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
@@ -536,11 +542,10 @@ impl Log {
                 Op::Key {
                     id,
                     recipient,
-                    members,
                     prev,
                 },
                 Kind::Device,
-            ) => self.rotate(id, recipient, members, prev.as_ref())?,
+            ) => self.rotate(id, recipient, prev.as_ref())?,
             (Op::Pin { root }, Kind::Device) => {
                 self.pins.insert((*root, signer));
             }
@@ -601,20 +606,15 @@ impl Log {
         &mut self,
         id: &[u8; KEY_ID],
         recipient: &Public,
-        members: &Digest,
         prev: Option<&Link>,
     ) -> Result<(), SealError> {
         let name = self.chain.fresh(id, recipient, prev)?;
-        let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-        for (key, kind) in &self.members {
-            let held = self
-                .recipients
-                .get(key)
-                .ok_or_else(|| SealError::unadmitted("a member with no public"))?;
-            commitment.fixed(&[*kind as u8]).fixed(key).fixed(held);
-        }
-        if commitment.finish() != *members {
-            return Err(SealError::forged("a key's members"));
+        if self
+            .members
+            .keys()
+            .any(|member| !self.recipients.contains_key(member))
+        {
+            return Err(SealError::unadmitted("a member with no public"));
         }
         if !self.keys.keyed() {
             self.keys = Keys::Keyed(None);
@@ -909,22 +909,6 @@ fn close(tenure: &mut BTreeMap<[u8; 32], Vec<(u64, u64)>>, device: &[u8; 32], pl
     {
         span.1 = place;
     }
-}
-
-/// docs/spec/sync/seal.yaml, Entries
-pub fn enrolled(members: &[(Member, [u8; 32])]) -> Result<Digest, SealError> {
-    let mut hash = Hasher::new(Domain::SEAL_MEMBERS);
-    for pair in members.windows(2) {
-        if (pair[0].0.key, pair[0].0.kind as u8) >= (pair[1].0.key, pair[1].0.kind as u8) {
-            return Err(SealError::malformed("recipients out of order"));
-        }
-    }
-    for (member, recipient) in members {
-        hash.fixed(&[member.kind as u8])
-            .fixed(&member.key)
-            .fixed(recipient);
-    }
-    Ok(hash.finish())
 }
 
 /// docs/spec/sync/seal.yaml, Entries; docs/spec/sync/keys.yaml, Rooted

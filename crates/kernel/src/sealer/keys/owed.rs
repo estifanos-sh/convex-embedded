@@ -9,9 +9,9 @@ use seal::Now;
 
 use super::{
     BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Hex, Holder, KEY_ID, Key,
-    KeyringOwed, KeyringProposed, KeyringRecipient, KeyringWrap, Keys, Name, Object, Op, Owed,
-    Proposed, Reheld, Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps,
-    bytes_of, fixed, kind_byte, kind_named, owing, settled, staging, text, wrap_of,
+    KeyringOwed, KeyringProposed, KeyringWrap, Keys, Name, Object, Op, Owed, Proposed, Reheld,
+    Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
+    settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -220,7 +220,6 @@ impl Keys {
                     | remote::KeyringRead::Past { ring, .. }
                     | remote::KeyringRead::Wrap(ring)
                     | remote::KeyringRead::Senders { ring, .. }
-                    | remote::KeyringRead::Recipients { ring, .. }
                     | remote::KeyringRead::Link(ring)
                     | remote::KeyringRead::Rescue(ring) => Some(Concern::Root(*ring.as_bytes())),
                     remote::KeyringRead::Escrow(_)
@@ -576,15 +575,6 @@ impl Keys {
             return self.answered_proposal(root);
         }
         let name = (table.clone(), row.clone());
-        // docs/spec/storage/outbox.md, Seals
-        let mut entries = entries;
-        if let Some(stored) = (decoded.iter())
-            .position(|entry| matches!(entry.body.op, Op::Key { .. }))
-            .and_then(|at| entries.get_mut(at))
-            && stored.recipients.is_empty()
-        {
-            stored.recipients = recipients_in(&calls);
-        }
         // docs/spec/sync/keys.yaml, Borne
         let unfiled = |table: &str, row: &str| {
             value::Minted::decode(row).is_some() && resolve(table, row).as_deref() == Some(row)
@@ -1030,30 +1020,4 @@ impl Ledger {
     pub(super) fn len(&self) -> usize {
         self.debts.len()
     }
-}
-
-/// docs/spec/storage/outbox.md, Seals
-fn recipients_in(calls: &[Object]) -> Vec<KeyringRecipient> {
-    let mut recipients: Vec<KeyringRecipient> = calls
-        .iter()
-        .filter_map(|call| match call.get("wraps") {
-            Some(Value::Array(wraps)) => Some(wraps),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|row| {
-            let kind = row
-                .get("kind")
-                .and_then(Value::as_str)
-                .and_then(kind_named)?;
-            Some(KeyringRecipient {
-                kind: kind_byte(kind),
-                member: row.get("member").and_then(Value::as_str).and_then(fixed)?,
-                length: u32::try_from(super::number(row.get("length"))?).ok()?,
-                tip: row.get("tip").and_then(bytes_of)?.try_into().ok()?,
-            })
-        })
-        .collect();
-    recipients.sort_by_key(|each| each.member);
-    recipients
 }

@@ -22,7 +22,7 @@ export type Op =
   | { op: "root"; name: Name; member: Member; public?: Public }
   | { op: "add"; member: Member; seen?: Seen; via: Uint8Array[]; public?: Public }
   | { op: "remove"; member: Member }
-  | { op: "key"; id: Uint8Array; recipient: Public; members: Uint8Array; prev?: Link }
+  | { op: "key"; id: Uint8Array; recipient: Public; prev?: Link }
   | { op: "pin"; root: Uint8Array }
   | { op: "reset"; keep: Uint8Array; public: Public }
   | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array; public: Public }
@@ -38,7 +38,7 @@ export type Op =
   | { op: "approved"; member: Uint8Array; proof: Uint8Array; public: Public }
   | { op: "invite"; key: Uint8Array; recipient: Public }
   | { op: "invited"; invite: Uint8Array; proof: Uint8Array }
-  | { op: "anchor" }
+  | { op: "anchor"; seen: Anchor[] }
   | { op: "joined"; nonce: Uint8Array; sealed: Uint8Array };
 export interface Anchor {
   account: Uint8Array;
@@ -197,7 +197,6 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(3);
       out.raw(value.id);
       writePublic(out, value.recipient);
-      out.raw(value.members);
       if (value.prev === undefined || value.prev === null) out.byte(0);
       else {
         out.byte(1);
@@ -251,7 +250,10 @@ export function writeOp(out: Writer, value: Op): void {
       return;
     case "anchor":
       out.u32(12);
-
+      out.count(value.seen.length);
+      for (const v0 of value.seen) {
+        writeAnchor(out, v0);
+      }
       return;
     case "joined":
       out.u32(13);
@@ -288,7 +290,6 @@ export function readOp(input: Reader): Op {
         op: "key",
         id: input.take(16),
         recipient: readPublic(input),
-        members: input.take(32),
       };
       if (input.bool()) result.prev = readLink(input);
       return result;
@@ -336,7 +337,7 @@ export function readOp(input: Reader): Op {
       return { op: "invited", invite: input.take(32), proof: input.take(64) };
     }
     case 12: {
-      return { op: "anchor" };
+      return { op: "anchor", seen: input.list(() => readAnchor(input)) };
     }
     default: {
       return { op: "joined", nonce: input.take(12), sealed: input.take(112) };

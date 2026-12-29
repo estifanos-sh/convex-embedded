@@ -27,12 +27,11 @@ pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Seen, Sender, Wrap};
 use seal::{
     Audience as Fold, Bound, Chain as Keyed, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID,
-    Key, Log, Recipient, Under,
+    Key, Log, Under,
 };
 use storage::{
-    KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringRecipient,
-    KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld,
-    StorageError,
+    KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringSender,
+    KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Object, RowId, Value, Writer};
 
@@ -68,7 +67,6 @@ pub(crate) type Lacked = (String, String, Under);
 struct Holdings {
     accounts: BTreeMap<Digest, Log>,
     devices: BTreeMap<[u8; 32], BTreeSet<Digest>>,
-    recipients: BTreeMap<[u8; KEY_ID], Vec<Recipient>>,
     answered: BTreeMap<Digest, u64>,
     stopped: BTreeSet<Digest>,
 }
@@ -113,10 +111,6 @@ impl Held for Holdings {
         self.accounts.get(root)
     }
 
-    fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
-        self.recipients.get(key).map(Vec::as_slice)
-    }
-
     fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
         self.devices
             .get(device)
@@ -132,10 +126,6 @@ struct Ring {
     log: Option<Fold>,
     /// docs/spec/sync/sealer.yaml, Holdings
     named: BTreeSet<Digest>,
-    /// docs/spec/sync/sealer.yaml, Holdings
-    filed: Vec<([u8; KEY_ID], Vec<Recipient>)>,
-    /// docs/spec/sync/keys.yaml, Staged
-    reading: BTreeMap<[u8; KEY_ID], paged::Unfiled>,
     /// docs/spec/sync/keys.yaml, Ordered
     proposed: Option<Proposed>,
     /// docs/spec/sync/sealer.yaml, Holdings
@@ -260,7 +250,7 @@ struct Draft {
     link: Link,
     older: [u8; KEY_ID],
     own: Option<KeyringWrap>,
-    wraps: BTreeMap<Digest, (([u8; 32], Seen), Value)>,
+    wraps: BTreeMap<Digest, ([u8; 32], Value)>,
     filed: BTreeSet<Digest>,
     pages: BTreeMap<u64, Filed>,
 }
@@ -280,12 +270,12 @@ impl Draft {
     }
 
     /// docs/spec/sync/keys.yaml, Staged
-    fn holds(&self, older: &[u8; KEY_ID], current: &BTreeMap<Digest, ([u8; 32], Seen)>) -> bool {
+    fn holds(&self, older: &[u8; KEY_ID], current: &BTreeMap<Digest, [u8; 32]>) -> bool {
         self.older == *older
             && self
                 .wraps
                 .iter()
-                .all(|(member, (stated, _))| current.get(member) == Some(stated))
+                .all(|(member, (to, _))| current.get(member) == Some(to))
     }
 
     /// docs/spec/sync/keys.yaml, Staged
@@ -371,32 +361,18 @@ impl Signed {
 }
 
 impl Ring {
-    /// docs/spec/sync/keys.yaml, Staged
+    /// docs/spec/sync/keys.yaml, Condition
     fn push(&mut self, stored: KeyringEntry) -> Result<(), seal::SealError> {
-        self.pushed(stored, true)
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged, Condition
-    fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
         match &self.condition {
             Condition::Active(_) => {}
             Condition::Split { .. } => return Err(seal::SealError::split()),
             Condition::Unsuited(suite) => return Err(seal::SealError::unsuited(*suite)),
         }
         let entry = seal::read(&stored.bytes, Entry::decode)?;
-        let audience = matches!(self.name(), Some(Name::Row { .. }));
         if let Some(anchor) = &entry.body.anchor {
             self.named.insert(anchor.account);
         }
         match &entry.body.op {
-            Op::Key { id, .. } if !whole && audience => {
-                let (joined, walked) = self.joined();
-                let reading = paged::Unfiled::new(self.stored.len(), joined.iter(), walked);
-                self.reading.insert(*id, reading);
-            }
-            Op::Key { id, .. } => {
-                self.filed.push((*id, recipients_of(&stored.recipients)));
-            }
             Op::Root { member, .. } | Op::Add { member, .. }
                 if matches!(member.kind, Kind::Account | Kind::Sealer) =>
             {
@@ -404,43 +380,9 @@ impl Ring {
             }
             _ => {}
         }
-        for recipient in &stored.recipients {
-            if recipient.kind == kind_byte(Kind::Account) {
-                self.named.insert(recipient.member);
-            }
-        }
         self.entries.push(entry);
         self.stored.push(stored);
         Ok(())
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    fn joined(&self) -> (BTreeSet<Digest>, usize) {
-        let since = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry.body.op, Op::Key { .. }))
-            .map_or_default(|key| key + 1);
-        let mut joined = BTreeSet::new();
-        let walked = self.entries.get(since..).unwrap_or_default();
-        for entry in walked {
-            match &entry.body.op {
-                Op::Root { member, .. } | Op::Add { member, .. }
-                    if matches!(member.kind, Kind::Account | Kind::Sealer) =>
-                {
-                    joined.insert(member.key);
-                }
-                // docs/spec/sync/keys.yaml, Invited
-                Op::Invited { .. } => {
-                    joined.extend(entry.body.anchor.as_ref().map(|anchor| anchor.account));
-                }
-                Op::Remove { member } => {
-                    joined.remove(&member.key);
-                }
-                _ => {}
-            }
-        }
-        (joined, walked.len())
     }
 
     fn root(&self) -> Option<Digest> {
@@ -636,9 +578,6 @@ impl Ring {
         }
         let mut stored = std::mem::take(&mut self.stored);
         stored.truncate(length);
-        let mut reading = std::mem::take(&mut self.reading);
-        reading.retain(|_, reading| reading.at < length);
-        let unread: BTreeSet<usize> = reading.values().map(|reading| reading.at).collect();
         let mut rebuilt = Self {
             log: self.log.take(),
             proposed: self.proposed.take(),
@@ -647,14 +586,12 @@ impl Ring {
             kept: self.kept.min(length),
             ..Self::default()
         };
-        for (at, entry) in stored.into_iter().enumerate() {
-            if rebuilt.pushed(entry, !unread.contains(&at)).is_err() {
+        for entry in stored {
+            if rebuilt.push(entry).is_err() {
                 break;
             }
         }
         rebuilt.condition = std::mem::take(&mut self.condition);
-        rebuilt.filed.clear();
-        rebuilt.reading = reading;
         *self = rebuilt;
     }
 
@@ -663,8 +600,6 @@ impl Ring {
         self.entries.clear();
         self.stored.clear();
         self.named.clear();
-        self.filed.clear();
-        self.reading.clear();
     }
 
     /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/sealer.yaml, Asked
@@ -746,52 +681,6 @@ impl Ring {
             Condition::Active(paged) => paged.take(kept),
             Condition::Split { .. } | Condition::Unsuited(_) => None,
         }
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    fn verified(&mut self, (before, after): (u64, u64)) -> u64 {
-        let (Ok(before), Ok(after)) = (usize::try_from(before), usize::try_from(after)) else {
-            return 0;
-        };
-        let verified = self.entries.get(before..after).unwrap_or_default();
-        for entry in verified {
-            if let Op::Key { id, .. } = &entry.body.op {
-                self.reading.remove(id);
-            }
-        }
-        verified.len() as u64
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    fn recipients(
-        &mut self,
-        (id, cursor): (&[u8; KEY_ID], paged::Cursor),
-        page: Vec<KeyringRecipient>,
-        done: bool,
-        unkept: &mut KeyringsHeld,
-    ) -> Option<bool> {
-        let reading = self.reading.get_mut(id)?;
-        let rows = match reading.answered(cursor, page, done) {
-            paged::Filed::Short => return Some(false),
-            paged::Filed::Apart => {
-                if let Some(root) = self.root() {
-                    self.part(root, unkept);
-                }
-                return Some(true);
-            }
-            paged::Filed::Whole(rows) => rows,
-        };
-        let at = self.reading.remove(id)?.at;
-        for row in &rows {
-            if row.kind == kind_byte(Kind::Account) {
-                self.named.insert(row.member);
-            }
-        }
-        self.filed.push((*id, recipients_of(&rows)));
-        if let Some(stored) = self.stored.get_mut(at) {
-            stored.recipients = rows;
-        }
-        Some(true)
     }
 
     fn length(&self) -> u64 {
@@ -1722,27 +1611,6 @@ pub(crate) struct Counted {
     pub(crate) anchored: u64,
 }
 
-const fn kind_byte(kind: Kind) -> u8 {
-    match kind {
-        Kind::Device => 0,
-        Kind::Link => 1,
-        Kind::Recovery => 2,
-        Kind::Account => 3,
-        Kind::Sealer => 4,
-    }
-}
-
-const fn kind_of(byte: u8) -> Option<Kind> {
-    Some(match byte {
-        0 => Kind::Device,
-        1 => Kind::Link,
-        2 => Kind::Recovery,
-        3 => Kind::Account,
-        4 => Kind::Sealer,
-        _ => return None,
-    })
-}
-
 const fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Device => "device",
@@ -1751,17 +1619,6 @@ const fn kind_name(kind: Kind) -> &'static str {
         Kind::Account => "account",
         Kind::Sealer => "sealer",
     }
-}
-
-fn kind_named(name: &str) -> Option<Kind> {
-    Some(match name {
-        "device" => Kind::Device,
-        "link" => Kind::Link,
-        "recovery" => Kind::Recovery,
-        "account" => Kind::Account,
-        "sealer" => Kind::Sealer,
-        _ => return None,
-    })
 }
 
 fn fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -2335,45 +2192,12 @@ fn staging(
     call
 }
 
-/// docs/spec/sync/keys.yaml, Staged
-fn marked(row: Value, seen: &Seen) -> Value {
-    let Value::Object(mut row) = row else {
-        return row;
-    };
-    row.insert("filed", Value::Boolean(true));
-    row.insert("length", float(u64::from(seen.length)));
-    row.insert("tip", Value::Bytes(seen.tip.to_vec()));
-    Value::Object(row)
-}
-
-fn recipients_of(rows: &[KeyringRecipient]) -> Vec<Recipient> {
-    rows.iter()
-        .filter_map(|each| {
-            Some(Recipient {
-                member: Member {
-                    kind: kind_of(each.kind)?,
-                    key: each.member,
-                },
-                seen: Seen {
-                    length: each.length,
-                    tip: each.tip,
-                },
-            })
-        })
-        .collect()
-}
-
-/// docs/spec/sync/keys.yaml, Staged, Held
-fn keyed(bytes: &[Vec<u8>], keyed: Option<(usize, &[KeyringRecipient])>) -> Vec<KeyringEntry> {
+/// docs/spec/sync/keys.yaml, Held
+fn keyed(bytes: &[Vec<u8>]) -> Vec<KeyringEntry> {
     bytes
         .iter()
-        .enumerate()
-        .map(|(place, entry)| KeyringEntry {
+        .map(|entry| KeyringEntry {
             bytes: entry.clone(),
-            recipients: match keyed {
-                Some((at, recipients)) if at == place => recipients.to_vec(),
-                _ => Vec::new(),
-            },
         })
         .collect()
 }

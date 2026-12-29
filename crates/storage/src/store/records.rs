@@ -1055,15 +1055,7 @@ fn keyrings_held(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         &crate::KeyringProposed {
             root: [7; 32],
             append: vec![1, 2],
-            entries: vec![crate::KeyringEntry {
-                bytes: vec![3],
-                recipients: vec![crate::KeyringRecipient {
-                    kind: 3,
-                    member: [8; 32],
-                    length: 4,
-                    tip: [9; 32],
-                }],
-            }],
+            entries: vec![crate::KeyringEntry { bytes: vec![3] }],
             owed: vec![owed],
             staged: vec![vec![4, 5]],
         },
@@ -1196,12 +1188,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 0,
                 &[crate::KeyringEntry {
                     bytes: vec![1, 2, 3],
-                    recipients: vec![crate::KeyringRecipient {
-                        kind: 3,
-                        member: [8; 32],
-                        length: 4,
-                        tip: [9; 32],
-                    }],
                 }],
             );
             keys.keyrings_wrap(
