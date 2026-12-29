@@ -497,7 +497,9 @@ impl Open {
             .handed
             .push((waited.unwrap_or_else(|| durable.clone()), durable.clone()));
         let provider = crate::provider_of(&request.stand);
-        let asked = crate::hosted::Asked::new(call, request.name.clone(), args, provider);
+        let partition = self.calls.partition().to_owned();
+        let asked =
+            crate::hosted::Asked::new(call, request.name.clone(), args, provider, partition);
         self.hosted.mutate(
             asked
                 .arrived(arrival.0)
@@ -541,7 +543,9 @@ impl Open {
         match Value::decode(&request.args) {
             Ok(args @ Value::Object(_)) => {
                 let provider = crate::provider_of(&request.stand);
-                self.hosted.ask(call, request.name, args, provider);
+                let partition = self.calls.partition().to_owned();
+                self.hosted
+                    .ask(call, request.name, args, provider, partition);
             }
             _ => self.settle(turn, call, not_object()),
         }
@@ -581,7 +585,9 @@ impl Open {
                 };
                 let provider = crate::provider_of(&request.stand);
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
-                let asked = crate::hosted::Asked::new(call, request.name, args, provider);
+                let partition = self.calls.partition().to_owned();
+                let asked =
+                    crate::hosted::Asked::new(call, request.name, args, provider, partition);
                 self.hosted.mutate(asked.kept(receipt), barrier);
                 self.bar(turn, call);
             }

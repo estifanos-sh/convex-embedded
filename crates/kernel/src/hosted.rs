@@ -43,6 +43,8 @@ pub(crate) struct Asked {
     origin: Origin,
     /// docs/spec/storage/durability.md, Sent
     fence: Option<u64>,
+    /// docs/spec/patterns.yaml, Subject
+    partition: String,
 }
 
 impl Asked {
@@ -51,6 +53,7 @@ impl Asked {
         path: String,
         args: Value,
         provider: Option<u32>,
+        partition: String,
     ) -> Self {
         Self {
             call,
@@ -62,6 +65,7 @@ impl Asked {
             forward: None,
             origin: Origin::Made,
             fence: None,
+            partition,
         }
     }
 
@@ -119,12 +123,9 @@ impl Asked {
         }
     }
 
-    /// docs/spec/patterns.yaml, Subject
+    /// docs/spec/patterns.yaml, Subject; docs/spec/runtime/kernel.yaml, Sessioned
     fn stays(&self, partition: &str, left: &mut Vec<CallId>) -> bool {
-        let leaves = self
-            .forward
-            .as_ref()
-            .is_some_and(|forwarding| forwarding.partition != partition);
+        let leaves = self.partition != partition && (self.forward.is_some() || !self.sent());
         if leaves {
             left.push(self.call);
         }
@@ -323,6 +324,7 @@ impl Kept {
                 "reads:claim".to_owned(),
                 Value::Null,
                 None,
+                String::new(),
             )
             .forwarded(remote::Forward {
                 mutation: mutation(at),
@@ -339,6 +341,7 @@ impl Kept {
                 "reads:claim".to_owned(),
                 Value::Null,
                 None,
+                String::new(),
             );
             hosted.mutate(since, 0);
         }
@@ -454,9 +457,16 @@ enum Mapped {
 }
 
 impl Hosted {
-    pub(crate) fn ask(&mut self, call: CallId, path: String, args: Value, provider: Option<u32>) {
+    pub(crate) fn ask(
+        &mut self,
+        call: CallId,
+        path: String,
+        args: Value,
+        provider: Option<u32>,
+        partition: String,
+    ) {
         self.waiting
-            .insert(call, Asked::new(call, path, args, provider));
+            .insert(call, Asked::new(call, path, args, provider, partition));
         self.stirred = true;
     }
 
@@ -526,7 +536,7 @@ impl Hosted {
                     landed: None,
                 },
             ));
-            let asked = Asked::new(call, carried.path, carried.args, None)
+            let asked = Asked::new(call, carried.path, carried.args, None, partition.to_owned())
                 .arrived(Origin::Relaunched)
                 .kept(receipt)
                 .forwarded(remote::Forward {
@@ -876,7 +886,9 @@ impl Hosted {
             self.visits += (self.mutations.len()
                 + self.deferred.len()
                 + self.rejoining.len()
-                + self.awaiting.parked.len()) as u64;
+                + self.awaiting.parked.len()
+                + self.waiting.len()
+                + self.sessions.len()) as u64;
         }
         let mut left = Vec::new();
         self.mutations
@@ -885,11 +897,24 @@ impl Hosted {
             .retain(|(asked, _)| asked.stays(partition, &mut left));
         self.rejoining
             .retain(|_, asked| asked.stays(partition, &mut left));
-        self.awaiting.parked.retain(|_, row| {
+        let Rows {
+            parked, actions, ..
+        } = &mut self.awaiting;
+        parked.retain(|_, row| {
+            row.actions.retain(|call, asked| {
+                asked.stays(partition, &mut left) || {
+                    actions.remove(call);
+                    false
+                }
+            });
             row.mutations
                 .retain(|asked| asked.stays(partition, &mut left));
             !row.is_empty()
         });
+        self.waiting
+            .retain(|_, asked| asked.stays(partition, &mut left));
+        self.sessions
+            .retain(|_, asked| asked.stays(partition, &mut left));
         left
     }
 

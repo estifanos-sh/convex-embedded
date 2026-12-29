@@ -356,7 +356,9 @@ impl Open {
             .hosted
             .leave(self.calls.partition())
             .into_iter()
-            .filter(|call| turn.out.unforward(*call))
+            .inspect(|call| {
+                turn.out.unforward(*call);
+            })
             .collect();
         self.refuse_unsent(turn, &left, &CoreAnswer::Left);
     }
