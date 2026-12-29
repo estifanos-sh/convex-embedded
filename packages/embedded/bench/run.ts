@@ -41,6 +41,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               outrun      a device's write of a held field that moved from the
                                           value it was born from, its chunks unlanded (bench-core
                                           scale outrun)
+                              switching   a device's actions and mutations asked while its
+                                          provider reads a new token, by the order of the
+                                          frames they leave in (bench-core scale switching)
                               streams     a write in each of 101 rooms two members share,
                                           over the two devices' own endpoints, and a room
                                           named by a device not in it (bench-core scale
@@ -64,6 +67,7 @@ const GROUPS = [
   "cleared",
   "files",
   "outrun",
+  "switching",
   "streams",
   "unreturned",
   "enterprise",
@@ -302,7 +306,7 @@ const unreturnedRace = async (): Promise<Ran> => {
 /** A `bench-core scale` gate over the packs `packs` places in its stores directory, which it is
  * also handed. */
 const coreRace = async (
-  harness: "relaid" | "cleared" | "files" | "outrun" | "streams",
+  harness: "relaid" | "cleared" | "files" | "outrun" | "switching" | "streams",
   packs: (stores: string) => Promise<string[]>,
 ): Promise<Ran> => {
   await workspace.cargo("-p", "bench-core", "--profile", "trace");
@@ -344,14 +348,19 @@ const filesRace = (): Promise<Ran> =>
     return [await linearPack(stores)];
   });
 
-/** The `outrun` gate (`bench-core scale outrun`): the bench application's pack, built as
- * {@link filesRace} builds it, and its deployment's socket. */
-const outrunRace = (): Promise<Ran> =>
-  coreRace("outrun", async (stores) => {
-    await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
-    await deviceArtifacts();
-    return [await linearPack(stores), (await oracleBuild()).socket];
-  });
+/** The bench application's pack, built as {@link filesRace} builds it, and its deployment's
+ * socket. */
+const linearDeployed = async (stores: string): Promise<string[]> => {
+  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+  await deviceArtifacts();
+  return [await linearPack(stores), (await oracleBuild()).socket];
+};
+
+/** The `outrun` gate (`bench-core scale outrun`) over {@link linearDeployed}. */
+const outrunRace = (): Promise<Ran> => coreRace("outrun", linearDeployed);
+
+/** The `switching` gate (`bench-core scale switching`) over {@link linearDeployed}. */
+const switchingRace = (): Promise<Ran> => coreRace("switching", linearDeployed);
 
 /** The `streams` gate (`bench-core scale streams`): the notes demo's pack and the deployment's
  * socket it runs against. */
@@ -378,6 +387,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("cleared")) ran.push(await clearedRace());
   if (groups.has("files")) ran.push(await filesRace());
   if (groups.has("outrun")) ran.push(await outrunRace());
+  if (groups.has("switching")) ran.push(await switchingRace());
   if (groups.has("streams")) ran.push(await streamsRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));

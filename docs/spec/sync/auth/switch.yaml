@@ -31,8 +31,10 @@ Paused:
     for a record the partition already holds, by its digest, and the walk of those records going on;
     the store's own followed fields are taken up; and the deployment's own queries publish to the
     host, never to
-    the store. The pause ends only on the identity's answer, the provider failing to give a token,
-    `stop` or another change.
+    the store. The pause ends only on the identity's answer, `stop` or another change. A provider
+    that fails to give a token ends none of it: no mutation or action is sent until the provider
+    answers a later read and the socket is told that answer, as Convex's client keeps its socket
+    paused.
   from:
     [
       InPlace,
