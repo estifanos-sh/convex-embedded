@@ -34,9 +34,11 @@ Clear:
     reset does (patterns.yaml, Subject): its rows, field copies and id mappings go, but for what its queue is
     sent and settled from (its queued pushes, the field replica their counters run in, the held
     state of each field a queued record writes, and the mappings of the minted ids the queue
-    names), and its unsent writes stay in the outbox, hidden as a replayed write is
-    (storage/outbox.md, Hidden), and land under their own principal
-    (patterns.yaml, Subject). Of what the outbox keeps of the partition (storage/outbox.md, Kept) it deletes only its files', and leaves
+    names) and the files only this device holds (patterns.yaml, Own: a local function's, one no call
+    named and one whose upload waits, which stand with their bytes), and its unsent writes stay in
+    the outbox, hidden as a replayed write is (storage/outbox.md, Hidden), and land under their own
+    principal (patterns.yaml, Subject). It deletes nothing the outbox keeps of the partition
+    (storage/outbox.md, Kept) and leaves
     it owing a restore, which the reconcile after it renders (storage/outbox.md, Restored). Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
     Its count of landings goes on: the clear takes the next, and lets every one before it go

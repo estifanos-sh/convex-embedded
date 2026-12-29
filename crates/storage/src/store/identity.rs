@@ -1,6 +1,7 @@
 use sequence::room::Author;
 
 use crate::keyspace::Keys;
+use crate::keyspace::assets::OwnFile;
 use crate::keyspace::bootstrap::{ACTIVE_GENERATION_KEY, Layout};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::receivers::{Identity, Stepped};
@@ -120,10 +121,11 @@ impl Identity<'_, Stepped> {
                     txn.driver
                         .keys(&mut |keys| keys.documents_clear(&table.name, &identity))?;
                 }
+                // docs/spec/patterns.yaml, Own
+                let files = txn.holds_release_identity(&identity)?;
                 // docs/spec/storage/outbox.md, Restored
                 txn.driver
-                    .keys(&mut |keys| cleared_but_own(keys, &identity, rooms))?;
-                txn.holds_release_identity(&identity)?;
+                    .keys(&mut |keys| cleared_but_own(keys, &identity, (rooms, &files)))?;
                 txn.write_replica_for_identity(&identity, &record)?;
                 txn.driver
                     .keys(&mut |keys| keys.field_replica_write(&identity, &numbered))?;
@@ -154,7 +156,7 @@ impl Txn<'_> {
 fn cleared_but_own(
     keys: &mut Keys<'_>,
     identity: &str,
-    rooms: &[(String, Author)],
+    (rooms, files): (&[(String, Author)], &[OwnFile]),
 ) -> Result<(), StorageError> {
     let own = rooms
         .iter()
@@ -166,7 +168,9 @@ fn cleared_but_own(
     keys.identity_clear(identity)?;
     keys.origin_identity_clear(identity)?;
     keys.restore_owe(identity)?;
-    keys.files_forget(identity)?;
+    for file in files {
+        keys.file_own_write(identity, file)?;
+    }
     for (room, author, kept) in &own {
         keys.room_own_write(identity, room, *author, kept)?;
     }

@@ -747,7 +747,14 @@ fn passed(keys: u32) -> Out<bool> {
 pub(super) fn run(args: &[String]) -> bool {
     let rows = args.get(1).and_then(|rows| rows.parse().ok());
     match args.first().map(String::as_str) {
-        Some("cleared") => return answered("cleared", cleared()),
+        Some("cleared") => {
+            return [
+                answered("cleared", cleared()),
+                answered("cleared", cleared_files()),
+            ]
+            .into_iter()
+            .all(|green| green);
+        }
         Some("file") => return answered("file", file_case()),
         Some("cuts") => return answered("cuts", cuts_case()),
         Some("lost") => return answered("lost", lost_case()),
@@ -830,11 +837,11 @@ const ME: Author = Author {
 };
 
 /// One replicated insert queued as `mutation`, scheduling a local job where `job`.
-fn pushed(store: &EmbeddedStore, mutation: &str, row: usize, job: bool) -> Out<()> {
+fn pushed(store: &EmbeddedStore, mutation: &str, row: usize, job: bool, args: Object) -> Out<()> {
     let run = store.writes().run();
     run.start(storage::RunStart {
         device: false,
-        args: Some(Value::Object(Object::new())),
+        args: Some(Value::Object(args)),
         call: None,
         push: Some(storage::RunPush {
             mutation_id: mutation.to_owned(),
@@ -1227,7 +1234,12 @@ fn whole(store: &EmbeddedStore, id: &str, size: usize) -> Out<bool> {
     let Some(file) = store.files().read(id).map_err(held)? else {
         return Ok(false);
     };
-    let Some(body) = store.files().body(&file.sha256).map_err(held)? else {
+    bytes(store, &file.sha256, size)
+}
+
+/// Whether the content `sha256` reads back as `size` bytes drawn.
+fn bytes(store: &EmbeddedStore, sha256: &str, size: usize) -> Out<bool> {
+    let Some(body) = store.files().body(sha256).map_err(held)? else {
         return Ok(false);
     };
     let mut out = Vec::new();
@@ -1322,14 +1334,14 @@ fn file_case() -> Out<bool> {
                     .map(|file| file.is_some() && whole(&store, id, size).unwrap_or(false))
             })
             .collect::<Out<Vec<_>>>()?;
-        println!(
-            "file: {size} bytes, after clear(): {} of the files read back; restored {written}, unread {damaged}",
-            held_whole.iter().filter(|&&held| held).count()
-        );
+        let read = held_whole.iter().filter(|&&held| held).count();
         green &= line(
             "file",
-            damaged == 0,
-            &format!("a clear() leaves no item the restore cannot read: {damaged}"),
+            read == sizes.len() && damaged == 0,
+            &format!(
+                "after clear(): {read} of the {} files of {size} bytes read back; restored {written}, unread {damaged}",
+                sizes.len()
+            ),
         );
         store.close().map_err(held)?;
         device.remove();
@@ -1522,7 +1534,7 @@ fn device_case() -> Out<bool> {
         local(&store, 0)?,
         "a row saved before sign-in reads under x",
     );
-    pushed(&store, "m-row", 0, false)?;
+    pushed(&store, "m-row", 0, false, Object::new())?;
     let row = crate::fixture::minted("rows", 0);
     if !read(&store, "rows", &row)? {
         return Err("x holds no replicated row".to_owned());
@@ -1703,7 +1715,7 @@ fn renamed_case() -> Out<bool> {
     let device = Device::new("renamed");
     let store = device.stood(false, "x")?;
     let minted = crate::fixture::minted("rows", 0);
-    pushed(&store, "m-row", 0, false)?;
+    pushed(&store, "m-row", 0, false, Object::new())?;
     let mut fields = Object::new();
     fields.insert("to", Value::String(minted.clone()));
     let run = store.writes().run();
@@ -1746,7 +1758,7 @@ fn renamed_case() -> Out<bool> {
     let (mut before, mut compacted) = (sizes(), 0);
     for call in 1..=SETTLED {
         let mutation = format!("m-{call}");
-        pushed(&store, &mutation, call + 1, false)?;
+        pushed(&store, &mutation, call + 1, false, Object::new())?;
         settled(&store, &mutation, None)?;
         maintain(&store)?;
         fence(&store)?;
@@ -1795,12 +1807,12 @@ fn renamed_case() -> Out<bool> {
     Ok(green)
 }
 
-/// The items the store holds, of every partition.
-fn items(store: &EmbeddedStore) -> Out<u64> {
+/// The entries the store's table `table` holds, of every partition.
+fn entries(store: &EmbeddedStore, table: &str) -> Out<u64> {
     let tally = store.lifecycle().maintenance().tally().map_err(held)?;
     Ok(tally
         .into_iter()
-        .filter(|(label, ..)| label == "Items")
+        .filter(|(label, ..)| label == table)
         .map(|(_, entries, ..)| entries)
         .sum())
 }
@@ -1844,7 +1856,7 @@ fn keyrings_case() -> Out<bool> {
     for resets in 1..=100 {
         store = reset(store)?;
         if [1, 10, 100].contains(&resets) {
-            counts.push((resets, items(&store)?, standing(&store)?));
+            counts.push((resets, entries(&store, "Items")?, standing(&store)?));
         }
     }
     let green = line(
@@ -1862,11 +1874,316 @@ fn keyrings_case() -> Out<bool> {
     println!(
         "keyrings: once answered the call is gone: {gone}; after one more reset it is proposed again: {}; items held {}",
         standing(&store)?,
-        items(&store)?
+        entries(&store, "Items")?
     );
     store.close().map_err(held)?;
     device.remove();
     Ok(green)
+}
+
+/// A file of `twin kept cleared`: its number and its size, which alone sets its bytes.
+#[derive(Clone, Copy)]
+struct Stored(usize, usize);
+
+impl Stored {
+    fn id(self) -> String {
+        crate::fixture::minted("_storage", self.0)
+    }
+
+    fn hosted(self) -> String {
+        crate::fixture::convex_id(self.0)
+    }
+}
+
+const LOCAL: Stored = Stored(1, 1000);
+const WAITING: Stored = Stored(2, 1100);
+/// Waits for its upload, deleted by its mutation.
+const DELETED: Stored = Stored(3, 1200);
+const UNNAMED: Stored = Stored(4, 1300);
+const DOWNLOADED: Stored = Stored(5, 1400);
+const UPLOADED: Stored = Stored(6, 1500);
+/// A local file and an uploaded one of the same bytes.
+const SHARED: [Stored; 2] = [Stored(7, 1600), Stored(8, 1600)];
+
+/// Uploads every upload that waits, as a host does, answering each file's number of bytes and
+/// whether its bytes read back.
+fn uploaded_all(store: &EmbeddedStore, sizes: &[Stored]) -> Out<Vec<(usize, bool)>> {
+    let files = store.files();
+    let mut sent = Vec::new();
+    while let Some(upload) = files
+        .lease(storage::UploadLeaseWrite::Claimed {
+            now_ms: 2,
+            after: None,
+            posting: Arc::default(),
+        })
+        .map_err(held)?
+    {
+        let file = sizes
+            .iter()
+            .find(|file| file.id() == upload.local_storage_id)
+            .ok_or("an upload of no file of the case")?;
+        sent.push((file.1, bytes(store, &upload.sha256, file.1)?));
+        files
+            .uploaded(&upload.local_storage_id, &file.hosted(), 2)
+            .map_err(held)?;
+    }
+    sent.sort_unstable();
+    Ok(sent)
+}
+
+/// A file the deployment told, fetched, answering the id the device filed it under.
+fn downloaded(store: &EmbeddedStore, file: Stored) -> Out<String> {
+    let spare = Stored(file.0 + 100, file.1);
+    filed(store, &spare.id(), spare.1, "local")?;
+    let sha256 = store
+        .files()
+        .read(&spare.id())
+        .map_err(held)?
+        .ok_or("no spare file")?
+        .sha256;
+    store.files().remove(&spare.id()).map_err(held)?;
+    let request = storage::page::Request {
+        path: "files:list".into(),
+        args: Value::Object(Object::new()),
+        paged: None,
+    };
+    let hosted = file.hosted();
+    store
+        .pages()
+        .land(
+            &[storage::landing::Reply {
+                query: value::QueryKey::of(&request.path, &request.args, None),
+                request: &request,
+                answer: storage::landing::ReadAnswer::Result {
+                    text: "[]".into(),
+                    withheld: None,
+                    rows: Vec::new(),
+                    files: vec![storage::landing::File {
+                        storage: storage::landing::HostedId::decode(&hosted)
+                            .ok_or("no hosted id")?,
+                        file: storage::HostedFile {
+                            sha256,
+                            size: i64::try_from(file.1).map_err(|error| error.to_string())?,
+                            content_type: None,
+                            created_time: Some(1),
+                            served: Some(storage::ServedFile {
+                                url: "https://files.invalid/one".to_owned(),
+                                seal: storage::FileSeal::Plain,
+                            }),
+                        },
+                    }],
+                    texts: Vec::new(),
+                    stand: Vec::new(),
+                },
+            }],
+            &storage::Answered {
+                through: value::Version::new(1),
+                live: &|_| true,
+                refused: &|_| false,
+                switches: &|_| false,
+            },
+            value::Time::ZERO,
+        )
+        .map_err(held)?;
+    let download = store
+        .files()
+        .downloads(None, 1)
+        .map_err(held)?
+        .pop()
+        .ok_or("nothing to download")?;
+    let stage = store.lifecycle().stage().map_err(held)?;
+    store
+        .lifecycle()
+        .append(stage.stage, &drawn(file.1, 0))
+        .map_err(held)?;
+    store
+        .files()
+        .install(&download, Some(stage.stage))
+        .map_err(held)?
+        .ok_or_else(|| "the download did not install".to_owned())
+}
+
+/// What `twin kept cleared` holds of its files against what stood before the `clear()`.
+fn own_files(
+    store: &EmbeddedStore,
+    at: &str,
+    before: &[Option<storage::FileMetadata>],
+    gone: &[String],
+) -> Out<bool> {
+    let files = store.files();
+    let stands = |file: Stored, was: &Option<storage::FileMetadata>| -> Out<bool> {
+        let now = files.read(&file.id()).map_err(held)?;
+        Ok(now.is_some() && now == *was && whole(store, &file.id(), file.1)?)
+    };
+    let kept = [LOCAL, SHARED[0], WAITING, UNNAMED]
+        .into_iter()
+        .zip(before)
+        .map(|(file, was)| stands(file, was))
+        .collect::<Out<Vec<_>>>()?;
+    let waits: Vec<String> = files
+        .uploads(None, 8)
+        .map_err(held)?
+        .into_iter()
+        .map(|upload| upload.local_storage_id)
+        .collect();
+    let mut named = Object::new();
+    named.insert("file", Value::String(WAITING.id()));
+    let blocked = files
+        .waits(&Value::Object(named), &[], &mut std::iter::empty())
+        .map_err(held)?;
+    let queued = store.writes().seq("m-file").map_err(held)?.is_some();
+    let mut left = 0;
+    for id in gone {
+        left += usize::from(files.read(id).map_err(held)?.is_some());
+    }
+    let contents = entries(store, "FileContents")?;
+    let mut green = said(
+        kept[0] && kept[1],
+        &format!(
+            "{at}, a local function's file reads, bytes and metadata: {}",
+            kept[0] && kept[1]
+        ),
+    );
+    green &= said(
+        kept[2]
+            && waits.contains(&WAITING.id())
+            && waits.contains(&DELETED.id())
+            && blocked
+            && queued,
+        &format!(
+            "{at}, a file whose upload waits is there: {}; uploads that wait: {} of 2; the write naming it is queued and waits: {}",
+            kept[2],
+            waits.len(),
+            queued && blocked
+        ),
+    );
+    green &= said(
+        kept[3] && files.unnamed(&UNNAMED.id()).map_err(held)?,
+        &format!("{at}, a file no call named is there: {}", kept[3]),
+    );
+    green &= said(
+        left == 0 && contents == 5,
+        &format!(
+            "{at}, downloaded and uploaded files left: {left} of {}; contents held: {contents}, of 5 own",
+            gone.len()
+        ),
+    );
+    Ok(green)
+}
+
+/// `twin kept cleared`: the files a `clear()` leaves, live, after a reopen and after an emptying
+/// that follows (docs/spec/patterns.yaml, Own).
+fn cleared_files() -> Out<bool> {
+    let device = Device::new("own");
+    let mut store = device.stood(false, "x")?;
+    // Uploaded before any other file waits, so each claim is of the file just stored.
+    let every = [
+        LOCAL, WAITING, DELETED, UNNAMED, UPLOADED, SHARED[0], SHARED[1],
+    ];
+    for file in [UPLOADED, SHARED[1]] {
+        filed(&store, &file.id(), file.1, "waiting")?;
+        uploaded_all(&store, &every)?;
+    }
+    filed(&store, &LOCAL.id(), LOCAL.1, "local")?;
+    filed(&store, &SHARED[0].id(), SHARED[0].1, "local")?;
+    filed(&store, &WAITING.id(), WAITING.1, "waiting")?;
+    filed(&store, &DELETED.id(), DELETED.1, "waiting")?;
+    store.files().remove(&DELETED.id()).map_err(held)?;
+    filed(&store, &UNNAMED.id(), UNNAMED.1, "unnamed")?;
+    let fetched = downloaded(&store, DOWNLOADED)?;
+    let mut args = Object::new();
+    args.insert("file", Value::String(WAITING.id()));
+    pushed(&store, "m-file", 0, false, args)?;
+    let gone = vec![fetched, UPLOADED.hosted(), SHARED[1].hosted()];
+    for id in &gone {
+        if store.files().read(id).map_err(held)?.is_none() {
+            return Err(format!("{id} is not there before the clear"));
+        }
+    }
+    let before = [LOCAL, SHARED[0], WAITING, UNNAMED]
+        .into_iter()
+        .map(|file| store.files().read(&file.id()).map_err(held))
+        .collect::<Out<Vec<_>>>()?;
+    store.identity().clear(&[]).map_err(held)?;
+    let (_, damaged) = reconciled(&store)?;
+    let mut green = own_files(&store, "live", &before, &gone)?;
+    store.close().map_err(held)?;
+    drop(store);
+    store = device.launch(false).map_err(held)?;
+    store.migration().prepare(&both_tables()).map_err(held)?;
+    let (_, reopened) = stand(&store, "x")?;
+    green &= own_files(&store, "reopened", &before, &gone)?;
+    store.close().map_err(held)?;
+    drop(store);
+    let dir = std::path::Path::new(&device.db)
+        .parent()
+        .ok_or("no directory")?
+        .to_owned();
+    let pristine = dir.with_extension("pristine");
+    copied(&dir, &pristine)?;
+    let emptied = device.launch(true).map_err(held)?;
+    emptied.migration().prepare(&both_tables()).map_err(held)?;
+    let (_, after) = stand(&emptied, "x")?;
+    let read = [LOCAL, SHARED[0], WAITING, UNNAMED]
+        .into_iter()
+        .map(|file| whole(&emptied, &file.id(), file.1))
+        .collect::<Out<Vec<_>>>()?;
+    green &= said(
+        damaged == 0 && reopened == 0 && after == 0 && read.iter().all(|&read| read),
+        &format!(
+            "items a restore cannot read after the clear: {damaged}, the reopen: {reopened}, an emptying: {after}; local, waiting and unnamed files read after it: {} of 4",
+            read.iter().filter(|&&read| read).count()
+        ),
+    );
+    emptied.close().map_err(held)?;
+    drop(emptied);
+    copied(&pristine, &dir)?;
+    std::fs::remove_dir_all(&pristine).ok();
+    store = device.launch(false).map_err(held)?;
+    store.migration().prepare(&both_tables()).map_err(held)?;
+    stand(&store, "x")?;
+    store.files().remove(&LOCAL.id()).map_err(held)?;
+    let deletes = store.files().read(&LOCAL.id()).map_err(held)?.is_none();
+    green &= said(
+        deletes && entries(&store, "FileContents")? == 4,
+        &format!("a local file's delete still works: {deletes}"),
+    );
+    let sent = uploaded_all(&store, &every)?;
+    let settles = sent == [(WAITING.1, true), (DELETED.1, true)]
+        && settled(&store, "m-file", None).is_ok()
+        && store.writes().seq("m-file").map_err(held)?.is_none();
+    green &= said(
+        settles && entries(&store, "FileContents")? == 3,
+        &format!(
+            "{} waiting files upload with their bytes and the write naming one settles: {settles}",
+            sent.len()
+        ),
+    );
+    let named = store.files().name(&UNNAMED.id()).map_err(held)?;
+    green &= said(
+        named,
+        &format!("the file no call named can still be named: {named}"),
+    );
+    store.close().map_err(held)?;
+    device.remove();
+    green &= kept_nothing()?;
+    Ok(green)
+}
+
+/// An emptying of a store that keeps nothing reports nothing unread
+/// (docs/spec/storage/outbox.md, Keep).
+fn kept_nothing() -> Out<bool> {
+    let device = Device::new("nothing");
+    device.stood(false, "x")?.close().map_err(held)?;
+    let store = device.launch(true).map_err(held)?;
+    store.migration().prepare(&both_tables()).map_err(held)?;
+    let (written, damaged) = stand(&store, "x")?;
+    store.close().map_err(held)?;
+    device.remove();
+    Ok(said(
+        written == 0 && damaged == 0,
+        &format!("an emptying of a store that keeps nothing: restored {written}, unread {damaged}"),
+    ))
 }
 
 /// One named case's answer, a failure printed as red.
@@ -1892,8 +2209,8 @@ fn cleared() -> Out<bool> {
     store.identity().write("x", None, None).map_err(held)?;
     reconciled(&store)?;
     write(&store, 0, true, vec![0; FIELD])?;
-    pushed(&store, "m-queued", 0, false)?;
-    pushed(&store, "m-job", 1, true)?;
+    pushed(&store, "m-queued", 0, false, Object::new())?;
+    pushed(&store, "m-job", 1, true, Object::new())?;
     store
         .schedules()
         .cancel("job-1", 1_700_000_000_000, true)

@@ -9,9 +9,16 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::Walk;
 use crate::types::{
-    FileMetadata, FileSeal, FileState, HostedFile, Lease, PendingDownload, PendingUpload,
+    FileMetadata, FileSeal, FileState, HostedFile, IdMap, Lease, PendingDownload, PendingUpload,
     ServedFile, UploadPlace, UploadReceipt,
 };
+
+/// docs/spec/patterns.yaml, Own
+pub(crate) struct OwnFile {
+    file: Option<FileMetadata>,
+    upload: Option<PendingUpload>,
+    mapping: Option<IdMap>,
+}
 
 fn seal_encode(record: Record, seal: &FileSeal) -> Record {
     match seal {
@@ -174,6 +181,41 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
 }
 
 impl Keys<'_> {
+    /// docs/spec/patterns.yaml, Own; docs/spec/storage/outbox.md, Kept
+    pub(crate) fn file_own(
+        &mut self,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<Option<OwnFile>, StorageError> {
+        let upload = self.upload_read(identity, storage_id)?;
+        if upload.is_none() && self.item_read(identity, ("", storage_id))?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(OwnFile {
+            file: self.file_read(identity, storage_id)?,
+            upload,
+            mapping: self.id_mapping_read(identity, "_storage", storage_id)?,
+        }))
+    }
+
+    /// docs/spec/patterns.yaml, Own
+    pub(crate) fn file_own_write(
+        &mut self,
+        identity: &str,
+        own: &OwnFile,
+    ) -> Result<(), StorageError> {
+        if let Some(file) = &own.file {
+            self.file_write(identity, file)?;
+        }
+        if let Some(upload) = &own.upload {
+            self.upload_write(identity, upload)?;
+        }
+        if let Some(mapping) = &own.mapping {
+            self.id_mapping_write(identity, mapping)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn file_read(
         &self,
         identity: &str,

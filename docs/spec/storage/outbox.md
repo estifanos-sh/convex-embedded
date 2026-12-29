@@ -613,7 +613,7 @@ it ended and the call it names, and the settlement of that call deletes the item
 scheduled whose row ended or expired, one that writes or lets go one of this device's own room frame
 records writes or deletes its item, and one that frames a queued push writes its item, which that
 push's settlement deletes. No commit pays a write or a sync of its own for them beyond its keys.
-A clear (sync/auth/partitions.yaml, Clear) deletes of its partition's items only its files'. A schema change that
+A clear (sync/auth/partitions.yaml, Clear) deletes no item of its partition. A schema change that
 drops a table deletes none, its rows staying kept as a restore keeps a row the schema no longer
 declares (Restored); a cutover writes, in its commit, the item of each row the candidate holds of a
 table it declares local that the schema before replicated (storage/migration.md, Policy); nor do a
@@ -622,8 +622,8 @@ migration's copy into its candidate generation and its deletion of the replaced 
 restore's writes, since what they write is what its items hold.
 
 A file is an item from the commit that makes it one of those and until the one that ends it, its
-deletion, its upload's completion or a `clear()` of its partition, which deletes its bytes. Its
-bytes are never an item's value: a keep writes them after
+deletion or its upload's completion. Its item outlives a `clear()`, as every item does, and the
+file stands through it. Its bytes are never an item's value: a keep writes them after
 the item as chunk items, one arena chunk each, read from the kept store's file tables one at a time,
 and a file whose content does not read is kept without them.
 

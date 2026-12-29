@@ -67,14 +67,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/outbox.md, Kept
-    pub(crate) fn files_forget(&mut self, identity: &str) -> Result<(), StorageError> {
-        let lower = self.rowed(Table::Items, identity, "", "_storage|")?;
-        let upper = self.rowed(Table::Items, identity, "", "_storage}")?;
-        self.delete_range(lower, upper);
-        Ok(())
-    }
-
     /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn item_partitions(&self) -> Result<Vec<String>, StorageError> {
         let mut partitions = Vec::new();

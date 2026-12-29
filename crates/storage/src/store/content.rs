@@ -4,6 +4,7 @@ use rustc_hash::FxHashMap;
 
 use super::{StorageError, Txn};
 use crate::arena::{Arenas, CHUNK, Phase, Relocation, Runs};
+use crate::keyspace::assets::OwnFile;
 use crate::keyspace::content::{Body, Content, Tally};
 
 pub(super) struct Stage {
@@ -236,8 +237,13 @@ impl Txn<'_> {
         Ok((count, count > 0))
     }
 
-    pub(crate) fn holds_release_identity(&self, identity: &str) -> Result<(), StorageError> {
+    /// docs/spec/patterns.yaml, Own
+    pub(crate) fn holds_release_identity(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<OwnFile>, StorageError> {
         let generations = self.driver.keys(&mut |keys| keys.hold_generations())?;
+        let mut own = Vec::new();
         for generation in generations {
             let mut after: Option<String> = None;
             loop {
@@ -249,12 +255,18 @@ impl Txn<'_> {
                     break;
                 };
                 for (_, storage_id) in &page {
-                    self.file_release(generation, identity, storage_id)?;
+                    let kept = self
+                        .driver
+                        .keys(&mut |keys| keys.file_own(identity, storage_id))?;
+                    if kept.is_none() {
+                        self.file_release(generation, identity, storage_id)?;
+                    }
+                    own.extend(kept);
                 }
                 after = Some(last.clone());
             }
         }
-        Ok(())
+        Ok(own)
     }
 
     pub(crate) fn arenas_step(&self, budget: usize) -> Result<(usize, bool), StorageError> {

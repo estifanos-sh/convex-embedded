@@ -119,6 +119,9 @@ impl KeepFile {
         let mut reader = self.reader(from, Place::Keep, at, end);
         let mut items = Vec::new();
         let Some(laid) = reader.frame()? else {
+            if at == end {
+                return Ok((items, end));
+            }
             let mut record = ItemRecord::new(DEVICE_PARTITION);
             record.passed(from, at);
             let next = if reader.pass()? { reader.at() } else { end };
