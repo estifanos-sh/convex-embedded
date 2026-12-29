@@ -1,6 +1,6 @@
 //! docs/spec/sync/pages.yaml, Applied, Rejected
 
-use value::{DocId, MutationId, Object, TableId, Time};
+use value::{DocId, MutationId, Object, TableId, Time, Value};
 
 use std::ops::ControlFlow;
 
@@ -51,6 +51,11 @@ impl Writes<'_> {
     /// docs/spec/sync/pages.yaml, Applied
     pub fn releasable(self, through: value::Version) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.writes().releasable(through))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    pub fn unsettled(self, args: &Value) -> Result<Option<CommitSeq>, StorageError> {
+        self.store.snapshot(|txn| txn.writes().unsettled(args))
     }
 
     /// docs/spec/sync/push.yaml, Serial

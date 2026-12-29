@@ -14,7 +14,7 @@ use value::{DocId, MutationId, Object, QueryKey, RowKey, TableId, Value};
 use super::fields::Minted;
 use super::origin::{unheld, unminted};
 use super::outbox::Quotes;
-use super::pages::{Lister, asked, lister, packed};
+use super::pages::{Lister, asked, lister, made, packed};
 use super::revision::notice;
 use super::txn::Txn;
 use crate::error::StorageError;
@@ -808,6 +808,35 @@ impl Writes<'_, '_> {
                 keys.remove::<Uncarried>(&key);
             }
             Ok(())
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    pub(crate) fn unsettled(&self, args: &Value) -> Result<Option<CommitSeq>, StorageError> {
+        let mut named = Vec::new();
+        args.held_minted(&mut |id| named.push(id));
+        named
+            .into_iter()
+            .try_fold(None, |newest, id| Ok(newest.max(self.inserted_by(id)?)))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    fn inserted_by(&self, id: &str) -> Result<Option<CommitSeq>, StorageError> {
+        let Some(minted) = value::Minted::decode(id) else {
+            return Ok(None);
+        };
+        self.keys(&mut |keys, partition| {
+            let Some(table) = keys.table_id(minted.table)? else {
+                return Ok(None);
+            };
+            let row = RowKey::Minted(minted.bits);
+            let Some(seq) = made(keys, partition, DocId { table, row })? else {
+                return Ok(None);
+            };
+            let write = keys.get::<PendingWrites>(&(partition, seq))?;
+            Ok(write
+                .filter(|write| !matches!(write, Unreleased::Applied { .. }))
+                .map(|_| seq))
         })
     }
 

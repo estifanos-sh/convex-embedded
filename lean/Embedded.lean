@@ -122,3 +122,4 @@ import Embedded.Joined
 import Embedded.Cells
 import Embedded.Slots
 import Embedded.Counted
+import Embedded.Unsettled

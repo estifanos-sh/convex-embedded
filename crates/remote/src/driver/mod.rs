@@ -1456,9 +1456,14 @@ impl Driver {
                 query,
                 request,
                 after,
-            } => self
-                .reads
-                .watch(base, &scoped, *query, Arc::clone(request), *after),
+            } => {
+                let unsettled = store.step(crate::store::Access::Partition, |store| {
+                    Ok(store.writes().unsettled(&request.args)?)
+                })?;
+                let waits = (*after, unsettled);
+                self.reads
+                    .watch(base, &scoped, *query, Arc::clone(request), waits)
+            }
             Command::Unwatch { query } => self.reads.unwatch(base, &scoped, *query),
             Command::Restate { query, named } => {
                 self.reads
@@ -1792,7 +1797,14 @@ impl Driver {
 
     /// docs/spec/sync/remote.yaml, Settled
     fn settle(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        self.pushes.settle(&mut self.session, &self.reads, tick)
+        self.pushes.settle(&mut self.session, &self.reads, tick)?;
+        if let Some(seq) = self.pushes.concluded {
+            let Session { base, store, .. } = &mut self.session;
+            let scoped = |query| reads::scoped(store, query);
+            self.reads.settled(base, &scoped, seq)?;
+            self.pushes.concluded = None;
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Turn

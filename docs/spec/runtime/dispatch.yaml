@@ -420,8 +420,8 @@ Formed:
     A watch's hosted subscription is formed in the identity partition the store stands in from its
     arguments: each local id its validator types, and its pagination cursor's boundary row and the
     index values read there, mapped to hosted ids, with the end its `endCursor` or its journal
-    pinned. A row the device's own unsettled write inserts waits, filed under the rows whose mapping
-    it read, for the settlement that maps it; any other minted id goes as it is, which the
+    pinned. A row the device's own unsettled write inserts waits for that write's settlement
+    (runtime/kernel.yaml, Mapped); any other minted id goes as it is, which the
     deployment maps as it maps a call's (storage/ids.md, Behind), and a pinned end whose row has no
     hosted twin is left out until it does. A position whose last key is no id, a component's own
     list (a revision list's `revId`), names no row: it goes to the deployment as the cursor it is.

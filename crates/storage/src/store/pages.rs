@@ -162,10 +162,14 @@ pub(in crate::store) fn row_key(table: &str, id: &str) -> Option<value::RowKey> 
 }
 
 /// docs/spec/queries/watches.yaml, Rebuilt
-fn made(keys: &mut Keys<'_>, partition: Partition, doc: DocId) -> Result<bool, StorageError> {
-    let mut inserted = false;
-    keys.each::<PendingByDoc, CommitSeq>(&|key| doc.put(partition.put(key)), &mut |_, bytes| {
-        inserted = matches!(Effect::decode(bytes)?, Effect::Inserted);
+pub(in crate::store) fn made(
+    keys: &mut Keys<'_>,
+    partition: Partition,
+    doc: DocId,
+) -> Result<Option<CommitSeq>, StorageError> {
+    let mut inserted = None;
+    keys.each::<PendingByDoc, CommitSeq>(&|key| doc.put(partition.put(key)), &mut |seq, bytes| {
+        inserted = matches!(Effect::decode(bytes)?, Effect::Inserted).then_some(seq);
         Ok(ControlFlow::Break(()))
     })?;
     Ok(inserted)
@@ -474,6 +478,7 @@ impl Pages<'_> {
     pub fn made(&self, doc: DocId) -> Result<bool, StorageError> {
         self.store
             .snapshot(|txn| txn.paged(&mut |keys, partition| made(keys, partition, doc)))
+            .map(|inserted| inserted.is_some())
     }
 
     /// docs/spec/storage/ids.md, Spelled
@@ -506,7 +511,7 @@ impl Txn<'_> {
         for &doc in rows {
             let read = self.paged(&mut |keys, partition| {
                 // docs/spec/sync/pages.yaml, Applied
-                if made(keys, partition, doc)? {
+                if made(keys, partition, doc)?.is_some() {
                     return Ok(None);
                 }
                 Ok(Some((doc, lister(keys, partition, doc, live)?)))

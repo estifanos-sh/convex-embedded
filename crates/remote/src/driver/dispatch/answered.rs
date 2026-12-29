@@ -474,6 +474,7 @@ impl Pushes {
             self.unheard(session, tick, flown, Answer::Kept)?;
             return Ok(None);
         };
+        self.concluded = Some(seq);
         if !flown.retired {
             self.answers.settled(fences, flown.counter);
         }

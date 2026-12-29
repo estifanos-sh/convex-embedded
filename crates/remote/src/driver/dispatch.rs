@@ -293,6 +293,8 @@ pub(crate) struct Pushes {
     pub(super) left: Vec<storage::LeftHeld>,
     /// docs/spec/sync/peers.yaml, Enrolled
     pub(crate) followed: Vec<String>,
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    pub(super) concluded: Option<CommitSeq>,
     /// docs/spec/sync/pages.yaml, Hidden
     pub(super) hidden: BTreeMap<value::QueryKey, storage::page::Request>,
     /// docs/spec/fields/sequencer.yaml, Lag

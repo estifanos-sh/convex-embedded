@@ -184,6 +184,16 @@ pub(crate) struct Watches {
     pub(crate) next_first: u32,
 }
 
+/// docs/spec/runtime/kernel.yaml, Mapped; docs/spec/queries/watches.yaml, Online
+fn unsettled(store: &EmbeddedStore, args: Option<&Value>) -> bool {
+    args.is_some_and(|args| {
+        matches!(
+            crate::broken::stepped(store, |step| step.writes().unsettled(args)),
+            Ok(Some(_))
+        )
+    })
+}
+
 /// docs/spec/queries/watches.yaml, Stood
 fn ran_shown(
     run: &mut Option<Run>,
@@ -543,7 +553,14 @@ impl Watches {
                 self.show(watch, &copy, (outbox, broken, sealer));
             }
             (Some(_), _) => self.overlay(watch),
-            (None, Some(_)) if self.online => {}
+            (None, Some(_))
+                if self.online
+                    && !unsettled(
+                        &self.store,
+                        self.watched
+                            .get(&watch)
+                            .and_then(|entry| entry.args.as_ref()),
+                    ) => {}
             (None, _) => self.queue(watch, Over::Store),
         }
         Ok(query.map(|query| remote::Command::Watch {
@@ -941,7 +958,9 @@ impl Watches {
             }
             // docs/spec/queries/watches.yaml, Online, Reconnected
             State::Local { .. } | State::Unanswered { .. }
-                if self.online && entry.query.is_some() =>
+                if self.online
+                    && entry.query.is_some()
+                    && !unsettled(&self.store, entry.args.as_ref()) =>
             {
                 None
             }
@@ -1565,7 +1584,7 @@ impl Watches {
             return;
         }
         for (watch, entry) in &mut self.watched {
-            if entry.query.is_none() {
+            if entry.query.is_none() || unsettled(&self.store, entry.args.as_ref()) {
                 continue;
             }
             match &entry.state {

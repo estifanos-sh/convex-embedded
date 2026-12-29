@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use storage::Answered;
 use storage::landing::{ReadAnswer, Reply};
 use storage::page::{Answer, Body, Failure, Landed, Paged, Request};
+use storage::{Answered, CommitSeq};
 use value::{QueryKey, Time, Version};
 
 use super::held::Brought;
@@ -386,6 +386,8 @@ pub(crate) struct Reads {
     held: Queue<(QueryId, Read)>,
     /// docs/spec/sync/driver.yaml, Heard
     pub(crate) seats: Seats,
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    unsettled: BTreeSet<(CommitSeq, QueryKey)>,
     /// docs/spec/sync/peers.yaml, Switched
     link: u32,
 }
@@ -408,6 +410,12 @@ enum Holder {
 }
 
 enum Subscription {
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    Unsettled {
+        push: CommitSeq,
+        /// docs/spec/sync/pages.yaml, Order
+        after: Option<QueryKey>,
+    },
     /// docs/spec/sync/pages.yaml, Order
     Behind { after: QueryKey },
     /// docs/spec/mutations/online.yaml, Woken
@@ -429,7 +437,7 @@ enum Subscription {
 impl Subscription {
     const fn wire(&self) -> Option<QueryId> {
         match self {
-            Self::Behind { .. } => None,
+            Self::Unsettled { .. } | Self::Behind { .. } => None,
             Self::Asked { wire, .. } | Self::Open { wire, .. } | Self::Restated { wire, .. } => {
                 Some(*wire)
             }
@@ -439,7 +447,7 @@ impl Subscription {
     /// docs/spec/sync/pages.yaml, Abreast
     fn named(&self) -> Option<&Named> {
         match self {
-            Self::Behind { .. } => None,
+            Self::Unsettled { .. } | Self::Behind { .. } => None,
             Self::Asked { named, .. } | Self::Open { named, .. } | Self::Restated { named, .. } => {
                 named.as_deref()
             }
@@ -604,6 +612,7 @@ impl Default for Reads {
             by_wire: BTreeMap::new(),
             held: Queue::new(),
             seats: Seats::default(),
+            unsettled: BTreeSet::new(),
             link: 0,
         }
     }
@@ -633,14 +642,22 @@ impl Reads {
         scoped: Scoper<'_>,
         query: QueryKey,
         request: Arc<Request>,
-        after: Option<QueryKey>,
+        (after, unsettled): (Option<QueryKey>, Option<CommitSeq>),
     ) -> RemoteResult<()> {
-        self.ask(client, scoped, query, request, (after, Holder::App))
+        self.ask(
+            client,
+            scoped,
+            query,
+            request,
+            (after, unsettled, Holder::App),
+        )
     }
 
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/sync/pages.yaml, Closed; docs/spec/runtime/kernel.yaml, Mapped
     pub(crate) fn watches(&self, query: QueryKey) -> bool {
-        self.queries.contains_key(&query)
+        self.queries
+            .get(&query)
+            .is_some_and(|held| !matches!(held.state, Subscription::Unsettled { .. }))
     }
 
     /// docs/spec/mutations/online.yaml, Roused
@@ -652,13 +669,16 @@ impl Reads {
     ) -> RemoteResult<()> {
         for (query, request) in pages {
             match self.queries.get_mut(query) {
-                Some(held) => held.holder = Holder::Woken,
+                Some(held) => {
+                    held.holder = Holder::Woken;
+                    self.release(client, scoped, vec![*query])?;
+                }
                 None => self.ask(
                     client,
                     scoped,
                     *query,
                     Arc::clone(request),
-                    (None, Holder::Woken),
+                    (None, None, Holder::Woken),
                 )?,
             }
         }
@@ -686,19 +706,23 @@ impl Reads {
         scoped: Scoper<'_>,
         query: QueryKey,
         request: Arc<Request>,
-        (after, holder): (Option<QueryKey>, Holder),
+        (after, unsettled, holder): (Option<QueryKey>, Option<CommitSeq>, Holder),
     ) -> RemoteResult<()> {
         if self.queries.contains_key(&query) {
             return Ok(());
         }
-        let state = if let Some(after) = after.filter(|after| self.queries.contains_key(after)) {
+        let state = if let Some(push) = unsettled {
+            self.unsettled.insert((push, query));
+            Subscription::Unsettled { push, after }
+        } else if let Some(after) = after.filter(|after| self.queries.contains_key(after)) {
+            self.seats.unanswered.insert(query);
             Subscription::Behind { after }
         } else {
             let wire = asked(client, &request, (None, &scoped(query)?))?;
             self.by_wire.insert(wire, query);
+            self.seats.unanswered.insert(query);
             Subscription::Asked { wire, named: None }
         };
-        self.seats.unanswered.insert(query);
         self.queries.insert(
             query,
             Query {
@@ -734,8 +758,60 @@ impl Reads {
             self.by_wire.remove(&wire);
             client.unwatch(wire);
         }
+        if let Subscription::Unsettled { push, .. } = held.state {
+            self.unsettled.remove(&(push, query));
+        }
         self.seats.unseat(query);
         self.follow(client, behind, &|_| None)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    pub(crate) fn settled(
+        &mut self,
+        client: &mut SyncClient,
+        scoped: Scoper<'_>,
+        seq: CommitSeq,
+    ) -> RemoteResult<()> {
+        let parked = self
+            .unsettled
+            .iter()
+            .take_while(|(push, _)| *push <= seq)
+            .map(|&(_, query)| query)
+            .collect();
+        self.release(client, scoped, parked)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Mapped; docs/spec/sync/pages.yaml, Order
+    fn release(
+        &mut self,
+        client: &mut SyncClient,
+        scoped: Scoper<'_>,
+        parked: Vec<QueryKey>,
+    ) -> RemoteResult<()> {
+        let pages = parked
+            .into_iter()
+            .filter(|&query| !self.watches(query))
+            .map(|query| Ok((query, scoped(query)?)))
+            .collect::<RemoteResult<Vec<Behind>>>()?;
+        let released = pages
+            .into_iter()
+            .filter_map(|(query, scope)| {
+                let held = self.queries.get(&query)?;
+                let Subscription::Unsettled { push, after } = held.state else {
+                    return None;
+                };
+                let after = after
+                    .filter(|after| held.holder == Holder::App && self.queries.contains_key(after));
+                self.unsettled.remove(&(push, query));
+                self.seats.unanswered.insert(query);
+                if let Some(after) = after {
+                    self.queries.get_mut(&query)?.state = Subscription::Behind { after };
+                    return None;
+                }
+                Some((query, scope))
+            })
+            .collect();
+        self.follow(client, released, &|_| None)
     }
 
     /// docs/spec/sync/pages.yaml, Restated
@@ -849,7 +925,8 @@ impl Reads {
         self.held.push(read);
         let waiting = self.queries.values().any(|held| match &held.state {
             Subscription::Restated { wire, .. } => !self.held.iter().any(|(at, _)| at == wire),
-            Subscription::Behind { .. }
+            Subscription::Unsettled { .. }
+            | Subscription::Behind { .. }
             | Subscription::Asked { .. }
             | Subscription::Open { .. } => false,
         });
@@ -873,7 +950,7 @@ impl Reads {
                         Subscription::Open { wire, named }
                     }
                     Subscription::Restated { wire, named } => Subscription::Open { wire, named },
-                    behind @ Subscription::Behind { .. } => behind,
+                    held @ (Subscription::Unsettled { .. } | Subscription::Behind { .. }) => held,
                 };
                 held.journal(client);
             }
@@ -969,7 +1046,8 @@ impl Reads {
             .iter()
             .filter_map(|(query, held)| match &held.state {
                 Subscription::Behind { after } if answered.contains(after) => Some(*query),
-                Subscription::Behind { .. }
+                Subscription::Unsettled { .. }
+                | Subscription::Behind { .. }
                 | Subscription::Asked { .. }
                 | Subscription::Open { .. }
                 | Subscription::Restated { .. } => None,
@@ -991,7 +1069,8 @@ impl Reads {
             };
             let after = match &held.state {
                 Subscription::Behind { after } => Some(*after),
-                Subscription::Asked { .. }
+                Subscription::Unsettled { .. }
+                | Subscription::Asked { .. }
                 | Subscription::Open { .. }
                 | Subscription::Restated { .. } => None,
             };
@@ -1015,7 +1094,12 @@ impl Reads {
     /// docs/spec/sync/pages.yaml, Watch; docs/spec/mutations/online.yaml, Woken
     pub(crate) fn restarted(&mut self) {
         self.held.land(self.held.iter().len());
-        self.seats.unanswered.extend(self.queries.keys().copied());
+        self.seats.unanswered.extend(
+            self.queries
+                .iter()
+                .filter(|(_, held)| !matches!(held.state, Subscription::Unsettled { .. }))
+                .map(|(&query, _)| query),
+        );
         self.link = self.link.saturating_add(1);
         for held in self.queries.values_mut() {
             if let Subscription::Open { wire, named } = &mut held.state {
@@ -1037,6 +1121,7 @@ impl Reads {
     pub(crate) fn switched(&self, query: QueryKey) -> Option<bool> {
         self.queries
             .get(&query)
+            .filter(|_| self.watches(query))
             .map(|held| held.landed == Some(self.link))
     }
 
@@ -1104,7 +1189,9 @@ impl Reads {
             .filter(|held| {
                 matches!(
                     held.state,
-                    Subscription::Behind { .. } | Subscription::Restated { .. }
+                    Subscription::Unsettled { .. }
+                        | Subscription::Behind { .. }
+                        | Subscription::Restated { .. }
                 )
             })
             .count()
