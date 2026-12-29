@@ -17,8 +17,9 @@ import { Value as RuntimeValue } from "./value";
 import { type Args, QueryWatch } from "./query-watch";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
+import type { Placed } from "../../../../docs/spec/patterns.yaml";
 import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Mutated, Placed, Watched } from "../../../../docs/spec/runtime/client.yaml";
+import type { Mutated, Watched } from "../../../../docs/spec/runtime/client.yaml";
 import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 

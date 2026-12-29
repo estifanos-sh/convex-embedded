@@ -45,7 +45,7 @@ pub(crate) enum Unsettled {
     Run(CallId, Vec<u8>, Option<String>),
 }
 
-/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
+/// docs/spec/patterns.yaml, Subject; docs/spec/sync/reset.md, Carried
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Reopen {
     Held,

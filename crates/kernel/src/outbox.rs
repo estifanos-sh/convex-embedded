@@ -228,7 +228,6 @@ pub struct Outbox {
     settling: BTreeMap<Option<Client>, Vec<CallId>>,
     joined: BTreeMap<CallId, Vec<(u32, CallRequest)>>,
     unjoined: Vec<(u32, CallRequest)>,
-    /// docs/spec/sync/status.yaml, Observed
     pub(crate) spans: Spans,
     /// docs/spec/storage/durability.md, Marker
     marker: Option<String>,
@@ -249,7 +248,6 @@ pub(crate) struct Given {
 }
 
 impl Outbox {
-    /// docs/spec/sync/status.yaml, Observed
     pub(crate) fn traced(&mut self) -> Option<Trace<'_>> {
         match &mut self.spans {
             Spans::Off => None,
@@ -624,7 +622,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Unpushed
+    /// docs/spec/patterns.yaml, Subject
     pub(crate) fn unforward(&mut self, call: CallId) -> bool {
         self.calls
             .get_mut(&call)

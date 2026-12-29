@@ -27,6 +27,10 @@ and built (shape, size, names) is `docs/engineering`. The sections below map eve
 
 The eight Principles every design question is decided by; every rule below follows from them or from other rules.
 
+**[patterns.yaml](patterns.yaml)**
+
+The nine patterns that, with the principles, give most of the rules that follow: where a thing lives, why it is on a device, what ends it, who decides, what a read tells apart, how a write settles, what waits, what a fault ends and what can be read.
+
 **[queries](queries)**
 
 What a query, a watch and a paginated read answer online and offline.
@@ -64,7 +68,6 @@ Collaborative fields: kinds, the base a write diffs against, merge, conflicts, i
 | [fields/merge.yaml](fields/merge.yaml)           | how the deployment's run of a record decides what it writes                              |
 | [fields/conflicts.yaml](fields/conflicts.yaml)   | a read returns the merged value alone, never concurrent writes                           |
 | [fields/log.yaml](fields/log.yaml)               | a collaborative field's state in the component, its row, and what its device holds of it |
-| [fields/sequencer.yaml](fields/sequencer.yaml)   | per-field owners that fold each log into its state and its row                           |
 | [fields/ids.yaml](fields/ids.yaml)               | ids are opaque and scoped to one field                                                   |
 | [fields/lineage.yaml](fields/lineage.yaml)       | a row's lineage id, minted offline or hosted                                             |
 | [fields/floor.yaml](fields/floor.yaml)           | what a kept version holds                                                                |

@@ -39,37 +39,10 @@ Paused:
     [
       InPlace,
       mutations/admission.Bound,
-      PartitionedLane,
+      patterns.Subject,
       principles.Reach,
       principles.Events,
       principles.NoLoss,
-    ]
-
-PartitionedLane:
-  rule: >-
-    A push or an upload names the partition its store stands in, and a forwarded call
-    (sync/push.yaml, Forward) the partition it was made in, and the deployment files or runs it only
-    when that partition is the caller's identity key (the unauthenticated one for none); any other
-    is answered `unbound`, writing nothing, so nothing is filed under an identity its device's store
-    does not hold (sync/auth/partitions.yaml, Unpushed): an upload or a forwarded call is judged
-    before anything runs, and a push by the crossing after its handlers, which rolls back all they
-    wrote and scheduled (fields/log.yaml, Hold), a forwarded call keeping its place at its barrier,
-    and the lane sends nothing more until the session authenticates again, an identity is accepted
-    in the partition (an answer to a call a token before it ran lands after the sign-in began), or
-    the session opens a socket anew, or its store leaves the partition. A store that leaves a
-    partition holds none of its forwarded calls in memory: each answers its caller `left`
-    (runtime/calls.yaml, Stand) and keeps its call in the outbox, which that partition's next
-    session places at its barrier and sends (mutations/online.yaml, Offline). A reopen is no leave:
-    the reopened instance keeps every call it carried, whatever partition its emptied store reads
-    before its account is admitted again, until the reopened store first stands, admitted or signed
-    out, which judges them as a leave would (sync/reset.md, Carried).
-  from:
-    [
-      mutations/admission.Bound,
-      sync/auth/partitions.Partition,
-      sync/auth/partitions.Unpushed,
-      sync/reset.Carried,
-      principles.Reach,
     ]
 
 Refreshed:
@@ -122,7 +95,7 @@ Ends:
     store moved under it ends at its next store job: closed, with no backoff or failure, what it
     held dropped and its unanswered writes queued in their partition for the session that replaces
     it.
-  from: [Paused, sync/auth/partitions.Session, principles.NoLoss]
+  from: [Paused, patterns.Subject, principles.NoLoss]
 
 Dropped:
   rule: >-
@@ -158,7 +131,7 @@ Refused:
     it names no one and, from any user's partition, the refused person's or another's, moves the
     store to the signed-out one and ends the session (Refreshed, Ends): the writes made before the
     move land under the user once it signs in again, and those made after are the signed-out
-    partition's (sync/auth/partitions.yaml, Unpushed). No order holds across the two partitions, so
+    partition's (patterns.yaml, Subject). No order holds across the two partitions, so
     the user's earlier write may land over a later signed-out one. No later session asks the
     refused source for a token: as Convex's cleared auth, the next runs under none until the
     application sets a source.
@@ -167,8 +140,8 @@ Refused:
       Paused,
       Ends,
       Refreshed,
-      sync/auth/partitions.Unpushed,
       mutations/admission.Partitioned,
+      patterns.Subject,
       principles.Convex,
       principles.Events,
     ]

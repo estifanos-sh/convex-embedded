@@ -4,7 +4,7 @@ import { encodeFields, encodeValidator } from "../schema/meta";
 import type { Guarded, Viewed } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Load } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
-import type { Own, Recorded } from "../../../../docs/spec/runtime/shim.yaml";
+import type { Recorded } from "../../../../docs/spec/runtime/shim.yaml";
 import type { Call } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Recorded} */
@@ -145,7 +145,7 @@ export class Registry {
   private readonly functions = new Map<string, Registered>();
   /** {@link Recorded} */
   private readonly unloaded: Map<string, string>;
-  /** {@link Recorded} {@link Own} {@link Guarded} */
+  /** {@link Recorded} {@link Guarded} */
   private readonly contexts: Readonly<Record<string, number>>;
 
   constructor(

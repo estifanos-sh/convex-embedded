@@ -1,7 +1,5 @@
 import type { Devtools } from "../../../../docs/spec/errors/unsupported.yaml";
-import type { Own } from "../../../../docs/spec/runtime/shim.yaml";
 
-/** {@link Own} */
 export const DEVTOOLS = "$devtools";
 
 interface Db {
@@ -17,7 +15,7 @@ interface Args {
   fields: Record<string, unknown>;
 }
 
-/** {@link Own} {@link Devtools} */
+/** {@link Devtools} */
 export const devtools = {
   replace: {
     kind: "mutation",

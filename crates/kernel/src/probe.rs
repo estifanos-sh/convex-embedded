@@ -33,7 +33,6 @@ impl Counters {
         self.replays = std::mem::take(&mut ended.replays);
     }
 
-    /// docs/spec/storage/end.md, Unwind
     pub(crate) fn panicked(&mut self) {
         assert!(
             !std::mem::take(&mut self.panics),
@@ -122,7 +121,6 @@ impl Core {
         self.open.store.fault()
     }
 
-    /// docs/spec/storage/end.md, Unwind
     #[cfg(feature = "counters")]
     pub const fn panic_next(&mut self) {
         self.open.counters.panics = true;
@@ -181,7 +179,7 @@ impl Core {
         self.open.store.lifecycle().outbox().outbox_anatomy()
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Unpushed
+    /// docs/spec/patterns.yaml, Subject
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn store_partition(&self) -> String {

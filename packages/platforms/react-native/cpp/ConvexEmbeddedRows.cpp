@@ -99,7 +99,7 @@ class Builder {
     };
   }
 
-  /// docs/spec/runtime/native.yaml, Boundary
+  /// docs/spec/patterns.yaml, Contained
   void rethrow() const {
     if (failure_) std::rethrow_exception(failure_);
   }

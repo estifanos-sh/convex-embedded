@@ -61,7 +61,7 @@ class MobileConvexClient(
         data class Fenced(val done: Deferred<Unit>) : Phase
     }
 
-    /// docs/spec/runtime/client.yaml, Sides, Persisted
+    /// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable
     private val local = webSocketStateSubscriber as? ConnectionStateSubscriber
 
     private suspend fun opened(): Device = opening.withLock {
@@ -86,7 +86,7 @@ class MobileConvexClient(
         }
     }
 
-    /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/kotlin.yaml, Closed
+    /// docs/spec/patterns.yaml, Readable; docs/spec/runtime/kotlin.yaml, Closed
     private suspend fun ended(device: Device, error: StoreFailure) {
         opening.withLock {
             if ((phase as? Phase.Open)?.device === device) local?.onLocalChange(LocalState.Failed(internal(error.failure)))

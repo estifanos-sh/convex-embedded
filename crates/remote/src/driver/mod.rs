@@ -63,7 +63,7 @@ pub struct Forward {
     pub mutation: String,
     /// docs/spec/storage/outbox.md, Named
     pub replica: storage::Replica,
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/patterns.yaml, Subject
     pub partition: String,
     pub sends: Sends,
 }
@@ -96,7 +96,7 @@ pub enum Command {
         request: Arc<storage::page::Request>,
         after: Option<value::QueryKey>,
     },
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/patterns.yaml, Held
     Unwatch { query: value::QueryKey },
     /// docs/spec/sync/pages.yaml, Restated
     Restate {
@@ -146,7 +146,7 @@ pub enum Answered {
         request: SessionRequestSeqNumber,
         sent: bool,
     },
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/patterns.yaml, Subject
     Unbound,
     /// docs/spec/fields/sealed.yaml, Looked
     Looked(Vec<Named>),
@@ -1447,7 +1447,8 @@ impl Driver {
         Ok(Next::Turn)
     }
 
-    /// docs/spec/sync/pages.yaml, Watch, Closed, Restated; docs/spec/sync/peers.yaml, Scope
+    /// docs/spec/sync/pages.yaml, Watch, Restated; docs/spec/patterns.yaml, Held;
+    /// docs/spec/sync/peers.yaml, Scope
     fn read(&mut self, command: &Command) -> RemoteResult<()> {
         let Session { base, store, .. } = &mut self.session;
         let scoped = |query| reads::scoped(store, query);
@@ -1775,12 +1776,12 @@ impl Driver {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Quiet; docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Released
+    /// docs/spec/fields/log.yaml, Prepared; docs/spec/patterns.yaml, Held
     fn through(&self) -> Option<crate::sync::Timestamp> {
         self.session.results_ts.filter(|_| !self.reads.holding())
     }
 
-    /// docs/spec/sync/hosted.yaml, Resolved; docs/spec/sync/remote.yaml, Released
+    /// docs/spec/sync/hosted.yaml, Resolved; docs/spec/patterns.yaml, Held
     fn land(&mut self) {
         if !self.hosted.landing() {
             return;

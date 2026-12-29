@@ -540,17 +540,6 @@ program can produce, all of which share one bit pattern that sorts after every n
 in Convex. The one divergence is the relative order of distinct same-sign NaN payloads, which
 Convex tie-breaks by little-endian bits and no program reaches without hand-built typed arrays.
 
-## Accepted
-
-A row's server base is the hash of the last projection the store adopted from the deployment, absent
-until an answer confirms a row created locally, which keeps that row from a deletion. The documents
-hold the row the deployment last accepted; while a pending local write stands on the row, the
-row's Origin `RemoteProjection` record holds it instead, and a rejection restores from there;
-a revision row only its device holds has no head there, only the row (mutations/revisions.yaml,
-Refused). A
-pending write that stood over the row when its base moved leaves the documents' base unset, so a
-later delivery of that base is adopted.
-
 ## Member
 
 A row a page holds is named by the digest of the object `{lineage, merge, plainHash, refs, rowId,

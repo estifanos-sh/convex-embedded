@@ -54,7 +54,7 @@ Handed:
     none. `db.get` answers the table the
     core found the row in, which a hosted id does not spell, beside the row as the store read it,
     never written again.
-  from: [fields/disclosure.Absent, fields/disclosure.Unbuilt, principles.Cost]
+  from: [fields/disclosure.Absent, principles.Cost]
 
 Thrown:
   rule: >-
@@ -411,9 +411,9 @@ Scoped:
     one record under its key. A subscription formed again as it was moves nothing. A retained result
     is the copy the deployment answers now only once the client landed its page since it was told to
     hold it (queries/watches.yaml, Call); a closing watch leaves the scope and its indexes while its
-    retained result stays (sync/pages.yaml, Closed), and a clear of the partition reruns every watch
+    retained result stays (patterns.yaml, Held), and a clear of the partition reruns every watch
     from loading (sync/auth/partitions.yaml, Clear).
-  from: [queries/watches.Call, sync/pages.Closed, principles.Cost]
+  from: [queries/watches.Call, patterns.Held, principles.Cost]
 
 Formed:
   rule: >-
@@ -490,35 +490,6 @@ Copied:
     again, as Convex's `usePaginatedQuery` loads a page from the one before.
   from: [Pinned, sync/pages.Stand, queries/pagination.Cursors, principles.Deterministic]
 
-Readback:
-  rule: >-
-    A retained result read back (queries/watches.yaml, Overlay) keeps, while the store holds it at
-    one digest, whether its rows cover its skeleton and the local row each maps to, by its place
-    among the result's rows, read once and again only for a row a write of this device reached
-    since. A row of a table the store does not replicate is a local edit, except a file's `_storage`
-    row, which is one only while its upload is not yet bound to a hosted id (files/upload.yaml,
-    Bind). Whether a row is a local edit, as one a room's render layers over its landed copy is
-    (sync/peers.yaml, Overlaid), is asked of the store once and again only once a write of this
-    device reaches it or while it is one, each a probe of the row's keys, never its value: a rerun
-    reading R rows of which Δ were written asks of those Δ and the edits. A read the store could not
-    answer defers to the result; else the run's value stands where a covered result agrees with it
-    row for row, or an uncovered one shows no local edit worth keeping. A row is an object whose
-    `_id` is a row id: a list item's or tree node's names none, so a run that returns its own row
-    stands over a copy that lacks it whatever nodes the row holds. A row is applied at the newest
-    commit of the applied writes holding it (sync/pages.yaml, Applied).
-    A row named by a hosted id of a replicated table is free without that asking while its table
-    holds no queued write and no applied one unreleased (sync/pages.yaml, Applied) and the store
-    holds no room row (sync/peers.yaml, Overlaid), since its document is then the landed one; the
-    three are asked once a table for the reads of one result, which write nothing.
-  from:
-    [
-      queries/watches.Overlay,
-      queries/watches.OwnWrites,
-      sync/peers.Overlaid,
-      files/upload.Bind,
-      principles.Cost,
-    ]
-
 Localized:
   rule: >-
     A retained result's answer translates each hosted id through the one table that names it, the
@@ -532,14 +503,7 @@ Localized:
     the answer waits while the store holds one at another. Rows the device deleted leave their
     arrays, an object's field the run does not return is absent, an array's places are the copy's,
     and the answer is written once at its size from the skeleton and rows, never a copy of either.
-  from: [Readback, queries/watches.Overlay, principles.Cost]
-
-Reported:
-  rule: >-
-    A room's part of the `peers` report (sync/peers.yaml, Observed) and its convictions
-    (sync/keys.yaml, Leave) are each built again only once that room was lent or its landing
-    published since their last build (sync/peers.yaml, Due), a room left dropping its own.
-  from: [sync/peers.Observed, sync/peers.Due, sync/keys.Leave, principles.Cost]
+  from: [queries/watches.Overlay, principles.Cost]
 
 Harness:
   rule: >-

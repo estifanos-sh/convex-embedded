@@ -168,7 +168,7 @@ Ahead:
     once, as Convex's executor reads ahead of `queryStreamNext`: no row costs a crossing of its
     own, the rows one call answered are disclosed together, a stream iterated closes by a call
     saying whether its handler heard its end or how many rows of the last answer it left, and `paginate` reads its page in one call.
-  from: [Asked, principles.Cost, fields/disclosure.Accessors]
+  from: [Asked, principles.Cost]
 
 Checked:
   rule: >-
@@ -199,16 +199,6 @@ Recorded:
       runtime/limits/transactions.Viewed,
       fields/sealed.Call,
     ]
-
-Own:
-  rule: >-
-    The runtime's own functions are device-only functions of modules no deployment holds,
-    `_embedded/keys` and `$devtools`, which the core runs like any other: the keys' functions ask
-    the port's `keys` operation, which no other module reaches, and the devtools' row editor
-    replaces a device table's document by its fields or erases it, its edit of a replicated row
-    refused as any local function's write to one. A record naming one of these modules is refused
-    by the deployment before any module loads, since no reused context of theirs is counted.
-  from: [Recorded, errors/unsupported.Devtools, sync/keys.Unlocked]
 
 Computed:
   rule: >-

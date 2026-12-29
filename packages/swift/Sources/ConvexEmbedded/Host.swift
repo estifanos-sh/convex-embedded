@@ -85,13 +85,12 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private let group: String?
   private let store: String
   private lazy var platform = Platform(owner: self, group: group, store: store)
-  /// docs/spec/sync/status.yaml, Derived
   private var status: Wire.Status?
   /// docs/spec/sync/status.yaml, Hosts
   var onStatus: ((Wire.Status) -> Void)? {
     didSet { if let status { onStatus?(status) } }
   }
-  /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/swift.yaml, Failed
+  /// docs/spec/patterns.yaml, Readable; docs/spec/runtime/swift.yaml, Failed
   var onEnded: ((Wire.Refused) -> Void)? {
     didSet { if case .ended(_, let refused, _) = state { onEnded?(refused) } }
   }

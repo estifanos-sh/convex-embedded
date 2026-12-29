@@ -91,7 +91,6 @@ fn unlanded() -> StorageError {
     StorageError::Invariant("a page's savepoint kept nothing".to_owned())
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -193,7 +192,6 @@ fn respell(value: &mut Value, stands: &BTreeMap<&str, &str>) {
 fn unchanged(table: &str, before: Option<Object>, bytes: &Shared) -> bool {
     before.is_some_and(|mut held| {
         held.remove("_id");
-        // docs/spec/sync/pages.yaml, Projected
         if table == REVISIONS {
             held.remove("_creationTime");
         }
@@ -201,7 +199,6 @@ fn unchanged(table: &str, before: Option<Object>, bytes: &Shared) -> bool {
     })
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 fn spliced(table: &str, id: String, row: &mut Object) -> Result<(), StorageError> {
     if table != REVISIONS {
         row.insert("_id", Value::String(id));
@@ -217,27 +214,22 @@ fn spliced(table: &str, id: String, row: &mut Object) -> Result<(), StorageError
     Ok(())
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 const PLACE: &str = "$row";
 
-/// docs/spec/sync/pages.yaml, Projected
 struct Place<'r, 'a> {
     at: &'r RowAt<'a>,
     hosted: String,
     row: Object,
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 fn holds(at: &RowAt<'_>, name: &str) -> bool {
     at.keys
         .as_ref()
         .is_none_or(|keys| keys.iter().any(|key| key == name))
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 type Placements<'r, 'a> = BTreeMap<&'r str, Vec<(usize, &'r RowAt<'a>)>>;
 
-/// docs/spec/sync/pages.yaml, Projected
 fn within(path: &str, paths: &Placements<'_, '_>) -> bool {
     path.match_indices('/').any(|(split, _)| {
         let (above, below) = path.split_at(split);
@@ -249,7 +241,6 @@ fn within(path: &str, paths: &Placements<'_, '_>) -> bool {
     })
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 fn placed<'r, 'a>(
     shape: &mut Value,
     rows: &'r [RowAt<'a>],
@@ -344,7 +335,6 @@ impl Written {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 type Members<'r, 'a> = (Vec<Row<'r, 'a>>, Vec<(&'r RowAt<'a>, usize)>);
 
 /// docs/spec/sync/pages.yaml, Held
@@ -612,7 +602,7 @@ impl Txn<'_> {
         ))
     }
 
-    /// docs/spec/sync/pages.yaml, Held, Projected, Stand, Echo; docs/spec/storage/ids.md, First
+    /// docs/spec/sync/pages.yaml, Held, Stand, Echo; docs/spec/storage/ids.md, First
     fn page_result(
         &self,
         reply: &Reply<'_>,
@@ -691,7 +681,6 @@ impl Txn<'_> {
         ))
     }
 
-    /// docs/spec/sync/pages.yaml, Projected
     fn page_members<'r, 'a>(
         &self,
         places: Vec<Place<'r, 'a>>,

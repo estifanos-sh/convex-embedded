@@ -89,7 +89,7 @@ impl Stream {
             let (next, end) = input.buffer.peek(at, BOUND);
             at = end;
             match next {
-                // docs/spec/sync/peers.yaml, Bounded; docs/spec/errors/codes.yaml, PeerRefused
+                // docs/spec/sync/peers.yaml, Bounded; docs/spec/patterns.yaml, Contained
                 Next::Whole(bytes) => match Message::decode(bytes, self.name()) {
                     Ok(message) => messages.push(message),
                     Err(_) => break Stop::Undecoded,
@@ -119,7 +119,7 @@ impl Stream {
         });
         match moved {
             Ok(moved) => Ok((moved, draft.finish())),
-            // docs/spec/storage/end.md, Failed; docs/spec/errors/codes.yaml, PeerRefused
+            // docs/spec/storage/end.md, Failed; docs/spec/patterns.yaml, Contained
             Err(StorageError::Decode { .. }) => {
                 let mut refused = self.reading();
                 refused.undecoded(link);

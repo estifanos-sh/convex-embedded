@@ -233,7 +233,7 @@ Line:
     (sync/pages.yaml, Reduced), one Convex `paginate` whose own limits split a page past one
     transaction (queries/pagination.yaml, Grown, Split), and a run
     whose handler crosses a limit by its own work fails the read as Convex fails that query
-    (sync/pages.yaml, Alone, Subscribed).
+    (sync/pages.yaml, Subscribed).
   from: [Replay, principles.Convex, principles.OnePath]
 
 Viewed:

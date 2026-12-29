@@ -217,7 +217,7 @@ Settles:
     a collaborative field leaves once the feed of each field it wrote, or its Head queued and the
     device follows, brings its entry; until then the device's row stands as the store holds it, its
     truth as offline (sync/pages.yaml, CatchUp). A field no page watches brings its entry when a
-    page disclosing it is subscribed again (sync/pages.yaml, Closed), and holds no call meanwhile.
+    page disclosing it is subscribed again (patterns.yaml, Held), and holds no call meanwhile.
   from: [Serial, principles.NoLoss]
 
 Lost:
@@ -298,7 +298,7 @@ Forward:
     in, the epoch its store replicated (sync/reset.md, Pushed), the outbox mutation id it waits
     under and whether the call crossed an emptying (storage/outbox.md, Crossed; fields/base.yaml,
     Restart), sent at its barrier (mutations/online.yaml,
-    Barrier), held to the partition guard (sync/auth/switch.yaml, PartitionedLane) and answered as a hosted
+    Barrier), held to the partition guard (patterns.yaml, Subject) and answered as a hosted
     mutation is: the deployment runs it as the application's own call (fields/hosted.yaml, Write),
     holds its value to the return validator and answers its value, or its failure redacted
     (errors/redaction.yaml, Redacted), which the receipt answers on a resend (storage/outbox.md,
@@ -314,12 +314,12 @@ Forward:
     [
       Batch,
       Lost,
+      patterns.Subject,
       principles.Reach,
       principles.Convex,
       principles.NoLoss,
       principles.Typed,
       mutations/online.Barrier,
-      sync/auth/switch.PartitionedLane,
     ]
 
 Queued:

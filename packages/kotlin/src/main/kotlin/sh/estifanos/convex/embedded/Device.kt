@@ -161,7 +161,6 @@ internal class Device private constructor(
     get() = (state as? State.Ended)?.error ?: StoreFailure(ENDED)
 
   val identity = Identity(this)
-  /// docs/spec/sync/status.yaml, Derived
   private var status: Status? = null
   /// docs/spec/sync/peers.yaml, Observed
   val peers = MutableStateFlow<PeersState?>(null)
@@ -175,7 +174,7 @@ internal class Device private constructor(
       field = value
       status?.let { value?.invoke(it) }
     }
-  /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/kotlin.yaml, Closed
+  /// docs/spec/patterns.yaml, Readable; docs/spec/runtime/kotlin.yaml, Closed
   var onEnded: ((StoreFailure) -> Unit)? = null
     set(value) {
       field = value

@@ -20,7 +20,7 @@ judged by which tokens stand and the orders their writers saw, not by any one ti
   (docs/spec/fields/merge.yaml, Last: by stamp, which is commit order);
 - a deferred push whose view preceded outside writes not adopted yet, no row logged since them
   having seen them, is ordered at its view, before them (`Model.ahead`;
-  docs/spec/fields/sequencer.yaml, Lag).
+  docs/spec/patterns.yaml, Settled).
 
 An object's nested containers (`partKinds`) are each a flat model of their own kind.
 

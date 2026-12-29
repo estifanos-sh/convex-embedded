@@ -27,7 +27,6 @@ pub(crate) struct State {
     /// docs/spec/runtime/engine.yaml, Encoded
     pub(super) out: Vec<u8>,
     pub(super) builder: Builder,
-    /// docs/spec/fields/disclosure.yaml, Accessors
     pub(crate) disclosure: Disclosure,
     pub(crate) natives: Natives,
     /// docs/spec/runtime/engine.yaml, Memory

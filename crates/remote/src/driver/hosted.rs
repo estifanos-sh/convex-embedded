@@ -31,7 +31,7 @@ pub(crate) struct Hosted {
 /// docs/spec/sync/push.yaml, Forward
 enum Forward {
     Sent,
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/patterns.yaml, Subject
     Unbound,
     /// docs/spec/sync/reset.md, Pushed
     Moved,
@@ -128,7 +128,7 @@ impl Hosted {
         self.forwards.insert(call, Forward::Unnamed);
     }
 
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/patterns.yaml, Subject
     pub(crate) fn rebind(&mut self, session: &mut Session) {
         self.again(session, |forward| matches!(forward, Forward::Unbound));
     }
@@ -276,7 +276,7 @@ impl Hosted {
     }
 }
 
-/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Pushed
+/// docs/spec/patterns.yaml, Subject; docs/spec/sync/reset.md, Pushed
 fn told(result: &FunctionResult, name: &str) -> bool {
     let FunctionResult::Value(returned) = result else {
         return false;

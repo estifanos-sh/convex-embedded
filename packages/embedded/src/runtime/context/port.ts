@@ -3,15 +3,15 @@ import type { Asked } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Asked} */
 export const Op = {
-  // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/disclosure.yaml, Unbuilt
+  // docs/spec/runtime/shim.yaml, Asked
   get: 0,
   // docs/spec/runtime/shim.yaml, Asked
   stream: 1,
-  // docs/spec/runtime/shim.yaml, Asked, Ahead; docs/spec/fields/disclosure.yaml, Unbuilt
+  // docs/spec/runtime/shim.yaml, Asked, Ahead
   next: 2,
   // docs/spec/runtime/shim.yaml, Asked
   cleanup: 3,
-  // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/disclosure.yaml, Unbuilt
+  // docs/spec/runtime/shim.yaml, Asked
   page: 4,
   // docs/spec/runtime/shim.yaml, Asked
   count: 5,
@@ -65,7 +65,7 @@ export const Op = {
   fileGet: 34,
   // docs/spec/runtime/shim.yaml, Asked
   signJwt: 35,
-  // docs/spec/runtime/shim.yaml, Asked, Own
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/patterns.yaml, Readable
   keys: 36,
   // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/sealed.yaml, Opened
   open: 37,

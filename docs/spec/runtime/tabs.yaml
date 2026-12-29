@@ -48,7 +48,7 @@ Leave:
     coordinator's end, a follower's in its page as a worker's in the worker: it closes its client; it suspends (beforeunload, freeze, which the browser fires at the document with no
     bubbling so a window hears it only capturing, and pagehide: its worker departs while the page
     lives, again on its next interaction if the unload was cancelled); or it dies (closed, crashed, discarded, evicted from the back-forward cache). Its
-    watches leave without a drop (sync/pages.yaml, Closed). Only the application's own unwatch
+    watches leave without a drop (patterns.yaml, Held). Only the application's own unwatch
     drops a query. A worker's end reaches the leader behind every frame it sent, for a lock's
     release can reach the leader before frames posted ahead of it: an ending follower posts `ended`
     last on its pair, or on the door while its attach is unanswered, for the leader hears a pair

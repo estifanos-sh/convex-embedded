@@ -131,7 +131,7 @@ Failed:
     `EMBEDDED_INVARIANT` (storage/end.md, Panic). A wait that fails leaves nothing able to reach the
     store: it fails the store and ends the thread, answering a close it was serving with the
     failure, and its inbox goes (Named).
-  from: [Loop, Named, storage/end.Panic, storage/end.Unwind]
+  from: [Loop, Named, storage/end.Panic]
 
 Closed:
   rule: >-
@@ -219,7 +219,7 @@ Thrown:
     No error or panic unwinds into the JVM: a native method's body turns either into an
     `IllegalStateException` and answers JNI's default (null, zero), and leaves an exception a Java
     call it made left pending, which reaches the caller, since JNI allows no throw over it.
-  from: [Shim, runtime/native.Boundary, principles.Typed]
+  from: [Shim, patterns.Contained, principles.Typed]
 
 Direct:
   rule: >-

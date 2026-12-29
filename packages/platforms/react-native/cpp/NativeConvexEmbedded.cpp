@@ -77,7 +77,7 @@ std::string failed(const char *code, const std::string &message);
 /// docs/spec/runtime/native.yaml, Failure
 std::string failed(const std::string &message);
 
-/// docs/spec/runtime/native.yaml, Boundary, Failure
+/// docs/spec/runtime/native.yaml, Failure; docs/spec/patterns.yaml, Contained
 template <typename Body>
 auto guarded(jsi::Runtime &rt, Body body) -> decltype(body()) {
   try {
@@ -488,7 +488,7 @@ void *handOver(T context) {
   return std::make_unique<T>(std::move(context)).release();
 }
 
-/// docs/spec/runtime/native.yaml, Checked
+/// docs/spec/patterns.yaml, Contained
 template <typename T>
 T whole(double value) {
   if (!(value >= 0 && value < std::ldexp(1.0, std::numeric_limits<T>::digits)) ||

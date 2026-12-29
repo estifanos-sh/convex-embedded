@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Supervised, Counted
+//! docs/spec/runtime/kernel.yaml, Supervised; docs/spec/patterns.yaml, Readable
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -281,12 +281,12 @@ impl Replication {
         self.pending.as_ref()?.paused
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/status.yaml, Failed
+    /// docs/spec/patterns.yaml, Readable; docs/spec/sync/status.yaml, Failed
     fn failed(&self, closed: bool) -> Option<Failure> {
         self.config.terminal().filter(|_| !closed).map(connection)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/replication.yaml, Terminal
+    /// docs/spec/patterns.yaml, Readable; docs/spec/sync/replication.yaml, Terminal
     fn refused(&self) -> Option<&Failure> {
         self.config
             .terminal()
@@ -969,7 +969,7 @@ impl Open {
         self.report(turn, true);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted
+    /// docs/spec/patterns.yaml, Readable
     fn unreached(&self, attached: bool) -> Option<Failure> {
         let ClientState::Active(client) = &self.client else {
             return None;
@@ -1093,7 +1093,8 @@ impl Open {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Supervised, Counted; docs/spec/storage/end.md, Failed
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/patterns.yaml, Readable;
+    /// docs/spec/storage/end.md, Failed
     fn report(&mut self, turn: &mut Turn<'_>, reach: bool) {
         if matches!(self.replication.config, Config::Unset) {
             return;
@@ -1124,7 +1125,7 @@ impl Open {
             }
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None), false),
         };
-        // docs/spec/runtime/kernel.yaml, Counted
+        // docs/spec/patterns.yaml, Readable
         let inflight = queued
             .count
             .saturating_add(session)
@@ -1151,7 +1152,7 @@ impl Open {
             time_of_oldest_inflight_request: oldest,
             has_ever_connected: replication.connections > 0,
             connection_count: replication.connections,
-            // docs/spec/runtime/kernel.yaml, Counted
+            // docs/spec/patterns.yaml, Readable
             connection_retries: retries.max(u32::from(!online)),
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
@@ -1215,7 +1216,7 @@ impl Open {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/replication.yaml, Terminal
+/// docs/spec/patterns.yaml, Readable; docs/spec/sync/replication.yaml, Terminal
 #[cold]
 #[optimize(size)]
 #[inline(never)]

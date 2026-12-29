@@ -606,21 +606,6 @@ Unshown:
     record waits.
   from: [Sown, sync/driver.Heard, principles.Reach, principles.NoLoss, principles.Events]
 
-Followed:
-  rule: >-
-    A device holds a field from its first local write, a run's read of a field it holds no state of,
-    or a member's frame placed into it (sync/peers.yaml, Placed, Ranked), the write, read or
-    placement itself the event that starts it, and never from a disclosure of a row or a room's
-    opening. A field a co-member's room record places into is seeded from the row's value, subject
-    to the seed-digest check (sync/peers.yaml, Placed), and its chunks are asked for from that
-    placement on, though no record of this device's waits on them (sync/peers.yaml, Enrolled). So a
-    member that only watches the row shows a placed write once it files (sync/peers.yaml, Placed),
-    never waiting for a write of its own, for as long as it holds the row, reading nothing once the
-    row's pages have left (sync/pages.yaml, Closed). A page never overwrites a field with pending
-    writes: the row shows their fold, or, before the field's chunks land, what those writes showed
-    (fields/base.yaml, Device).
-  from: [Rendered, Sown, principles.Deterministic, principles.NoLoss]
-
 Unlanded:
   rule: >-
     A write of a field whose chunks the device has not landed is not refused: it commits at once,

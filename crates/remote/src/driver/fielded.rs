@@ -242,7 +242,7 @@ impl Entries {
 }
 
 impl Pushes {
-    /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/sync/status.yaml, Idle
+    /// docs/spec/patterns.yaml, Settled; docs/spec/sync/status.yaml, Idle
     pub(crate) fn lagging(&mut self, session: &Session, seats: &Seats) -> RemoteResult<usize> {
         let lagging = self.lags(session, seats);
         // docs/spec/storage/end.md, Failed
@@ -254,7 +254,7 @@ impl Pushes {
         lagging
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     fn lags(&mut self, session: &Session, seats: &Seats) -> RemoteResult<usize> {
         let Some(held) = self.held.as_mut() else {
             return Ok(0);

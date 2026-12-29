@@ -288,7 +288,7 @@ export class Replay {
       throw unmade(replicaRefused());
   }
 
-  /** docs/spec/mutations/admission.yaml, Writer */
+  /** docs/spec/patterns.yaml, Subject */
   static #writer(this: void, { replica }: Stated, held: string | undefined): string {
     const writer = ReplicaName.held(replica).writer.hex;
     if (held !== undefined && held !== writer)

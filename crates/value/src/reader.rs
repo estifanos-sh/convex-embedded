@@ -5,7 +5,7 @@ use crate::{Fault, Lax, Refusal, Writer};
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
-    /// docs/spec/runtime/value.yaml, Reserved
+    /// docs/spec/patterns.yaml, Contained
     room: usize,
 }
 
@@ -19,7 +19,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// docs/spec/runtime/value.yaml, Reserved
+    /// docs/spec/patterns.yaml, Contained
     pub fn reserve<T>(&mut self, count: usize) -> Vec<T> {
         let room = count.min(self.room);
         self.room -= room;
@@ -166,7 +166,7 @@ impl<'a> Reader<'a> {
     pub fn count(&mut self) -> Result<usize, Refusal> {
         let count = self.u64()?;
         match usize::try_from(count) {
-            // docs/spec/runtime/value.yaml, Reserved
+            // docs/spec/patterns.yaml, Contained
             Ok(count) if count <= self.bytes.len() - self.at => Ok(count),
             _ => self.fault(Fault::Truncated, "a count within the message"),
         }
@@ -241,7 +241,7 @@ impl<'a> Reader<'a> {
         read: &mut dyn FnMut(&mut Self) -> Result<T, Refusal>,
     ) -> Result<Vec<T>, Refusal> {
         let count = self.count()?;
-        // docs/spec/runtime/value.yaml, Reserved
+        // docs/spec/patterns.yaml, Contained
         let held = (self.bytes.len() - self.at) / size_of::<T>().max(1);
         let mut values = self.reserve(count.min(held));
         for _ in 0..count {

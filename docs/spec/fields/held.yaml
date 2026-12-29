@@ -160,12 +160,6 @@ Paired:
     fold every record again, never dropped as an op of nothing.
   from: [fields/log.Reseeded, fields/log.Rekeyed]
 
-Retracted:
-  rule: >-
-    A record the deployment answered retracted stays in the view until the rows its call wrote are
-    released, across a reopen.
-  from: [fields/log.Stage]
-
 Stale:
   rule: >-
     A fold over a container field's view reads each document once, so it moves the documents it

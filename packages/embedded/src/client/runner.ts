@@ -7,6 +7,7 @@ import type { FunctionReference } from "./functions";
 import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
+import type { Placed, Readable } from "../../../../docs/spec/patterns.yaml";
 import type { Judge, Receipt, Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type {
   Online,
@@ -20,10 +21,8 @@ import type {
   Flushed,
   Mutated,
   Patched,
-  Placed,
   Port,
   Reports,
-  Sides,
   Signed,
   Uploaded,
   Window,
@@ -126,7 +125,7 @@ export interface Runner {
   readonly trace: Trace;
   /** {@link Delivered} */
   readonly changes: Source<Commit>;
-  /** {@link Sides} */
+  /** {@link Readable} */
   readonly connection?: Source<ConnectionFrame>;
   watch(
     ref: FunctionReference,

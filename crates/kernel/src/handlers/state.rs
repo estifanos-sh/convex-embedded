@@ -207,7 +207,6 @@ pub(crate) struct LogMark {
 pub(crate) struct Buffer {
     pub(super) bytes: Vec<u8>,
     pub(super) ends: Vec<usize>,
-    /// docs/spec/fields/disclosure.yaml, Accessors
     pub(crate) handed: runtime::Handed,
 }
 

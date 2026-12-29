@@ -105,7 +105,7 @@ Cleared:
     emptied partition again; called once `watchConnectionState` shows no mutation in flight, before
     `logout`, it leaves nothing of the user on the device. The TypeScript client's `reset`, which
     erases the whole store and its outbox, has no counterpart.
-  from: [Started, principles.NoLoss, sync/status.Inflight]
+  from: [Started, patterns.Readable, principles.NoLoss]
 
 Published:
   rule: >-
@@ -133,7 +133,7 @@ Connection:
     less what Convex's `ConnectionState` does not carry (sync/status.yaml, Hosts). `watchProtocol`
     and `watchFailure` publish the deployment's wire contract and the failure replication ended by,
     the current value first (sync/status.yaml, Protocol, Failed).
-  from: [Started, sync/status.Hosts, sync/status.Inflight, sync/status.Protocol, sync/status.Failed]
+  from: [Started, sync/status.Hosts, sync/status.Protocol, sync/status.Failed, patterns.Readable]
 
 Authed:
   rule: >-

@@ -17,7 +17,6 @@ pub struct Page {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
-    /// docs/spec/sync/pages.yaml, Projected
     Result {
         shape: value::Value,
         docs: Box<[Member]>,
@@ -27,7 +26,6 @@ pub enum Body {
     Failed(Failure),
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub doc: DocId,

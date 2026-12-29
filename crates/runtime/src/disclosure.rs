@@ -1,4 +1,4 @@
-//! docs/spec/fields/disclosure.yaml, Accessors, Unbuilt, Released
+//! docs/spec/fields/disclosure.yaml, Released
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
@@ -11,7 +11,7 @@ use crate::port::{Handed, Kind, Root, Stands, asked as op};
 use crate::spelling::string;
 use crate::value::{Args, Atom, Context, Data, Held, Thrown};
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Released
+/// docs/spec/fields/disclosure.yaml, Released
 #[derive(Default)]
 pub(crate) struct Disclosure {
     /// docs/spec/fields/disclosure.yaml, Released
@@ -19,7 +19,6 @@ pub(crate) struct Disclosure {
     run: Run,
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors
 type Marked = Vec<(Box<str>, Box<str>)>;
 
 #[derive(Default)]
@@ -30,7 +29,6 @@ enum Run {
 }
 
 impl Run {
-    /// docs/spec/fields/disclosure.yaml, Unbuilt
     fn batch(&mut self, at: At) -> Option<(&mut Batch, &mut Marked)> {
         let Self::Open(open) = self else {
             return None;
@@ -40,14 +38,12 @@ impl Run {
 }
 
 struct Open {
-    /// docs/spec/fields/disclosure.yaml, Lazy
+    /// docs/spec/patterns.yaml, Held, Absent
     mutation: bool,
-    /// docs/spec/fields/disclosure.yaml, Accessors
     marked: Marked,
     batches: Vec<Batch>,
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Batch {
     table: Box<str>,
     rows: Vec<Row>,
@@ -55,14 +51,12 @@ struct Batch {
     roots: Vec<Option<Unread>>,
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Row {
     held: Held<'static>,
     id: Box<str>,
     time: f64,
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Unread {
     key: Atom<'static>,
     names: Box<[Box<str>]>,
@@ -72,21 +66,18 @@ struct Unread {
     asked: bool,
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
 enum Cell {
     Unbuilt,
     Carried(Held<'static>),
     Assigned(Option<Held<'static>>),
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors
 #[derive(Clone, Copy)]
 struct At {
     batch: usize,
     root: usize,
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
 struct Deed {
     key: Atom<'static>,
     table: Box<str>,
@@ -94,7 +85,6 @@ struct Deed {
     then: Then,
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
 enum Then {
     Hand(Held<'static>),
     Ask {
@@ -106,7 +96,6 @@ enum Then {
     },
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Reply<'c> {
     read: FxHashMap<u32, Held<'c>>,
     pending: FxHashSet<u32>,
@@ -133,7 +122,6 @@ impl Disclosure {
         self.run = Run::Closed;
     }
 
-    /// docs/spec/fields/disclosure.yaml, Accessors
     pub(crate) fn hand(
         ctx: &Context,
         value: &Held<'_>,
@@ -176,7 +164,6 @@ impl Disclosure {
             && matches!(&self.run, Run::Open(open) if open.batches.len() > batch)
     }
 
-    /// docs/spec/fields/disclosure.yaml, Accessors
     fn place(&self, at: At, address: usize) -> Option<u32> {
         match &self.run {
             Run::Open(open) => open.batches.get(at.batch)?.places.get(&address).copied(),
@@ -184,7 +171,6 @@ impl Disclosure {
         }
     }
 
-    /// docs/spec/fields/disclosure.yaml, Unbuilt
     fn assign(&mut self, at: At, address: usize) -> Option<Atom<'static>> {
         let (batch, _) = self.run.batch(at)?;
         let unread = batch.roots.get_mut(at.root)?.as_mut()?;
@@ -194,7 +180,6 @@ impl Disclosure {
         Some(unread.key.dup())
     }
 
-    /// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
     fn take(&mut self, at: At, place: Option<u32>, own: Option<Box<str>>) -> Option<Deed> {
         let (batch, marked) = self.run.batch(at)?;
         let unread = batch.roots.get_mut(at.root)?.as_mut()?;
@@ -234,7 +219,6 @@ impl Disclosure {
         })
     }
 
-    /// docs/spec/fields/disclosure.yaml, Unbuilt
     fn fill(
         &mut self,
         ctx: &Context,
@@ -270,7 +254,6 @@ impl Disclosure {
 }
 
 impl Batch {
-    /// docs/spec/fields/disclosure.yaml, Accessors
     fn lay(
         &mut self,
         ctx: &Context,
@@ -345,7 +328,6 @@ impl Unread {
         })
     }
 
-    /// docs/spec/fields/disclosure.yaml, Accessors
     fn lay(&mut self, row: &Held<'_>, place: u32, stands: Stands) -> Result<(), ()> {
         self.cells.insert(place, Cell::Unbuilt);
         if stands == Stands::Held {
@@ -356,13 +338,11 @@ impl Unread {
             .map_err(|Thrown| ())
     }
 
-    /// docs/spec/fields/disclosure.yaml, Unbuilt
     fn assign(&mut self, place: u32) {
         let kept = self.carried(place);
         self.cells.insert(place, Cell::Assigned(kept));
     }
 
-    /// docs/spec/fields/disclosure.yaml, Accessors
     fn carried(&mut self, place: u32) -> Option<Held<'static>> {
         let (value, left) = match self.cells.remove(&place)? {
             Cell::Carried(value) => (Some(value), None),
@@ -373,7 +353,6 @@ impl Unread {
         value
     }
 
-    /// docs/spec/fields/disclosure.yaml, Unbuilt
     fn asking(&mut self, rows: &[Row], reader: Option<&str>) -> Vec<u32> {
         let mut asking = Vec::new();
         for (&at, cell) in &self.cells {
@@ -418,19 +397,18 @@ fn int(value: &Held<'_>) -> Option<usize> {
     value.int32().and_then(|value| usize::try_from(value).ok())
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors
 fn give(row: &Held<'_>, key: &Atom<'_>, value: Held<'_>) {
     if row.set_atom(key, value).is_err() {
         row.ctx().swallow();
     }
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Released
+/// docs/spec/fields/disclosure.yaml, Released
 struct Accessed {
     live: Option<At>,
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Released
+/// docs/spec/fields/disclosure.yaml, Released
 fn accessed(ctx: &Context, this: &Held<'_>, data: Args<'_>) -> Option<Accessed> {
     if !this.is_object() {
         return None;
@@ -448,7 +426,6 @@ fn accessed(ctx: &Context, this: &Held<'_>, data: Args<'_>) -> Option<Accessed> 
     Some(Accessed { live })
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors
 pub(crate) fn get<'c>(
     ctx: &'c Context,
     this: &Held<'c>,
@@ -468,7 +445,6 @@ pub(crate) fn get<'c>(
     }
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 pub(crate) fn set<'c>(
     ctx: &'c Context,
     this: &Held<'c>,
@@ -488,7 +464,6 @@ pub(crate) fn set<'c>(
     ctx.undefined()
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
 fn take(ctx: &Context, this: &Held<'_>, at: At) -> Result<Option<Atom<'static>>, ()> {
     let place = ctx.state().disclosure.place(at, this.address());
     let own = match place {
@@ -593,7 +568,6 @@ fn kept<'c>(
     Ok(Some(atom))
 }
 
-/// docs/spec/fields/disclosure.yaml, Accessors
 fn disclose(ctx: &Context, table: &str, fields: &[Box<str>]) -> Result<(), ()> {
     for field in fields {
         let mut out = Writer::new();
@@ -610,7 +584,6 @@ fn disclose(ctx: &Context, table: &str, fields: &[Box<str>]) -> Result<(), ()> {
     Ok(())
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 fn built<'c>(
     ctx: &'c Context,
     table: &str,

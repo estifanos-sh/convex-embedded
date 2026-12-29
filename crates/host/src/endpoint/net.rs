@@ -20,7 +20,6 @@ pub struct Resolve {
 
 impl Resolve {
     /// docs/spec/runtime/host.yaml, Apart
-    /// docs/spec/storage/end.md, Unwind
     #[must_use]
     pub fn run(&self) -> Resolved {
         let looked = catch_unwind(AssertUnwindSafe(|| {

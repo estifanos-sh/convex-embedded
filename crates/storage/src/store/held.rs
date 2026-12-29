@@ -170,7 +170,7 @@ pub struct Holds {
     /// docs/spec/fields/floor.yaml, Retained
     trailing: BTreeSet<String>,
     cache: Cache,
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     fallen: BTreeSet<String>,
     /// docs/spec/storage/durability.md, Cached
     unread: BTreeSet<String>,
@@ -725,7 +725,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Enrolled; docs/spec/fields/log.yaml, Followed
+    /// docs/spec/sync/peers.yaml, Enrolled
     pub(crate) fn held_prepare(
         &self,
         rows: &[(String, String)],
@@ -1219,7 +1219,7 @@ impl Txn<'_> {
         Ok(views)
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub(super) fn held_fell(&self, deletes: &[DeleteIn]) -> Result<(), StorageError> {
         self.held_moved(
             &mut deletes
@@ -1370,7 +1370,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/driver.yaml, Heard; docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/sync/driver.yaml, Heard; docs/spec/patterns.yaml, Held
     pub(crate) fn held_listed(&self, names: Vec<String>) -> Result<Vec<String>, StorageError> {
         let places = self.held_places(&names)?;
         let mut disclosed = Vec::new();
@@ -1384,7 +1384,7 @@ impl Txn<'_> {
         Ok(disclosed)
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub(crate) fn held_standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         let places = self.held_places(names)?;
         let mut standing = Vec::with_capacity(places.len());

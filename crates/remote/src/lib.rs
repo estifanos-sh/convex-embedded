@@ -137,7 +137,7 @@ impl Argued {
 pub enum Forged {
     /// docs/spec/fields/log.yaml, Prepared
     Held,
-    /// docs/spec/fields/lineage.yaml, Aliased
+    /// docs/spec/patterns.yaml, Contained
     Astray,
 }
 

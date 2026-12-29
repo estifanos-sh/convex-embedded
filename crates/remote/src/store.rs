@@ -11,12 +11,12 @@ pub(crate) enum Access {
     Session,
 }
 
-/// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+/// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
 pub(crate) struct Store {
     held: Arc<EmbeddedStore>,
     jobs: Cell<usize>,
     partition: RefCell<Option<String>>,
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     root: RefCell<Option<(String, [u8; 16])>>,
 }
 
@@ -49,13 +49,13 @@ impl Store {
         self.jobs.get()
     }
 
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     pub(crate) fn leaves(&self, partition: &str) -> RemoteResult<bool> {
         self.fenced()?;
         Ok(!self.held.identity().named(partition))
     }
 
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     pub(crate) fn moved(&self) -> bool {
         self.partition
             .borrow()
@@ -78,13 +78,13 @@ impl Store {
         })
     }
 
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     fn fence(&self) -> Result<String, StorageError> {
         self.fenced()?;
         Ok(self.held.identity().key())
     }
 
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     fn fenced(&self) -> Result<(), StorageError> {
         let identity = self.held.identity();
         let mut partition = self.partition.borrow_mut();
@@ -103,7 +103,7 @@ impl Store {
         Ok(self.fence()?)
     }
 
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     pub(crate) fn replica(&self) -> RemoteResult<storage::Replica> {
         self.fenced()?;
         match self.held.replica_held() {
@@ -112,7 +112,7 @@ impl Store {
         }
     }
 
-    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/patterns.yaml, Subject
     pub(crate) fn root(&self) -> RemoteResult<[u8; 16]> {
         let key = self.fence()?;
         if let Some((held, root)) = &*self.root.borrow()

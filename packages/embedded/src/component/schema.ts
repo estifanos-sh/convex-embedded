@@ -89,7 +89,7 @@ export default defineSchema({
     writer: v.bytes(),
     hex: v.string(),
     prior: v.optional(v.bytes()),
-    /** docs/spec/sync/auth/partitions.yaml, Partition */
+    /** docs/spec/patterns.yaml, Subject */
     identity: v.optional(v.string()),
     /** docs/spec/sync/peers.yaml, Moved */
     from: v.optional(v.number()),

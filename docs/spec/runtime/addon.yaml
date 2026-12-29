@@ -95,6 +95,6 @@ Counted:
     --heap`) counts every allocation: allocated bytes, blocks, live bytes and peak bytes, each eight
     bytes little-endian, live signed, and a reset starts a new peak from the bytes live then. Such
     an addon's `Host` also answers the bench's asks of a store, each on the host's thread: plant a
-    panic in the core's next pass (storage/end.md, Unwind), report what a stalled wait waits on,
+    panic in the core's next pass, report what a stalled wait waits on,
     and count what its station carried (runtime/host.yaml, Peered). No shipped artifact carries it.
-  from: [principles.Cost, storage/end.Unwind, runtime/host.Peered]
+  from: [principles.Cost, runtime/host.Peered]

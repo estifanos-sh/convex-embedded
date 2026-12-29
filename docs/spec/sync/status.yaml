@@ -1,12 +1,5 @@
 # Status: the client's connection status.
 
-Derived:
-  rule: >-
-    Replication's state is derived by the core alone and reported by its `status` effect when it
-    moves; hosts show it as is. Diagnostics are spans (runtime/client.yaml, Traced), and no status
-    derives from one.
-  from: [principles.OnePath]
-
 Convex:
   rule: >-
     Applications read Convex's `ConnectionState` (`connectionState`, `subscribeToConnectionState`,
@@ -30,7 +23,7 @@ States:
     none); `closed` once stopped. A store the core ends and reopens under its host (storage/end.md,
     Reopen; sync/reset.md, Epoch) is not stopped: replication reads `offline` until the reopened
     instance's session starts, its socket lost with the instance.
-  from: [Derived]
+  from: [patterns.Readable]
 
 Facts:
   rule: >-
@@ -39,21 +32,6 @@ Facts:
     mutations in flight, and the oldest request's wall time. While the host's network is down,
     connections in a row that failed count at least one, as Convex's socket attempt fails then.
   from: [Convex, sync/hosted.Session]
-
-Inflight:
-  rule: >-
-    A committed device write is a mutation in flight until the deployment settles it, session or
-    not, so `hasInflightRequests` false means no write is held unsettled; a device-only client reports
-    none.
-  from: [Facts, principles.NoLoss]
-
-Own:
-  rule: >-
-    The mutations in flight are the application's own, as Convex's `inflightMutations` counts the
-    mutations its code asked for: the protocol's requests (pages, opens, snapshots, identity reads,
-    uploads, push calls) never count, and the device writes committed and not yet settled count
-    through the store, from the commit to the deployment's settlement.
-  from: [Inflight, principles.Convex]
 
 Hosts:
   rule: >-
@@ -69,7 +47,7 @@ Hosts:
     publishes the local runtime's state (LocalState): the TypeScript client's connection state's
     `local`, which its adapters read (Convex), Swift's `watchLocalState` and Kotlin's
     `localStateFlow`.
-  from: [Facts, Inflight, Protocol, Failed, LocalState, runtime/client.Sides, principles.Events]
+  from: [Facts, Protocol, Failed, LocalState, patterns.Readable, principles.Events]
 
 LocalState:
   rule: >-
@@ -100,7 +78,7 @@ Paused:
     none. Every host publishes it beside `ConnectionState` (`paused`, `subscribeToPaused`;
     `watchPaused`; `pausedFlow`), the current value first and then each change, so the application
     can say it waits to sign in; it is reported, never waited on or decided by.
-  from: [Derived, Convex, sync/auth/switch.Paused, principles.Events]
+  from: [Convex, sync/auth/switch.Paused, principles.Events]
 
 Protocol:
   rule: >-
@@ -111,7 +89,7 @@ Protocol:
     application can ask its user to update; every host publishes it beside `ConnectionState` (`protocol`, `subscribeToProtocol`;
     `watchProtocol`; `protocolFlow`), the current value first, and it is reported, never waited on
     or decided by.
-  from: [Derived, sync/replication.Mismatch, sync/upgrade.Tabs, principles.Events]
+  from: [sync/replication.Mismatch, sync/upgrade.Tabs, principles.Events]
 
 Failed:
   rule: >-
@@ -128,41 +106,27 @@ Failed:
     `watchFailure`; `failureFlow`), the current value first and then each change, so the
     application can show its user that sync stopped; it is reported, never waited on or decided
     by, and the hosted watches still answer from the store (sync/replication.yaml, Terminal).
-  from: [Derived, Convex, sync/replication.Terminal, principles.Events]
+  from: [Convex, sync/replication.Terminal, principles.Events]
 
 Unsaved:
   rule: >-
     As with Convex's `unsavedChangesWarning` (on unless `false` where a `window` exists; `true`
     without one is `EMBEDDED_UNSUPPORTED`), leaving the page asks confirmation while a mutation is in
     flight, unsettled device writes included.
-  from: [Inflight, principles.Convex]
+  from: [patterns.Readable, principles.Convex]
 
 Idle:
   rule: >-
     Replication `online` is `idle` only with nothing queued, in flight or owed (a snapshot a
     field owes included, a row of the device's the feed has yet to bring, until no watched page
-    lists it, fields/sequencer.yaml, Lag, and a held field's chunks asked once a page answer
+    lists it, and a held field's chunks asked once a page answer
     moved its row's field past the chunk answer the device holds, whose head trails the row it
     shows until they land, fields/base.yaml, Trailed, only while a held page returns its row, since no
     read brings them to a row none returns, sync/pages.yaml, Brought), an empty store once attached
     and its first pull reported; each case reads `queued` until its own event. So a write an
     application makes once replication reads `idle` finds every held field of a followed row at
     the row it shows, offline too.
-  from: [States, principles.Events, fields/sequencer.Lag, fields/base.Trailed]
-
-Scope:
-  rule: >-
-    A page read or `remove` on the wire, a page whose watch has not answered since the page was
-    opened or restored (sync/pages.yaml, CatchUp), a page to re-run, and a push until results reach
-    its commit each read `queued`. A watch subscribed again once its answer landed
-    (sync/pages.yaml, Watch) owes nothing, as Convex counts no subscription a request in flight,
-    but a page holding other rows than its watch names reads `queued` until its read is subscribed
-    again naming them, or, that watch unanswered on the wire, until its answer is taken up: from
-    then the page owes only what that answer leaves it, a re-run reading `queued` as any does, never
-    the answered watch, whether or not the page has since come to hold the rows it names; a page a
-    reset refused before it answered (sync/reset.md, Unanswered) reads `queued` until its watch answers
-    once the reset ends.
-  from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
+  from: [States, patterns.Settled, principles.Events, fields/base.Trailed]
 
 Emitted:
   rule: >-
@@ -182,7 +146,7 @@ Emitted:
     `remote.connect` while replication is not online; `remote.drain` from a reconnect that finds
     writes queued (`queued`) to the queue's emptying, with the pushes it sent; and `peer.link` per
     peer link, with the bytes and frames it carried. A host builds no span of what the core does.
-  from: [Derived, principles.OnePath, principles.Events]
+  from: [principles.OnePath, principles.Events]
 
 Hosted:
   rule: >-
@@ -202,21 +166,6 @@ Hosted:
     own under the call's request id carrying `occ_info`.
   from: [Emitted, principles.OnePath]
 
-Observed:
-  rule: >-
-    The core opens a span only while its host observes spans (`observe` with `spans`), which a
-    host asks while it has an exporter or a `trace.subscribe` listener: unobserved, no span is held
-    and none is sent, and each event costs one check; observed, each costs O(1) beside what its
-    attributes copy. A span open when observation ends is dropped unsent.
-  from: [Emitted, sync/peers.Observed, principles.Cost]
-
-Phase:
-  rule: >-
-    A span's phase is one sum: `open`, `closed` at its end with its events, or `failed` at its end
-    with its events and failure; each wait it is held open across (a push's round trip, a reconnect,
-    a drain) is a variant of its owner's state holding the open span.
-  from: [Emitted, principles.OnePath]
-
 Exported:
   rule: >-
     Each host exports the core's spans through the tracer its application passes, in the shape of
@@ -224,8 +173,4 @@ Exported:
     (`@opentelemetry/api`), Swift's `SpanExporter` (OpenTelemetry-Swift's `Tracer`), Kotlin's
     `SpanExporter` (OpenTelemetry Java's `Tracer`). A host exports each span when it ends, started
     and ended at the core's times, under its parent's context.
-  from: [Emitted, Observed, principles.Convex]
-
-Listener:
-  rule: A listener observes a committed transition and cannot change it by throwing.
-  from: [principles.Convex]
+  from: [Emitted, principles.Convex]

@@ -61,7 +61,7 @@ Broken:
     in memory, stays unkept and untold where the store fails the keep, and is kept, told and
     unsealed at the next turn (sync/sealer.yaml, Turn), as the asks a room's links made of its
     keyrings stay queued until each is answered (sync/peers.yaml, Keyrings). The status is
-    reported only once its count of queued writes is read (Counted): a report whose read failed
+    reported only once its count of queued writes is read (patterns.yaml, Readable): a report whose read failed
     moves nothing, and a pull's diagnostic that a report shows once stays until a report showed it.
     An instance's end is the reopen's instead
     (Reopened), and a stopping core's own refusal breaks nothing (storage/close.md, Steps). What
@@ -85,7 +85,7 @@ Broken:
       sync/peers.Book,
       sync/peers.Keyrings,
       sync/sealer.Turn,
-      Counted,
+      patterns.Readable,
       principles.NoLoss,
       principles.Typed,
     ]
@@ -558,19 +558,6 @@ Supervised:
       sync/hosted.Logs,
     ]
 
-Counted:
-  rule: >-
-    The status counts as Convex counts: a write the device committed is in flight until the
-    deployment settles it, whether or not a session runs, and a deployment's mutation waiting for a
-    session is in flight as one Convex's socket has not opened for; while the network is down the
-    core reports one connection retry, as Convex's socket attempts and fails. A session reading its
-    first identity counts each of its socket's failures as a failed attempt in a row, and from the
-    second reports why the last connection ended. The failure replication ended by carries its own
-    code where the store's codes name one, else `EMBEDDED_REPLICATION` (sync/replication.yaml,
-    Terminal), none once stopped (sync/status.yaml, Failed), and a hosted watch answers the terminal
-    one, never a fault of the driver's own (sync/replication.yaml, Terminal).
-  from: [Supervised, sync/replication.Terminal, sync/status.Failed, principles.Convex]
-
 Driven:
   rule: >-
     The client feeds its driver what waits in arrival order, then fires the driver's clocks come due,
@@ -643,7 +630,7 @@ Reopened:
     waits on a forwarded call held since an emptying until its account is read (sync/reset.md,
     Carried), which only an open store places: the reopened core holds it for that read, and a close
     answers it (storage/close.md, Drained); the reports the host
-    observes (Reported) are observed still, the first of each whole, for no host is told of a
+    observes are observed still, the first of each whole, for no host is told of a
     reopen; the watches' commit sequence carries on, so no answer stands below one the host took,
     and each watch its last answer, which it holds while its first run on the reopened store loads
     (queries/watches.yaml, Holds), and the ends it pinned (queries/pagination.yaml, Pin), so that
@@ -663,7 +650,6 @@ Reopened:
       sync/reset.Carried,
       queries/watches.Holds,
       files/upload.Answer,
-      Reported,
     ]
 
 Freed:
@@ -749,13 +735,6 @@ Listened:
       sync/peers.Relayed,
       principles.Events,
     ]
-
-Reported:
-  rule: >-
-    Each report a host may observe (sync/peers.yaml, Observed; sync/keys.yaml, Observed) is walked
-    and sent only while its host observes it, at the end of an open turn that moved it from what was
-    last sent, the `keys` report whole, so a host that observes neither costs the core nothing.
-  from: [sync/peers.Observed, sync/keys.Observed, principles.Cost]
 
 Leased:
   rule: >-

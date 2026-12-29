@@ -155,7 +155,8 @@ open class ConvexClient(
     /// docs/spec/runtime/kotlin.yaml, Socket, First
     val webSocketStateFlow: StateFlow<WebSocketState> = _webSocketStateFlow.asStateFlow()
 
-    /// docs/spec/sync/status.yaml, Hosts, Inflight; docs/spec/runtime/kotlin.yaml, First
+    /// docs/spec/sync/status.yaml, Hosts; docs/spec/patterns.yaml, Readable;
+    /// docs/spec/runtime/kotlin.yaml, First
     val connectionStateFlow: StateFlow<ConnectionState> = _connectionStateFlow.asStateFlow()
 
     /// docs/spec/sync/status.yaml, Hosts, Protocol
@@ -167,7 +168,8 @@ open class ConvexClient(
     /// docs/spec/sync/status.yaml, Paused
     val pausedFlow: StateFlow<Paused?> = _pausedFlow.asStateFlow()
 
-    /// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+    /// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable;
+    /// docs/spec/sync/status.yaml, Hosts
     val localStateFlow: StateFlow<LocalState> = _localStateFlow.asStateFlow()
 
     /// docs/spec/runtime/kotlin.yaml, Peers; docs/spec/sync/peers.yaml, Observed

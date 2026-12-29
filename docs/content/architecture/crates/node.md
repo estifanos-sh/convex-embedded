@@ -65,7 +65,7 @@ header, so a relay that requires a token is not reachable from the browser.
 
 - **A panic fails the store**: on the addon the host's pass catches it and answers
   `EMBEDDED_INVARIANT`; in the browser the module traps and the worker abandons the store
-  (`docs/spec/storage/end.md`, Unwind, Trap).
+  (`docs/spec/storage/end.md`, Trap).
 - **A pack is verified once, in chunks**, as the worker places it (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **The package checks both identities** before using an artifact, and refuses a mismatch with
   `EMBEDDED_RUNTIME` (`docs/spec/sync/contracts.yaml`, Identities).

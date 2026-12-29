@@ -64,7 +64,7 @@ pub enum Answer {
     #[default]
     Unanswered,
     Answered,
-    /// docs/spec/fields/held.yaml, Retracted
+    /// docs/spec/patterns.yaml, Settled
     Retracted,
 }
 

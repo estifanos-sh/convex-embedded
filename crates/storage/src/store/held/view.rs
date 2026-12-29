@@ -80,7 +80,7 @@ impl Held<'_> {
         })
     }
 
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/patterns.yaml, Held
     pub fn disclosed(&self, query: QueryKey) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosed(query))
     }
@@ -140,17 +140,17 @@ impl Held<'_> {
         self.store.read(|txn| txn.fields_landed())
     }
 
-    /// docs/spec/sync/driver.yaml, Heard; docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/sync/driver.yaml, Heard; docs/spec/patterns.yaml, Held
     pub fn listed(&self, names: Vec<String>) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.held_listed(names))
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub fn standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         self.store.read(|txn| txn.held_standing(names))
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub fn fallen(&self) -> Result<Vec<String>, StorageError> {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.held_fallen()))

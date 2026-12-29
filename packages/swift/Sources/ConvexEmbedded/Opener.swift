@@ -159,7 +159,7 @@ actor Opener {
   private let store: EmbeddedStore
   private let taken: Taken
   private let exporter: (any SpanExporter)?
-  /// docs/spec/runtime/client.yaml, Sides, Persisted
+  /// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable
   private let local: ConnectionStateSubscriber?
   private var phase = Phase.idle
 
@@ -243,13 +243,13 @@ actor Opener {
     }
   }
 
-  /// docs/spec/runtime/client.yaml, Sides; docs/spec/runtime/swift.yaml, Failed
+  /// docs/spec/patterns.yaml, Readable; docs/spec/runtime/swift.yaml, Failed
   private func ended(_ device: Host, _ error: ClientError) {
     guard case .open(let held) = phase, held === device else { return }
     report(.failed(error))
   }
 
-  /// docs/spec/runtime/client.yaml, Sides, Persisted
+  /// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable
   private func report(_ state: LocalState) {
     local?.onLocalChange(state: state)
   }

@@ -519,7 +519,7 @@ impl Client {
         self.driver.unread()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted
+    /// docs/spec/patterns.yaml, Readable
     pub(crate) const fn connected(&self) -> bool {
         self.driver.connected()
     }
@@ -544,17 +544,17 @@ impl Client {
         self.driver.renewing()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted
+    /// docs/spec/patterns.yaml, Readable
     pub(crate) const fn drops(&self) -> u32 {
         self.driver.drops()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted
+    /// docs/spec/patterns.yaml, Readable
     pub(crate) fn last_close_reason(&self) -> &str {
         self.driver.last_close_reason()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Counted
+    /// docs/spec/patterns.yaml, Readable
     pub(crate) fn inflight(&self) -> (usize, usize, Option<f64>) {
         self.driver.inflight()
     }
@@ -789,7 +789,7 @@ impl Client {
         self.wait(Input::Resumed);
     }
 
-    /// docs/spec/sync/pages.yaml, Watch, Closed
+    /// docs/spec/sync/pages.yaml, Watch; docs/spec/patterns.yaml, Held
     pub(crate) fn command(&mut self, command: Command) {
         self.wait(Input::Call {
             call: Caller::Nobody.id(),
@@ -1252,7 +1252,7 @@ impl Client {
                 let answer = crate::hosted::answer(asked.path(), Err(RemoteError::Closed), true);
                 outbox.settle((store, broken, sealer), call, answer);
             }
-            // docs/spec/sync/auth/switch.yaml, PartitionedLane
+            // docs/spec/patterns.yaml, Subject
             Ok(Answered::Unbound) => self.report.unsent.push(asked.unnumbered()),
             Ok(Answered::Mutation(end)) => {
                 let answer = crate::hosted::answer(asked.path(), Ok(end), true);

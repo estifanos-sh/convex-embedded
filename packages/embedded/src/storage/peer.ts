@@ -3,7 +3,6 @@ import { record } from "../lib/record";
 import type { CoreInput, PeersHead, PeersPart, PeersReport } from "./call";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
-import type { Unwind } from "../../../../docs/spec/storage/end.md";
 import type { Relayed } from "../../../../docs/spec/runtime/browser.yaml";
 import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 
@@ -65,7 +64,6 @@ type PeerState = { kind: "closed" } | { kind: "open"; endpoint: NativeEndpoint }
 
 interface Inputs {
   give(input: CoreInput): void;
-  /** {@link Unwind} */
   fail(error: Error): void;
 }
 
@@ -141,7 +139,6 @@ export class Peer {
     try {
       const endpoint = this.endpoints.open(this.store, contract, schema, relay, (heard) => {
         if (this.state.kind !== "open") return;
-        // {@link Unwind}
         if (record(heard)?.kind === "panicked") {
           this.state = { kind: "closed" };
           this.inputs.fail(new EmbeddedInvariantError("the peer endpoint's thread panicked"));

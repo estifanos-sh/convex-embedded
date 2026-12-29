@@ -119,7 +119,7 @@ impl Asked {
         }
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Unpushed
+    /// docs/spec/patterns.yaml, Subject
     fn stays(&self, partition: &str, left: &mut Vec<CallId>) -> bool {
         let leaves = self
             .forward
@@ -864,7 +864,7 @@ impl Hosted {
         self.stirred = true;
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/patterns.yaml, Subject
     fn leave(&mut self, partition: &str) -> Vec<CallId> {
         #[cfg(feature = "counters")]
         {

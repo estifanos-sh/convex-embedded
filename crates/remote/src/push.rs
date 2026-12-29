@@ -606,7 +606,7 @@ impl HeldCall {
 
 /// docs/spec/sync/push.yaml, Forward
 pub(crate) struct Forward<'a> {
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    /// docs/spec/patterns.yaml, Subject
     pub partition: &'a str,
     pub replica: &'a ReplicaId,
     pub root: &'a ReplicaId,

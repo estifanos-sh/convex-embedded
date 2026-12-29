@@ -140,7 +140,8 @@ public class ConvexClient: @unchecked Sendable {
     return webSocketStateAdapter.failure.eraseToAnyPublisher()
   }
 
-  /// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+  /// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable;
+  /// docs/spec/sync/status.yaml, Hosts
   public func watchLocalState() -> AnyPublisher<LocalState, Never> {
     return webSocketStateAdapter.local.eraseToAnyPublisher()
   }

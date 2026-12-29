@@ -326,7 +326,7 @@ impl Watch {
         self.open.len()
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub(crate) fn listed(&self, name: &str, seats: &super::reads::Seats) -> bool {
         Name::decode(name)
             .is_ok_and(|name| self.rows.get(&name).is_some_and(|row| seats.holds(row)))
@@ -342,7 +342,7 @@ impl Watch {
         self.names(row).map(Name::owned).collect()
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/fields/base.yaml, Trailed
+    /// docs/spec/patterns.yaml, Settled; docs/spec/fields/base.yaml, Trailed
     pub(crate) fn followed(&self, name: &str) -> bool {
         Name::decode(name).is_ok_and(|name| self.rows.contains_key(&name))
     }
@@ -886,7 +886,7 @@ impl Watch {
         }
         for row in seats.turned() {
             for name in self.names(row) {
-                // docs/spec/fields/sequencer.yaml, Lag
+                // docs/spec/patterns.yaml, Settled
                 held.turned(name.owned());
                 names.insert(name);
             }

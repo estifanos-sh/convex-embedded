@@ -11,7 +11,7 @@ use crate::keyspace::pages::{Pages, PagesByDoc};
 use crate::store::pages::packed;
 
 impl Txn<'_> {
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/patterns.yaml, Held
     pub(crate) fn fields_disclosed(&self, query: QueryKey) -> Result<Vec<String>, StorageError> {
         let rows = self.paged(&mut |keys, partition| {
             let Some(page) = keys.get::<Pages>(&(partition, query))? else {
@@ -37,7 +37,7 @@ impl Txn<'_> {
         Ok(names)
     }
 
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/patterns.yaml, Held
     pub(crate) fn fields_disclosers(
         &self,
         table: &str,

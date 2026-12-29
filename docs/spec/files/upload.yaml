@@ -21,14 +21,6 @@ Reserve:
     an earlier attempt bound.
   from: [principles.OnePath]
 
-Partitioned:
-  rule: >-
-    `upload` and `uploaded` are held to the partition guard (sync/auth/switch.yaml,
-    PartitionedLane), as a push is (mutations/admission.yaml, Partitioned): the deployment reserves
-    and binds only under the caller's identity key. An `unbound` answer lets the upload's claim go
-    and keeps its receipt (mutations/admission.yaml, Unbound).
-  from: [Reserve, Bind, sync/auth/switch.PartitionedLane, principles.Reach]
-
 One:
   rule: >-
     A lane moves one file at a time, at most one unbound reservation, a new one retiring it; a
@@ -80,13 +72,6 @@ Receipt:
     driver leaves it first to bind, posted once; a refused binding forgets it, a rejected one drops
     its upload (Bind).
   from: [Answer, principles.NoLoss]
-
-Orphan:
-  rule: >-
-    An answer its driver no longer awaits keeps its receipt in the partition and claim it was taken
-    under and lets that claim go, never writing the current partition; with no driver the core takes
-    it behind its gate, and until it comes no session claims that upload.
-  from: [Receipt, sync/auth/partitions.Partition]
 
 Release:
   rule: >-

@@ -67,7 +67,7 @@ impl RemoteUploadReceipt {
     }
 }
 
-/// docs/spec/files/upload.yaml, Reserve, Bind, Partitioned
+/// docs/spec/files/upload.yaml, Reserve, Bind; docs/spec/patterns.yaml, Subject
 pub(crate) struct Upload<'a> {
     pub(crate) replica: &'a ReplicaId,
     pub(crate) partition: &'a str,

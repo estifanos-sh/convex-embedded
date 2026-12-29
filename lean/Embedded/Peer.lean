@@ -28,7 +28,7 @@ inductive Side where
   | accepted
 deriving DecidableEq, Repr
 
-/-- The reasons of `EMBEDDED_PEER_REFUSED` (Gated; errors/codes.yaml, PeerRefused). -/
+/-- The reasons of `EMBEDDED_PEER_REFUSED` (Gated; docs/spec/patterns.yaml, Contained). -/
 inductive Refusal where
   | contract
   | schema

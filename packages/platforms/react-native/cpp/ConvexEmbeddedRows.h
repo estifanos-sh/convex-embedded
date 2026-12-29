@@ -7,7 +7,7 @@
 
 namespace convex_embedded {
 
-/// docs/spec/runtime/native.yaml, Rows, Spots, Boundary
+/// docs/spec/runtime/native.yaml, Rows, Spots; docs/spec/patterns.yaml, Contained
 facebook::jsi::Object value(facebook::jsi::Runtime &runtime, const facebook::jsi::Object &encoded,
                             const facebook::jsi::Object &commitTs, const std::string &marker);
 

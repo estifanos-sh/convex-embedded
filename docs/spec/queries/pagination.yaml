@@ -27,7 +27,7 @@ Journal:
     and the page opens unpinned. It outlives the session that landed it while the page stays watched, as Convex's client holds
     a query's journal until its last subscriber leaves, across a sign-in as another user too:
     so a page subscribed again over a store reopened or emptied under it (sync/reset.md, Epoch;
-    storage/end.md, Reopen), in another partition (sync/auth/partitions.yaml, Answered), or once
+    storage/end.md, Reopen), in another partition (patterns.yaml, Subject), or once
     replication starts again, ends where the page after it starts, and a refusal that is no answer
     (sync/reset.md, Unanswered) replaces none of it. The device never sends an end of its own: so
     the deployment reruns the span the journal it sent pins, never a new first page while that

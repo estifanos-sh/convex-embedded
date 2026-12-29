@@ -3,6 +3,7 @@ import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/valu
 import { ADMISSION_CODES, STORAGE_CODES, type AdmissionCode, type StorageCode } from "./refusal";
 import { EMBEDDED_ERROR_CODES } from "../contract/codes";
 import { reach } from "../contract/reach";
+import type { Contained } from "../../../../docs/spec/patterns.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Failure } from "../storage/call";
 import type { Reopen } from "../../../../docs/spec/storage/end.md";
@@ -22,7 +23,6 @@ import type {
   Forged,
   Inadmissible,
   Invariant,
-  PeerRefused,
   Rejected,
   Runtime,
   Sealed,
@@ -552,7 +552,7 @@ export function movedRefused(
   return built(new ConvexError({ code: "EMBEDDED_REJECTED", message, reason: "moved" }));
 }
 
-/** {@link Hosted} {@link PeerRefused} */
+/** {@link Hosted} {@link Contained} */
 export function peerRefused(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_PEER_REFUSED"; reason: "identity"; message: string }> {

@@ -9,7 +9,6 @@ import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 import type { Turns } from "../../../../docs/spec/storage/lifecycle.yaml";
 import type { Turned, Wiped } from "../../../../docs/spec/runtime/port.yaml";
-import type { Unwind } from "../../../../docs/spec/storage/end.md";
 import type { Synced } from "../../../../docs/spec/runtime/addon.yaml";
 
 /** {@link Turned} */
@@ -126,7 +125,6 @@ export class Loop implements Transport {
     return done.promise;
   }
 
-  /** {@link Unwind} */
   fail(error: Error): void {
     this.client.fail(error);
   }

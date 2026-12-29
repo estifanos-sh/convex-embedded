@@ -196,7 +196,7 @@ export const admissionValidator = () => v.union(v.null(), admissionRowValidator(
 export const admittedValidator = () =>
   v.object({
     writer: v.string(),
-    /** docs/spec/sync/auth/partitions.yaml, Partition */
+    /** docs/spec/patterns.yaml, Subject */
     identity: v.optional(v.string()),
     /** docs/spec/fields/ids.yaml, Root */
     root: v.optional(v.string()),

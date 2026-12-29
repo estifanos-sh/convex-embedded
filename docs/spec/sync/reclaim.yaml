@@ -80,7 +80,6 @@ Rotate:
       sync/pages.Stateless,
       sync/push.Batch,
       sync/push.Serial,
-      fields/merge.Unsettled,
       fields/merge.Ready,
     ]
 

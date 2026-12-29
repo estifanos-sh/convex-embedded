@@ -425,7 +425,6 @@ export const BINDING_DECLARATION = {
     },
     SpanAttribute: { fields: { key: "str", value: "SpanValue" } },
     SpanEvent: { fields: { name: "str", at: "f64", attributes: "SpanAttribute[]" } },
-    // docs/spec/sync/status.yaml, Phase
     SpanPhase: {
       tag: "kind",
       variants: {

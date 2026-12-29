@@ -124,9 +124,9 @@ core combines them.
 - **One push call at a time; settlements in order, each one store transaction**
   (`docs/spec/sync/push.yaml`; `docs/spec/mutations/admission.yaml`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
-  (`docs/spec/sync/auth/partitions.yaml`, Session).
+  (`docs/spec/patterns.yaml`, Subject).
 - **A field is held while a held page discloses it or an own record is pending in it**
-  (`docs/spec/fields/log.yaml`, Followed; `docs/spec/fields/disclosure.yaml`).
+  (`docs/spec/fields/disclosure.yaml`).
 - **An upload POST outlives the driver**: a close answers once none is unanswered
   (`docs/spec/files/upload.yaml`, Answer).
 

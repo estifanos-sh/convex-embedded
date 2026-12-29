@@ -53,9 +53,3 @@ Stamped:
     registration already frozen under another name or artifact, or frozen with no artifact, is
     refused `EMBEDDED_DEFINITION`.
   from: [Device, errors/codes.Definition]
-
-Placed:
-  rule: >-
-    A module export is a local registration when both its placement fields say `local`; the
-    runtime reads the rest as the local builders wrote it.
-  from: [Device]

@@ -534,7 +534,7 @@ impl Awaited {
         writers
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     fn lags(&self) -> bool {
         match &self.staged {
             Some(staged) => self.base.owned + staged.index.owned > staged.gone.owned,
@@ -1121,7 +1121,7 @@ pub struct Held {
     seen: u64,
     /// docs/spec/sync/link.yaml, Folded
     dirty: Option<BTreeSet<String>>,
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     moved: Option<BTreeSet<String>>,
     lagged: BTreeSet<String>,
     /// docs/spec/sync/link.yaml, Folded
@@ -2709,7 +2709,7 @@ impl Held {
         Wants { status }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     #[must_use]
     pub fn lags(&self, name: &str) -> bool {
         self.fields
@@ -2728,7 +2728,7 @@ impl Held {
         })
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub fn lag_moved(&mut self) -> Vec<String> {
         if let (Some(mut moved), Some(dirty)) = (self.moved.replace(BTreeSet::new()), &self.dirty) {
             moved.extend(dirty.iter().cloned());
@@ -2738,12 +2738,12 @@ impl Held {
         self.fields.keys().cloned().collect()
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub fn unlag(&mut self) {
         self.moved = None;
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub fn fell(&mut self, names: Vec<String>) {
         let Some(moved) = self.moved.as_mut() else {
             return;
@@ -2755,7 +2755,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub fn lag(&mut self, name: &str, lagging: bool) {
         if lagging {
             if !self.lagged.contains(name) {
@@ -2766,7 +2766,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     #[must_use]
     pub fn lagging(&self) -> usize {
         self.lagged.len()

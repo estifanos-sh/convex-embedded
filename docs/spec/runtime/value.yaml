@@ -97,14 +97,6 @@ Unbuilt:
     out, so reading its fields cannot fail.
   from: [Encoded, principles.Cost]
 
-Reserved:
-  rule: >-
-    A decoder reserves for a list's claimed count only within the items the bytes left can hold,
-    one byte an item, so a count past the bytes left is a truncation refused before anything is
-    reserved, a list nested in another's first item shares that room, and a longer list grows as
-    its items arrive.
-  from: [Faults, principles.Cost]
-
 Lax:
   rule: >-
     Bytes a checksum already proved are their writer's (a log frame, a segment block) are read

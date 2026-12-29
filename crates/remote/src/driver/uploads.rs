@@ -25,7 +25,6 @@ use crate::{
     upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Upload},
 };
 
-/// docs/spec/files/upload.yaml, Orphan
 #[derive(Default)]
 pub(super) struct Uploads {
     /// docs/spec/sync/remote.yaml, Uploaded
@@ -73,7 +72,7 @@ enum Step {
     Bound { upload: PendingUpload, pass: Pass },
     /// docs/spec/sync/remote.yaml, Uploaded
     Ended { pass: Pass },
-    /// docs/spec/files/upload.yaml, Partitioned
+    /// docs/spec/patterns.yaml, Subject
     Unbound,
 }
 
@@ -84,7 +83,7 @@ enum Pass {
     Owed,
 }
 
-/// docs/spec/files/upload.yaml, Bind, Partitioned
+/// docs/spec/files/upload.yaml, Bind; docs/spec/patterns.yaml, Subject
 enum Bind {
     Ended,
     Unbound,
@@ -179,7 +178,7 @@ impl Uploads {
         }
     }
 
-    /// docs/spec/files/upload.yaml, Partitioned
+    /// docs/spec/patterns.yaml, Subject
     pub(super) fn rebind(&mut self) {
         if let Step::Unbound = self.step {
             self.step = Step::Owed;
@@ -614,7 +613,7 @@ impl Uploads {
         Ok(())
     }
 
-    /// docs/spec/files/upload.yaml, Partitioned
+    /// docs/spec/patterns.yaml, Subject
     fn unbind(
         &mut self,
         session: &Session,

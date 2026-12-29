@@ -44,14 +44,9 @@ import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
-import type { PartitionedLane } from "../../../../docs/spec/sync/auth/switch.yaml";
+import type { Subject } from "../../../../docs/spec/patterns.yaml";
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type {
-  Reserve,
-  Bind,
-  Partitioned,
-  Provenance,
-} from "../../../../docs/spec/files/upload.yaml";
+import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
 
 /** {@link Begin}, {@link Forward}, {@link Members}, {@link Barrier} */
 const requestValidator = () => pushRequestValidator();
@@ -137,7 +132,7 @@ export class Push {
     }
   }
 
-  /** {@link Forward}, {@link PartitionedLane} */
+  /** {@link Forward}, {@link Subject} */
   private async forward(
     ctx: Ctx,
     request: Extract<Request, { kind: "forward" }>,
@@ -165,7 +160,7 @@ export class Push {
     }
   }
 
-  /** {@link Barrier}, {@link PartitionedLane} */
+  /** {@link Barrier}, {@link Subject} */
   private async refuse(
     ctx: Ctx,
     request: Extract<Request, { kind: "refuse" }>,
@@ -191,7 +186,7 @@ export class Push {
     }
   }
 
-  /** {@link PartitionedLane} */
+  /** {@link Subject} */
   static async #waiting(
     this: void,
     ctx: Ctx,
@@ -235,7 +230,7 @@ export class Push {
     }
   }
 
-  /** {@link Reserve}, {@link Bind}, {@link Provenance}, {@link Partitioned} */
+  /** {@link Reserve}, {@link Bind}, {@link Provenance}, {@link Subject} */
   private async upload(
     ctx: Ctx,
     request: Extract<Request, { kind: "upload" | "uploaded" }>,

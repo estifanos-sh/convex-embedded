@@ -1,7 +1,7 @@
 import { Matched } from "./matched";
 import { record } from "./record";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
-import type { Lazy } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Absent, Held } from "../../../../docs/spec/patterns.yaml";
 import type { Installed } from "../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Installed} */
@@ -30,14 +30,14 @@ export class Returned {
     return this.#read[name]?.[root] === true;
   }
 
-  /** {@link Unreturned} {@link Lazy} */
+  /** {@link Unreturned} {@link Held} {@link Absent} */
   returned<R extends Handed>(result: unknown, rows: readonly R[]): readonly R[] {
     const matched = this.matched(rows);
     Returned.#objects(result, (held) => matched.visit(held));
     return matched.rows;
   }
 
-  /** {@link Unreturned} {@link Lazy} */
+  /** {@link Unreturned} {@link Held} {@link Absent} */
   matched<R extends Handed>(rows: readonly R[]): Matched<R> {
     const whole: R[] = [];
     for (let at = 0; at < rows.length; at += 1) {

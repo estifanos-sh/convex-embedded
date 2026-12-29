@@ -47,9 +47,9 @@ class Platform {
 
   static std::shared_ptr<Platform> open();
 
-  /// docs/spec/runtime/native.yaml, Boundary
+  /// docs/spec/patterns.yaml, Contained
   virtual std::string resolve(const std::string &path) = 0;
-  /// docs/spec/runtime/native.yaml, Origin, Boundary
+  /// docs/spec/runtime/native.yaml, Origin; docs/spec/patterns.yaml, Contained
   virtual Origin origin() = 0;
   /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Failure
   virtual void key(const std::string &store, const std::optional<std::string> &group,

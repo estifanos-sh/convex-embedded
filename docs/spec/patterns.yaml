@@ -1,0 +1,103 @@
+# Patterns: the nine sentences that, with the principles, give most of the rules that follow.
+
+Placed:
+  rule: >-
+    Every table, function and file has one placement, fixed where it is defined and never changed at
+    run time. A local one is the device's: it behaves as Convex with the device as its deployment,
+    and never waits on a network. A hosted one is the deployment's: called from a device it behaves
+    exactly as called from Convex's client. A replicated one is both: the device runs it first and
+    the deployment's run decides (Settled). A file takes the placement of the function that stored
+    it, and a job runs where its scheduler's writes are decided: a local function's on the device, a
+    replicated mutation's at the deployment. A client given no deployment is its own deployment: its
+    replicated functions behave as local ones, and a hosted one is refused `EMBEDDED_OFFLINE`, since
+    no event could answer it.
+  from: [principles.Reach, principles.Convex, principles.OnePath]
+
+Held:
+  rule: >-
+    A replicated row, collaborative field, file or job state is on a device for one of two reasons,
+    and leaves with the last of them. An answer of a query the device holds returned it, the
+    deployment having run that query as the device's subject with the application's own checks; a
+    field counts where that run read or returned it. Or an undecided write wrote it: this device's
+    own, or one a member of its rooms sent. Nothing else brings or removes one: not an id that names
+    it, not a clock, a count or a size, and no message carries what no such answer or write held.
+    The device holds a query from the application's first watch or call of it until the application
+    forgets it; closing a watch forgets nothing, so what it returned is there at the next start.
+  from: [principles.Reach, principles.Events, principles.NoLoss]
+
+Own:
+  rule: >-
+    What only this device holds is its own: an unsent write with the rows and files it wrote, a
+    refused write, a local table's rows, a local function's files and jobs, and the device's keys.
+    Each ends by its own event alone: a write by the deployment's decision, a refused write when the
+    application removes it, a local thing when a local function deletes it. No sign-out, account
+    switch, forgotten query, `clear()`, new build, damaged file or reset of the deployment's state
+    removes one: whatever empties a store empties only what can be sent again, and each unsent write
+    is then decided exactly once. `reset()` is the one call that deletes them.
+  from: [principles.NoLoss]
+
+Absent:
+  rule: >-
+    A read tells three things apart and never answers one for another. Gone: the deployment's
+    answer, or a write the device holds, says there is none, and the read answers `null`, absent or
+    empty as Convex's does. Not held: the device was never sent it. In reach the read loads the
+    deployment's answer (Proved). Out of reach a thing the run names (a row by its id, a field of a
+    row it holds, a file's bytes) refuses the run `EMBEDDED_UNHELD`, naming it, and a range, which
+    names nothing, reads the rows the device holds. Refused: the answer is the refusal's code. A
+    thing the device holds never reads as missing, and a refusal is replaced when the deployment's
+    answer lands.
+  from: [principles.Deterministic, principles.Typed]
+
+Settled:
+  rule: >-
+    A replicated write is run twice. The device's run shows: what it made (a row, a value, a time, a
+    job's state, an edit) stands at once in every answer the device's own run gives. The
+    deployment's run of the same mutation decides: in one step what it wrote replaces what the
+    device showed, or its refusal removes it. Between the two, no reconnect, restart, reopened watch
+    or older answer takes a shown write off the screen. The decision comes exactly once, whatever is
+    lost or repeated on the way: the write is applied, or refused with a typed code that its caller
+    hears or its device keeps.
+  from: [principles.Convex, principles.Deterministic, principles.NoLoss]
+
+Waits:
+  rule: >-
+    A device never makes a screen wait for a deployment it cannot reach: a read of local or
+    replicated data answers or refuses at once (Absent). A call can wait. A mutation or action the
+    device cannot decide waits for the event it names (reach, a key, an earlier call's answer) as a
+    call of Convex's client waits: in memory, in the order it was made, ended with its process and
+    never written to the device's storage. Only an accepted write is durable. Where no event could
+    end a wait, the call is refused at once.
+  from: [principles.Events, principles.Convex, principles.NoLoss]
+
+Subject:
+  rule: >-
+    An answer and a call belong to the subject they were made for; a row belongs to no one. What a
+    device was sent, its unsent writes and its refused writes are held per subject, with one more
+    partition for the signed-out caller: a run under one subject never reads what another was sent
+    or wrote, and a switch of account shows the other partition in one step. A call runs, and is
+    pushed, only as the subject it was made as; when that subject signs out it waits, kept, until
+    that subject signs in again on the device, and sign-out deletes nothing. A local table has no
+    partitions: everyone who uses the device shares it, as the users of a deployment share a table,
+    and a local function decides who reads a row by `ctx.auth`.
+  from: [principles.Reach, principles.NoLoss]
+
+Contained:
+  rule: >-
+    A fault ends the smallest thing that holds it, and the client opens that thing again by itself:
+    a malformed argument fails its call; a malformed or hostile message from a peer ends that link;
+    one from the deployment ends that session, which reconnects as Convex's client does; bytes the
+    store cannot read end that store instance (Ended). Nothing wider ends: not the store for a link,
+    not another call, not the process. Independent things stay independent: one page, file, write,
+    room, link or tab that fails, waits, is large or goes away never fails or stalls another.
+  from: [principles.Typed, principles.Cost]
+
+Readable:
+  rule: >-
+    Nothing waits unseen: whatever holds the application's work back is a value the application can
+    read, which changes with the fact. These are Convex's `ConnectionState`, in which an unsent
+    write counts as a mutation in flight; whether the store is open; what the device has still to
+    send and what each write waits for; what was refused; a version hold and which side must take
+    new code; the peers a device is linked to and whether each room's writes are going out; and for
+    each audience who is a member, who waits to be added or removed, who stopped counting and why,
+    and whether this device is locked.
+  from: [principles.Typed, principles.Events]

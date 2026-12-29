@@ -188,7 +188,7 @@ impl Protocol {
     }
 }
 
-// docs/spec/errors/codes.yaml, PeerRefused
+// docs/spec/patterns.yaml, Contained
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
     Contract,

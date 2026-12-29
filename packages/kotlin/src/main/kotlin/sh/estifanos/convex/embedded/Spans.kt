@@ -27,7 +27,6 @@ internal class Spans(private val exporter: SpanExporter) {
     return builder.startSpan()
   }
 
-  /** docs/spec/sync/status.yaml, Phase */
   private fun end(span: Span, end: Double, events: List<sh.estifanos.convex.embedded.wire.SpanEvent>, error: String?) {
     val exported = open.remove(span.id) ?: start(span)
     for (attribute in span.attributes) exported.setAttribute(attribute.key, value(attribute.value))

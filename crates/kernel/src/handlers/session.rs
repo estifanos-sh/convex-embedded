@@ -65,7 +65,6 @@ pub(crate) struct Session<'a, 'e> {
 struct Replied {
     value: Vec<u8>,
     row: Option<Vec<u8>>,
-    /// docs/spec/fields/disclosure.yaml, Accessors
     handed: Option<(Handed, &'static str)>,
 }
 

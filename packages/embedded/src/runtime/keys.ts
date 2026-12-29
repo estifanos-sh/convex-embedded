@@ -7,10 +7,8 @@ import type {
   Unlock,
   Unlocked,
 } from "../../../../docs/spec/sync/keys.yaml";
-import type { Own } from "../../../../docs/spec/runtime/shim.yaml";
 import { Op, type Port } from "./context/port";
 
-/** {@link Own} */
 export const KEYS = "_embedded/keys";
 
 const state = v.object({
@@ -26,11 +24,10 @@ const state = v.object({
 
 const devices = v.array(v.object({ device: v.string(), name: v.string(), current: v.boolean() }));
 
-/** {@link Own} {@link Unlocked} {@link Unlock} {@link Approved} {@link Leave} {@link Invited} */
+/** {@link Unlocked} {@link Unlock} {@link Approved} {@link Leave} {@link Invited} */
 export class Keys {
   constructor(private readonly port: Port) {}
 
-  /** {@link Own} */
   get module(): Record<string, object> {
     const port = this.port;
     return {

@@ -21,7 +21,6 @@ pub(super) struct Room {
     pub(super) carriers: BTreeMap<u32, u32>,
     /// docs/spec/sync/peers.yaml, Homes
     pub(super) asked: Option<Vec<[u8; 32]>>,
-    /// docs/spec/runtime/dispatch.yaml, Reported
     pub(super) reported: Option<PeersPart>,
     places: usize,
 }
@@ -72,7 +71,6 @@ pub(super) struct Held {
     rooms: BTreeMap<Scope, Room>,
     /// docs/spec/sync/peers.yaml, Due
     due: BTreeSet<Scope>,
-    /// docs/spec/runtime/dispatch.yaml, Reported
     moved: Stamps<Scope>,
     /// docs/spec/sync/peers.yaml, Room
     names: BTreeMap<String, Scope>,
@@ -215,7 +213,7 @@ impl Held {
         self.vacated.first().cloned()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/principles.yaml, Cost
+    /// docs/spec/principles.yaml, Cost
     pub(super) fn moved(&self, seen: u64) -> (u64, impl Iterator<Item = (&Scope, &Room)>) {
         let moved = self
             .moved
@@ -224,7 +222,6 @@ impl Held {
         (self.moved.last(), moved)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reported
     pub(super) fn unreport(&mut self) {
         for room in self.rooms.values_mut() {
             room.reported = None;

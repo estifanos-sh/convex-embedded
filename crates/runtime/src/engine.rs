@@ -653,7 +653,7 @@ fn report(ctx: &Context, run: RunId, promise: &Held<'_>) {
     }
 }
 
-/// docs/spec/runtime/engine.yaml, Settled; docs/spec/fields/disclosure.yaml, Accessors
+/// docs/spec/runtime/engine.yaml, Settled
 pub(crate) fn called<'c>(
     ctx: &'c Context,
     magic: Data,

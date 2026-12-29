@@ -20,7 +20,7 @@ Framed:
     index (sync/peers.Ranked), and its push states it. A commit makes one record of a field and a
     frame carries one commit, so one author's writes of a name rank in the order it made them
     (`lean/Embedded/Stood.lean`, `one_record_a_frame`). A held field's log row keeps the partition
-    key of the principal whose device logged it (sync/auth/partitions.yaml, Partition), which ranks
+    key of the principal whose device logged it (patterns.yaml, Subject), which ranks
     its framed records. A move to a fresh writer and counter (sync/reclaim.Rotate) moves no rank, so
     every end orders the two alike. A framed put, remove, unset or clear stands only past the floor
     its name holds, the rank of the last framed reset applied there, or of an unset at a name above

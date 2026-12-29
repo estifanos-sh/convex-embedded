@@ -62,4 +62,4 @@ Stamped:
     to that worker naming the same issuer and subject, any other refused it, and the store's epoch
     only while the store's identity stands in the same partition; a key whose stamp no carrier can
     run as stays, never running as anyone else.
-  from: [Staged, principles.Reach, sync/auth/partitions.Unpushed]
+  from: [Staged, patterns.Subject, principles.Reach]

@@ -401,7 +401,6 @@ impl Host {
 
 #[cfg(feature = "counters")]
 impl Host {
-    /// docs/spec/storage/end.md, Unwind
     pub fn panic_next(self) -> Result<(), Failure> {
         self.send(runner::Event::Bench(runner::Bench::PanicNext))
     }

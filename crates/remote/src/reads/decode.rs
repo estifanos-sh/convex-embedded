@@ -1,4 +1,4 @@
-//! docs/spec/sync/pages.yaml, Transport, Projected, Stand, Withheld
+//! docs/spec/sync/pages.yaml, Transport, Stand, Withheld
 
 use std::borrow::Cow;
 use std::fmt;
@@ -252,7 +252,6 @@ impl<'de> Visitor<'de> for Answer<'de> {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 #[derive(Clone, Copy)]
 struct Row;
 

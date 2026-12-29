@@ -1,11 +1,12 @@
+import type { Subject } from "../../../../docs/spec/patterns.yaml";
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
-import type { Reserve, Bind, Partitioned } from "../../../../docs/spec/files/upload.yaml";
+import type { Reserve, Bind } from "../../../../docs/spec/files/upload.yaml";
 
-/** {@link Wire}, {@link Begin}, {@link Forward}, {@link Barrier}, {@link Members}, {@link Reserve}, {@link Bind}, {@link Partitioned} */
+/** {@link Wire}, {@link Begin}, {@link Forward}, {@link Barrier}, {@link Members}, {@link Reserve}, {@link Bind}, {@link Subject} */
 export const ENVELOPE_DECLARATION = {
   requests: ["PushRequest", "PullRequest"],
   answers: ["UploadAnswer"],

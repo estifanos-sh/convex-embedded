@@ -1,7 +1,7 @@
 import { record } from "../lib/record";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import type { FunctionPlacement } from "./functions";
-import type { Placed } from "../../../../docs/spec/runtime/client.yaml";
+import type { Placed } from "../../../../docs/spec/patterns.yaml";
 
 /** {@link Placed} */
 export class Functions {

@@ -62,7 +62,7 @@ public struct ConnectionState: Equatable, Hashable, Sendable {
   public let connectionCount: Int
   /// docs/spec/runtime/swift.yaml, Connection
   public let connectionRetries: Int
-  /// docs/spec/sync/status.yaml, Own; docs/spec/runtime/swift.yaml, Connection
+  /// docs/spec/patterns.yaml, Readable; docs/spec/runtime/swift.yaml, Connection
   public let inflightMutations: Int
   /// docs/spec/runtime/swift.yaml, Connection
   public let inflightActions: Int
@@ -82,7 +82,8 @@ public enum Paused: Equatable, Hashable, Sendable {
   case identity
 }
 
-/// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+/// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable;
+/// docs/spec/sync/status.yaml, Hosts
 public enum LocalState: Equatable, Hashable, Sendable {
   case idle
   case unopened

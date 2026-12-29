@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Reported; docs/spec/sync/peers.yaml, Observed; docs/spec/sync/keys.yaml, Observed
+//! docs/spec/sync/peers.yaml, Observed; docs/spec/sync/keys.yaml, Observed
 
 use binding::{CoreEffect, KeysReport, PeersHead, PeersReport};
 use storage::StorageError;
@@ -7,7 +7,7 @@ use crate::outbox::Outbox;
 use crate::peers::Peers;
 use crate::sealer::Sealer;
 
-/// docs/spec/runtime/kernel.yaml, Reported, Boxed
+/// docs/spec/runtime/kernel.yaml, Boxed
 #[derive(Default)]
 enum Observed<T> {
     #[default]
@@ -47,7 +47,6 @@ pub(crate) struct Reports {
 }
 
 impl Reports {
-    /// docs/spec/runtime/kernel.yaml, Reported
     pub(crate) fn observe(&mut self, peers: bool, keys: bool) {
         self.peers.set(peers);
         self.keys.set(keys);
@@ -58,7 +57,6 @@ impl Reports {
         self.observe(ended.peers.on(), ended.keys.on());
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reported
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,

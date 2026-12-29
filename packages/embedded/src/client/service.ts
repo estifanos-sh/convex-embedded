@@ -2,7 +2,8 @@ import { Reference } from "../lib/reference";
 import { EMBEDDED_LOCAL_REFERENCE, Registration } from "../local/registration";
 import type { FunctionReference } from "./functions";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import type { Copied, Placed } from "../../../../docs/spec/runtime/client.yaml";
+import type { Placed } from "../../../../docs/spec/patterns.yaml";
+import type { Copied } from "../../../../docs/spec/runtime/client.yaml";
 
 export function functionName(ref: FunctionReference): string {
   const local = Registration.decode(ref)?.[EMBEDDED_LOCAL_REFERENCE];

@@ -188,28 +188,13 @@ Lean:
     what the device cannot read there: the marks of withheld rows (Unreturned), the cursors to
     respell (Stand), the files it discloses, the texts its run brought (Abreast), and for each place
     a returned row stands its pointer, table, the keys of it the result holds where that is a
-    projection (Projected), its fields' manifests, each naming its `fieldRef` only where the row's
+    projection, its fields' manifests, each naming its `fieldRef` only where the row's
     table, id and field do not, its room units where its table names a room or the read's scope
     names the row (sync/peers.yaml, Housed), and its `refs` and `lineage` (fields/lineage.yaml,
     Inline). No hash goes down: the device fingerprints what it was sent (Fingerprint). So a row
     goes down once for each place the result holds it, a page whose run reads more rows than one
     Convex array holds answers as plain Convex answers its query, and an answer costs its result.
   from: [Fingerprint, sync/peers.Housed, principles.Cost]
-
-Projected:
-  rule: >-
-    A result object holding the `_id` of a row the run returned (Unreturned), or a revision's
-    `revId`, is spliced in as that row, one holding both as each, a revision as a row of the
-    device's revisions table: whole
-    where it holds each of the row's fields at the row's value, else as its projection onto the keys
-    it holds at the row's value, which the device reads from the row it holds. Its other keys (a
-    join's `author`, a value the handler changed) stay in the part at the object's place, each
-    spliced again where it holds a returned row, and the device writes them beside the row's fields.
-    So the part the device keeps changes only with what its rows do not carry (its shape, its order,
-    its other values), and a row's change moves the row alone. Everything else travels literally, as
-    Convex sends it. A retained result names each row it splices in by an RFC 6901 pointer into its
-    skeleton, and the hosted row that goes there whole, or projected onto its keys in their order.
-  from: [Lean, Fingerprint, Unreturned, principles.Cost]
 
 Unreturned:
   rule: >-
@@ -220,7 +205,7 @@ Unreturned:
     is matched and no object's identity used: a projection, a derived value, a redacted stub and a
     row with a key deleted are not returned, a row one of whose fields the result does not hold is
     not whole, and neither is one holding a collaborative field the run never read
-    (fields/disclosure.yaml, Lazy, Returned), whatever value the result holds in its place. The test
+    (fields/disclosure.yaml, Returned; patterns.yaml, Held), whatever value the result holds in its place. The test
     runs once, on the deployment, over the top-level run's own rows. A nested call of an application
     query hands back its value alone, Convex's one return having no room for more beside a value it
     accepts, so it marks `scan` whatever it read, and neither a row nor a file it alone returned
@@ -384,7 +369,7 @@ Withheld:
     what it read changes, and the query reports only a reason other than its last (Owed), except
     that a new session reports its first refusal again, as Convex's deployment sends a failing query's
     error again to a client that connected anew.
-  from: [Stateless, Alone, Owed, principles.Events, principles.Typed]
+  from: [Stateless, Owed, patterns.Contained, principles.Events, principles.Typed]
 
 Owed:
   rule: >-
@@ -416,26 +401,20 @@ Order:
     time costs one round trip a page.
   from: [Stateless, Sealed, principles.Events]
 
-Alone:
-  rule: >-
-    A read carries one open (Transport), so a refused open is refused alone, as Convex fails one
-    query of many.
-  from: [Transport, principles.Convex]
-
 Subscribed:
   rule: >-
     A read that fails stays subscribed: its query holds the error Convex's client would surface, and
     the deployment's next result for it, on a change to what the failed run read or on the reconnect
     that asks it again, is its next answer. The device sends nothing until then, so a failure loops
     no read. A failure answering the same reason reports nothing new (Owed).
-  from: [Alone, Owed, principles.Convex, principles.Events]
+  from: [Owed, patterns.Contained, principles.Convex, principles.Events]
 
 Held:
   rule: >-
     A query's pages leave the device only when its catch-up answers them gone or when the partition
     resets. The app unsubscribing
     a query, a scope written this session naming it and a later full scope not, lets it leave
-    exactly as a closed client does (Closed): it goes dormant, its pages held and unwatched and its
+    exactly as a closed client does (patterns.yaml, Held): it goes dormant, its pages held and unwatched and its
     rows and retained result kept, or lingers first where a page holds a field record unanswered or
     owed; the partial scopes written while subscribing again let nothing leave. No clock, count or bound on the store ends a dormant query, and no API
     forgets one (principles.Events, principles.OnePath): the store holds every query the account
@@ -443,41 +422,6 @@ Held:
     unsubscribes the query that showed the row (principles.Deterministic), and a query
     unsubscribed and subscribed again offline reads what the store holds (CatchUp).
   from: [Stateless, principles.Deterministic, principles.Events, principles.OnePath]
-
-Closed:
-  rule: >-
-    Closing the client, its page leaving (closed, suspended, dead: runtime/tabs.yaml, Leave), or
-    the app unsubscribing a query (Held) drops no query: each watch it held leaves, and a query no
-    other client of the store holds goes dormant as a reopened store's pages stand (CatchUp). Its
-    pages stay held and unwatched, and its rows and retained result are kept, until a client subscribes it again, which catches it up by
-    its watch with no open, or until the partition resets; subscribed again before its watch was
-    let go, as a read on the wire can leave it, the read is subscribed anew, so its query loads only
-    until that answer lands. A field its pages disclose stops being followed with them, unless a
-    page a client holds also lists its row, a device record of it
-    is unanswered,
-    or its feed waits on an answer: a read on the wire, the log's next page, an answer held behind a
-    push.
-    Followed on through those, it stops once they end; a page of such a field keeps its watch, and a
-    dormant page holding a row whose field a write follows anew is watched
-    again, from the store's reopen where no session ran the write (the store offline), each until a push answer leaves no record of the field unanswered or owed; a page asked again for a record
-    waiting on its row (sync/driver.yaml, Heard) is watched until it answers; a lingering page
-    keeps the fields it names that are still unanswered or owed, exactly: a field moving (a settled
-    record's, a local write's, a landed or let-go one, each reported by the store while any page
-    names it) is read once and joins or leaves the set of every
-    lingering page naming it and the fields a page owes (so a page left with a written field
-    lingers, or owed), and a page whose watch names other
-    fields (a row left it or joined it, a field was let go) or that began to linger is read whole
-    once. A page sleeps once its set is empty; a page that began to linger before it was watched waits
-    for its watch, or sleeps if it has none to keep. So a turn reads each moved field once and each renamed page's
-    fields once, never every field of every lingering page; the watch of a lingering page names
-    every field it holds, as a page in use's does, and costs what that does. A lingering page
-    keeps the pieces of a split, lingering with it. A row a page in use drops while only dormant
-    pages list it stops its fields being followed the same way, the page write that dropped it reading those fields' disclosers. A
-    read on the wire that lands a left page follows nothing. It follows on from the
-    cursor the store holds once a page disclosing it is subscribed
-    again; the leave reads its own pages' fields and their disclosers and what ended a wait reads
-    that field's, never every field followed. A closing watch keeps its result.
-  from: [Held, CatchUp, fields/log.Followed, principles.Cost]
 
 Release:
   rule: >-
@@ -503,12 +447,6 @@ Dropped:
     the row away as the deployment's answer (Rejected), and the release after an applied write
     finds it held by nothing, so no row outlives a deletion the device was answered.
   from: [Release, Rejected, Applied, principles.Deterministic, principles.NoLoss]
-
-Quiet:
-  rule: >-
-    A release runs only once every held page has landed and nothing is opening or untaken. The
-    first answer of a page subscribed again (Restated) is not waited for (Applied).
-  from: [Release, principles.Deterministic]
 
 Applied:
   rule: >-

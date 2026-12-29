@@ -35,7 +35,7 @@ std::string text(NSString *value) {
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
-/// docs/spec/runtime/native.yaml, Boundary
+/// docs/spec/patterns.yaml, Contained
 template <typename Body>
 void answering(Body body) noexcept {
   body();

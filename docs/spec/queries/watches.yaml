@@ -55,7 +55,7 @@ Copied:
     run's answer holds the copy's; the settle's run, on the deployment's answer to the write, shows
     it. Only the rows the copy splices in are filed under those fields, each by its id: never their
     tables, nor another row the run read, a change to whose fields the answer does not show.
-  from: [Kept, Paged, fields/disclosure.Accessors, principles.Deterministic, principles.Cost]
+  from: [Kept, Paged, principles.Deterministic, principles.Cost]
 
 Rewritten:
   rule: >-
@@ -122,7 +122,7 @@ Holds:
     answer moves it: its run offline answers the copy it last showed, so it is handed nothing. A
     watch that answered a value and whose run reads other than the copy it holds keeps that value
     and is handed nothing, never the run's own answer in its place, while that copy cannot answer:
-    offline when the store cannot read it back (runtime/dispatch.yaml, Readback), and when a row of
+    offline when the store cannot read it back, and when a row of
     it is this device's edit, since the copy read back over that row is neither the deployment's
     answer nor the run's (principles.Deterministic), online even for a run over the device's own
     write, which offline answers (OwnWrites). A run whose copy reads back, the deployment's answer,
@@ -273,7 +273,7 @@ Upgraded:
     current (sync/remote.yaml, Watched), never a dormant one (sync/pages.yaml, CatchUp), whose row
     no feed or watch keeps current, nor one read and behind, whose held copy is not its answer: a
     result is withheld too while its run read a hosted row no counted page returns, one only dormant
-    pages list (sync/pages.yaml, Closed) or none does, save one whose insert by this device is
+    pages list (patterns.yaml, Held) or none does, save one whose insert by this device is
     unreleased (sync/pages.yaml, Applied), since nothing tells the device another client's write to
     it, so it answers the deployment's copy, loading until it lands (principles.Deterministic);
     offline the store, dormant pages included, is the device's whole truth, so a row it holds is

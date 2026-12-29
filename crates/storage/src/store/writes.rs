@@ -541,7 +541,7 @@ impl Writes<'_, '_> {
         Ok(Some((seq, record)))
     }
 
-    /// docs/spec/sync/status.yaml, Inflight
+    /// docs/spec/patterns.yaml, Readable
     pub(crate) fn inflight(&self) -> Result<Queued, StorageError> {
         self.txn.driver.keys(&mut |keys| {
             let mut inflight = Queued::default();

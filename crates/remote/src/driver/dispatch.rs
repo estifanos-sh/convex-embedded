@@ -297,7 +297,7 @@ pub(crate) struct Pushes {
     pub(super) concluded: Option<CommitSeq>,
     /// docs/spec/sync/pages.yaml, Hidden
     pub(super) hidden: BTreeMap<value::QueryKey, storage::page::Request>,
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     pub(super) gone: BTreeSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Harness
     #[cfg(feature = "counters")]

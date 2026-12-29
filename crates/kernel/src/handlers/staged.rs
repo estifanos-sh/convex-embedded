@@ -348,7 +348,6 @@ impl Buffer {
         out.raw(&self.bytes);
     }
 
-    /// docs/spec/fields/disclosure.yaml, Accessors
     pub(crate) fn handing(&self) -> Option<runtime::Handed> {
         (!self.handed.roots.is_empty()).then(|| self.handed.clone())
     }

@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/dispatch.yaml, Reported
+//! docs/spec/sync/peers.yaml, Observed
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +12,7 @@ use super::held::Room;
 use super::links::{Link, Session};
 use super::{Rooms, Scope};
 
-/// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/principles.yaml, Cost
+/// docs/spec/principles.yaml, Cost
 #[derive(Default)]
 pub(super) struct Observation {
     seen: u64,
@@ -67,7 +67,6 @@ impl Rooms {
         (moved, left)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reported
     pub(crate) fn unobserved(&mut self) {
         self.observation = Observation::default();
         self.held.unreport();

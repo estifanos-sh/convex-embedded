@@ -54,7 +54,7 @@ Placed:
     under the author's `_creationTime`, and field rows go into the held field by key; so placement
     is order-independent and idempotent, and a late frame changes only the fields it wins. A
     field-log row, the bytes the record's push carries, is filed as its writer's pending row, as an
-    own pending row is (fields/merge.yaml, Unsettled), once the member knows every row its frontier
+    own pending row is, once the member knows every row its frontier
     names, its writer's last row in the field among them (fields/merge.yaml, Ready); until then it
     waits on the first it lacks, and that row's arrival, by a frame or the feed, wakes it alone, so
     frames in any order cost what they file; where the first it lacks is a row the log never holds,
@@ -126,7 +126,6 @@ Placed:
       Effects,
       Stamp,
       fields/ids.Named,
-      fields/merge.Unsettled,
       fields/merge.Ready,
       fields/disclosure.Absent,
       principles.Deterministic,
@@ -251,10 +250,10 @@ Members:
     that is no http or https URL refuses the answer `EMBEDDED_DEFINITION`.
   from:
     [
+      patterns.Contained,
       principles.Reach,
       principles.OnePath,
       principles.Events,
-      errors/codes.PeerRefused,
       mutations/admission.Retired,
       sync/keys.Keyring,
     ]
@@ -955,9 +954,9 @@ Signed:
       Verdict,
       Members,
       Scope,
-      errors/codes.PeerRefused,
       sync/keys.Slot,
       sync/keys.Strict,
+      patterns.Contained,
       principles.Reach,
       principles.NoLoss,
     ]
@@ -991,10 +990,10 @@ Gated:
     [
       Link,
       Dialed,
-      errors/codes.PeerRefused,
       sync/contracts.Admit,
       sync/contracts.Linked,
       sync/keys.Slot,
+      patterns.Contained,
       principles.Events,
       principles.NoLoss,
     ]
@@ -1035,17 +1034,7 @@ Bounded:
     keys by what a chunk or a frame names, an item id, a value id or a writer, hashes under a key
     each process draws, so no writer chooses keys that collide: holding and finding n chosen ids
     costs n comparisons, not n².
-  from:
-    [
-      Link,
-      Members,
-      Signed,
-      Stamp,
-      Gated,
-      errors/codes.PeerRefused,
-      principles.Cost,
-      principles.Typed,
-    ]
+  from: [Link, Members, Signed, Stamp, Gated, patterns.Contained, principles.Cost, principles.Typed]
 
 Return:
   rule: >-
@@ -1730,7 +1719,7 @@ Unframed:
 Housed:
   rule: >-
     Each fold unit of a room row, its plain fields, which the push that writes them renders, and
-    each collaborative field, which its fold renders (fields/sequencer.yaml, Lag; fields/merge.yaml,
+    each collaborative field, which its fold renders (fields/merge.yaml,
     Holds), lives in the row's reserved field (runtime/schema.yaml, Versioned), so an answer reads a
     row's units from the row it returns and a page of rows costs no read beyond its rows.
   from: [Sourced, principles.Cost]
@@ -1746,7 +1735,7 @@ Marked:
     of a held field; each writes the unit's row anyway, so a mark contends for no document its
     render does not already write, and a deferred record's push, which renders nothing, moves none.
     A unit takes each author's records in turn order, for a store pushes its records in counter
-    order and a unit renders its log in the order of their pushes (fields/sequencer.yaml, Lag), so
+    order and a unit renders its log in the order of their pushes, so
     the mark is exact with no other state (`fold_in_order`). No subscription, cursor or room-wide
     row carries a mark: a landing costs the marks of the rows it lands, a unit's distinct room
     authors, and a room commit reruns only the queries that read what it wrote. A record its removed
@@ -1857,7 +1846,7 @@ Enrolled:
     (Switched). Each room record so filed registers with the replication driver's held state as a
     session member's placed record does (Placed), at its placement and again at the store's open, so
     the field is held whether or not this end ever wrote it: the placement starts following the
-    field and reading its canonical chunks from the deployment (fields/log.yaml, Followed), and a
+    field and reading its canonical chunks from the deployment, and a
     disclosure or a room's opening starts none. A record placed before those chunks
     land follows them from its placement and folds over them once they land, over the field's row as
     it stood only until then, with the seed-digest check unchanged (Placed).

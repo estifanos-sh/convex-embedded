@@ -56,7 +56,6 @@ final class Spans {
     return builder.startSpan()
   }
 
-  /// docs/spec/sync/status.yaml, Phase
   private func end(_ span: Wire.Span, _ end: Double, _ events: [Wire.SpanEvent], _ error: String?) {
     let exported = open.removeValue(forKey: span.id) ?? start(span)
     for attribute in span.attributes { exported.setAttribute(key: attribute.key, value: Self.value(attribute.value)) }

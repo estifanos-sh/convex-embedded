@@ -1,13 +1,6 @@
 # Partitions: one partition per identity, and the fence that keeps calls, jobs and sessions in
 # theirs.
 
-Partition:
-  rule: >-
-    A device keeps a partition per principal (Principal) and one signed out, each its own replica,
-    rows, id mappings and field copies; a reset empties it but for its unsent writes, which its
-    outbox replays (storage/outbox.md, Reconcile).
-  from: [Principal, principles.Reach, principles.NoLoss]
-
 Principal:
   rule: >-
     An identity's partition and uploads are keyed on its principal: where its token is
@@ -35,21 +28,15 @@ Principal:
         session is gone
       url: https://github.com/get-convex/convex-auth/blob/v2.1.0/packages/core/src/server/userId.ts
 
-Unpushed:
-  rule: >-
-    The left partition's unpushed writes stay there and land once, under their own principal: a
-    later session of the same user lands them.
-  from: [Partition, principles.NoLoss]
-
 Clear:
   rule: >-
     `clear()` empties the partition the store stands in, the signed-in user's once admitted, as a
-    reset does (Partition): its rows, field copies and id mappings go, but for what its queue is
+    reset does (patterns.yaml, Subject): its rows, field copies and id mappings go, but for what its queue is
     sent and settled from (its queued pushes, the field replica their counters run in, the held
     state of each field a queued record writes, and the mappings of the minted ids the queue
     names), and its unsent writes stay in the outbox, hidden as a replayed write is
     (storage/outbox.md, Hidden), and land under their own principal
-    (Unpushed). Its local rows, `rejected` revisions and every other kept item of it leave the outbox too, in
+    (patterns.yaml, Subject). Its local rows, `rejected` revisions and every other kept item of it leave the outbox too, in
     its commit, which ends any restore the partition owes (storage/outbox.md, Kept, Restored), but
     for its own room frame records and its queued pushes' frames, which that commit carries again. Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
@@ -71,24 +58,12 @@ Clear:
     outbox.
   from:
     [
-      Partition,
-      Unpushed,
       fields/base.Restart,
       sync/reclaim.Settled,
       sync/reclaim.Rotate,
+      patterns.Subject,
       principles.NoLoss,
     ]
-
-Answered:
-  rule: >-
-    Signing in, switching or signing out moves the store to that identity's partition, the others
-    untouched, and the core answers a call or watch only while the store stands in its identity's
-    partition: until then a call waits and a watch neither runs nor answers, nothing of the left
-    partition is served, and after the move every watch and page reads again and an application
-    drops state held across it. Writes and anything that moves the store run alone in arrival
-    order, each grant rechecking the partition; a query call is a watch's first answer, so no move
-    lands under it.
-  from: [Partition, principles.Reach, principles.Deterministic]
 
 Fenced:
   rule: >-
@@ -96,16 +71,10 @@ Fenced:
     jobs work under one grant of their partition; one whose partition was left is refused before it
     begins (an action at its next effect), and a job's completion after a move is dropped, the job
     left to that partition's next lease.
-  from: [Answered, principles.Reach]
-
-Session:
-  rule: >-
-    A replication session is bound to its first store job's partition and never to another: a move
-    its own negotiation makes ends it, and none of its jobs runs once anything else moved the store.
-  from: [Fenced]
+  from: [patterns.Subject, principles.Reach]
 
 Post:
   rule: >-
     A POST's answer is the one store write crossing a move: it settles only its own upload, in that
-    upload's partition and claim (files/upload.yaml, Orphan).
+    upload's partition and claim.
   from: [Fenced, principles.NoLoss]

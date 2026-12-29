@@ -43,7 +43,7 @@ pub(in crate::driver) enum On {
     Keys {
         field: String,
         row: Seat,
-        /// docs/spec/sync/pages.yaml, Closed
+        /// docs/spec/patterns.yaml, Held
         filed: String,
         unkeyed: bool,
     },

@@ -59,6 +59,7 @@ import {
 } from "./connection";
 import type { Peers } from "../storage/peer";
 import { Reported } from "./reported";
+import type { Readable } from "../../../../docs/spec/patterns.yaml";
 import type { Refetch } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type { Admitted } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
@@ -71,7 +72,6 @@ import type {
   Convex,
   Facts,
   Failed,
-  Inflight,
   Paused,
   Protocol,
 } from "../../../../docs/spec/sync/status.yaml";
@@ -95,7 +95,6 @@ import type {
   Queried,
   Reports,
   Revived,
-  Sides,
   Signed,
   Surface,
   Traced,
@@ -217,7 +216,7 @@ export class EmbeddedClient implements QuerySource {
     }),
     true,
   );
-  /** {@link Sides} {@link Convex} */
+  /** {@link Readable} {@link Convex} */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   /** {@link Reports} {@link Observed} */
   private readonly reported = new Reported();
@@ -268,12 +267,12 @@ export class EmbeddedClient implements QuerySource {
     return token === undefined ? undefined : { token, decoded: Claims.decode(token) ?? {} };
   }
 
-  /** {@link Sides} {@link Inflight} */
+  /** {@link Readable} */
   connectionState(): ConnectionState {
     return this.convex.get();
   }
 
-  /** {@link Sides} {@link Surface} */
+  /** {@link Readable} {@link Surface} */
   subscribeToConnectionState(cb: (connectionState: ConnectionState) => void): () => void {
     return this.listen(this.convex, cb);
   }
@@ -288,7 +287,7 @@ export class EmbeddedClient implements QuerySource {
     return this.listen(this.protocolState, cb);
   }
 
-  /** {@link Sides} {@link Failed} */
+  /** {@link Readable} {@link Failed} */
   failure(): EmbeddedConnectionError | null {
     return this.failureState.get();
   }
@@ -910,7 +909,7 @@ export class EmbeddedClient implements QuerySource {
     if (frame.keys !== undefined) this.keys.write(frame.keys);
     if (frame.invite !== undefined) this.invites.frame(frame.invite);
     const current = this.state.get();
-    // docs/spec/runtime/client.yaml, Sides; docs/spec/sync/status.yaml, Hosts
+    // docs/spec/patterns.yaml, Readable; docs/spec/sync/status.yaml, Hosts
     const local =
       frame.local === undefined ||
       (frame.local.status === "ready" && current.local.status === "failed")
@@ -975,7 +974,7 @@ export class EmbeddedClient implements QuerySource {
     if (this.ended) throw new EmbeddedClosedError();
   }
 
-  /** {@link Sides} */
+  /** {@link Readable} */
   private converge(): void {
     const { session, protocol, failure, paused } = this.state.get();
     this.convex.write(convexState(session));
@@ -1070,7 +1069,7 @@ type Restart =
   | { kind: "reset"; done: Promise<void> }
   | { kind: "revive"; done: Promise<void> };
 
-/** {@link Sides} {@link Facts} */
+/** {@link Readable} {@link Facts} */
 function convexState(session: SessionState): ConnectionState {
   const oldest = session.timeOfOldestInflightRequest;
   return {

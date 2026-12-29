@@ -82,7 +82,7 @@ impl Keys<'_> {
         held
     }
 
-    /// docs/spec/sync/status.yaml, Inflight
+    /// docs/spec/patterns.yaml, Readable
     pub(crate) fn count_partitions(
         &mut self,
         count: Count,

@@ -40,7 +40,6 @@ pub enum ReadAnswer<'a> {
     Withheld(Failure),
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 #[derive(Debug)]
 pub struct RowAt<'a> {
     pub path: Cow<'a, str>,

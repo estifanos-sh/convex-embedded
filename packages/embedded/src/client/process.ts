@@ -7,13 +7,8 @@ import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./
 import { CoreRunner } from "./core-runner";
 import { Trace } from "./trace";
 import type { Runner } from "./runner";
-import type {
-  Erased,
-  Identity,
-  Persisted,
-  Realm,
-  Sides,
-} from "../../../../docs/spec/runtime/client.yaml";
+import type { Readable } from "../../../../docs/spec/patterns.yaml";
+import type { Erased, Identity, Persisted, Realm } from "../../../../docs/spec/runtime/client.yaml";
 
 /** {@link Realm} */
 export interface EmbeddedStore {
@@ -47,7 +42,7 @@ export class ProcessClient extends EmbeddedClient {
     return this.source.delete();
   }
 
-  /** {@link Persisted} {@link Sides} */
+  /** {@link Persisted} {@link Readable} */
   protected override async launch(): Promise<ClientState> {
     const { source } = this;
     const { schema } = source;

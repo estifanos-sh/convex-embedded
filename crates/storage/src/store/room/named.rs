@@ -57,7 +57,7 @@ impl Named {
         };
         let at = input.at();
         let value = input.option(&mut |input| Value::decode(&input.bytes()?))?;
-        // docs/spec/sync/peers.yaml, Projected, Bounded; docs/spec/errors/codes.yaml, PeerRefused
+        // docs/spec/sync/peers.yaml, Projected, Bounded; docs/spec/patterns.yaml, Contained
         if own && !Self::framed(value.as_ref()) {
             return Err(input.refusal_at(at, "an own write's field row"));
         }

@@ -1,45 +1,12 @@
 # Disclosure: what a run's reads of collaborative fields disclose, and how a device holds it; a
 # replicated function declares nothing: what its handler reads, it discloses.
 
-Accessors:
-  rule: >-
-    A handler's row holds collaborative fields unread until first read or assigned, then as its own
-    data properties, an assigned value never a read (on the deployment a lent row,
-    mutations/replay.yaml, Owned):
-    a property read, spread, `JSON.stringify`, `structuredClone` or the returned row reads what it
-    touches, the first read recording the field; a page's run on the deployment leaves unread what its
-    result alone would read (Returned). On a device the engine builds each handed row once, its
-    collaborative keys installed as accessors as the read's answer is built, one getter and setter
-    shared by every row of that read and key, so the row a handler sees is never rebuilt or
-    redefined before its first read, and its keys, their order and their values are the row's.
-  from: [principles.Reach]
-
-Lazy:
-  rule: >-
-    A field no run read, and the result does not return (Returned), discloses nothing: its row is
-    not whole, so it is withheld (sync/pages.yaml, Unreturned), and a page's work does not grow with
-    it; no run counts a read field empty.
-  from: [sync/pages.Unreturned, principles.Cost, principles.Deterministic]
-
-Unbuilt:
-  rule: >-
-    A required collaborative field a row was handed without, its key standing as `null`, is read
-    from the store at the handler's first read of it, on the calling thread, together with that key
-    of every row of the same read not yet read: only the row the handler read refuses a field the
-    store lacks, and each other row it lacks is left pending, asked for again only when read. Each
-    other row keeps its accessor over the value read beside it until its own first read, so a read
-    is recorded of the rows the handler read alone. A value the handler assigned to a key before
-    reading it is its own. The engine asks the store
-    for those values itself, in the same run, and records the read once a field, a run failing on a
-    field the store lacks included, so its watch reruns when the field lands.
-  from: [Accessors, Absent, principles.Deterministic]
-
 Released:
   rule: >-
     A run's end lets go of the rows it handed out, whose accessors would otherwise hold them in a
     cycle only a collection frees; a row the handler kept past its run reads a key it reads then
     alone, by its own `_id` and `_creationTime`.
-  from: [Accessors, principles.Cost]
+  from: [principles.Cost]
 
 Returned:
   rule: >-
@@ -56,7 +23,7 @@ Returned:
     nested query's result is its caller's data, so its run reads what it returns. What crosses peer
     to peer between a room's members is not a page's disclosure: every member's devices receive the
     room's rows whole (sync/peers.yaml, Projected).
-  from: [Accessors, sync/peers.Projected, principles.Cost, principles.Convex]
+  from: [sync/peers.Projected, principles.Cost, principles.Convex]
 
 Absent:
   rule: >-

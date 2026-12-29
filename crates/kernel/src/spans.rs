@@ -11,7 +11,6 @@ use value::Time;
 use crate::calls::CallId;
 use crate::quoted::Recorded;
 
-/// docs/spec/sync/status.yaml, Observed
 #[derive(Default)]
 pub(crate) enum Spans {
     #[default]
@@ -80,7 +79,6 @@ struct Open {
     events: Vec<SpanEvent>,
 }
 
-/// docs/spec/sync/status.yaml, Phase
 #[derive(Default)]
 enum Connect {
     #[default]
@@ -88,7 +86,6 @@ enum Connect {
     Down(Open),
 }
 
-/// docs/spec/sync/status.yaml, Phase
 #[derive(Default)]
 enum Drain {
     #[default]
@@ -100,7 +97,6 @@ enum Drain {
     },
 }
 
-/// docs/spec/sync/status.yaml, Phase
 #[derive(Default)]
 enum Push {
     #[default]

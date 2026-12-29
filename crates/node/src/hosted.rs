@@ -101,11 +101,10 @@ impl Hosted {
     }
 }
 
-/// docs/spec/storage/end.md, Unwind; docs/spec/runtime/host.yaml, Peered
+/// docs/spec/runtime/host.yaml, Peered
 #[cfg(feature = "heap")]
 #[napi]
 impl Hosted {
-    /// docs/spec/storage/end.md, Unwind
     #[napi(js_name = "panicNext")]
     pub fn panic_next(&self) -> napi::Result<()> {
         self.named.panic_next().map_err(|failure| failed(&failure))

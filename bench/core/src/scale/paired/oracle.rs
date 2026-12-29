@@ -377,7 +377,7 @@ pub(super) enum Act {
     /// in-place authentication, paused until the deployment's identity read answers. Its token is
     /// its own user's, or, when `other`, the co-member's, as a sign-in to another account whose
     /// store stands in the partition it left until that read answers
-    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`). When `refused`, its provider answers
+    /// (docs/spec/patterns.yaml, Subject). When `refused`, its provider answers
     /// that read with no token, forced or not, as a sign-in the user abandons: the device ends
     /// signed out, and every call laid while the read was pending ends `signedOut`
     /// (docs/spec/runtime/kernel.yaml, Gated). No seed draws it, since a device left signed out
@@ -569,7 +569,7 @@ pub(super) enum Act {
     },
     /// Device `at`'s account signs out with its writes still unpushed, the world settles, and it
     /// signs in again: its partition's writes wait unpushed while it is out and land once it is
-    /// back (docs/spec/sync/auth/partitions.yaml, Answered, Unpushed; switch.yaml, Refused).
+    /// back (docs/spec/patterns.yaml, Subject; docs/spec/sync/auth/switch.yaml, Refused).
     /// `answered`, the token reads its core still waits on are answered in the turn that clears
     /// it, ahead of the clear (docs/spec/runtime/kernel.yaml, Admitted, Turn). No seed draws it.
     Signout {
@@ -863,7 +863,7 @@ type Handle = u64;
 
 /// One partition of a device's outbox: the rows its unanswered calls name, each under one handle
 /// whatever spelling a call used, and the writes those calls excuse, each excusing one
-/// (docs/spec/sync/auth/partitions.yaml, Unpushed).
+/// (docs/spec/patterns.yaml, Subject).
 #[derive(Default)]
 struct Part {
     names: BTreeMap<String, Handle>,
@@ -1798,7 +1798,7 @@ pub(super) enum Forge {
     Held,
     /// A held field's entry of no ops and no argument, naming that block's `text` by a reference
     /// that is not its cell's: the deployment refuses it before it reads a chunk for its record
-    /// (docs/spec/fields/lineage.yaml, Aliased).
+    /// (docs/spec/patterns.yaml, Contained).
     Astray,
 }
 
@@ -2362,7 +2362,7 @@ const TYPED: &str = "blocks:type";
 /// docs/spec/fields/log.yaml, Unshown
 const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 /// How the deployment's refusal of a block's `text` named by a reference that is not its cell's
-/// ends (docs/spec/fields/lineage.yaml, Aliased).
+/// ends (docs/spec/patterns.yaml, Contained).
 const ASTRAY: &str = "is not blocks.text";
 const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_COMMIT_INDETERMINATE"),
@@ -2763,7 +2763,7 @@ pub(super) struct Rooms {
     /// its own account's partition then. Each lands once or is refused
     /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
     /// device has left since, waits laid for that partition's keys or next session
-    /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
+    /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/patterns.yaml, Subject).
     /// Last, how it left: laid naming no account, its token unread, until a token its host
     /// delivers names someone.
     orphaned: Vec<(usize, bool, Option<String>, bool)>,
@@ -3604,8 +3604,8 @@ impl Rooms {
     /// where it returned: what it returned.
     /// What a call answered but a return or a failure must be: none where its excuse demands
     /// a refusal, and `left` only for a forwarded call its store's move left, which stays in the
-    /// outbox for its partition's next session (docs/spec/sync/auth/switch.yaml,
-    /// `PartitionedLane`; docs/spec/runtime/kernel.yaml, Gated). A signout ends only the calls
+    /// outbox for its partition's next session (docs/spec/patterns.yaml, Subject;
+    /// docs/spec/runtime/kernel.yaml, Gated). A signout ends only the calls
     /// still waiting as its account, so a call it would end answers `left` where it ran before the
     /// move.
     fn unanswered(
@@ -3651,7 +3651,7 @@ impl Rooms {
     }
 
     /// The id device `at`'s outbox keeps the call made as `mutation` under, where it keeps it in a
-    /// partition its store has left (docs/spec/sync/auth/partitions.yaml, Unpushed).
+    /// partition its store has left (docs/spec/patterns.yaml, Subject).
     fn kept_left(&self, at: usize, mutation: &str) -> Result<Option<String>, String> {
         let filed = self.forwards.get(mutation).map_or(mutation, String::as_str);
         let core = &self.world.peer(at)?.driven.core;
@@ -6567,7 +6567,7 @@ impl Rooms {
     /// second tab's account holds the session ([`Self::turned`]; kernel.yaml, Admitted), or whose
     /// own forward the deployment refused (docs/spec/mutations/revisions.yaml, Called) or is
     /// still filed under a partition its store has left, not yet run by the deployment
-    /// (docs/spec/sync/auth/partitions.yaml, Unpushed), or that waits behind a root its device
+    /// (docs/spec/patterns.yaml, Subject), or that waits behind a root its device
     /// cannot finish ([`Self::trailing`]). [`Self::waiting`]'s calls are not counted again.
     fn standing(&mut self) -> Result<BTreeMap<String, u32>, String> {
         for at in 0..DEVICES {
@@ -8005,7 +8005,7 @@ impl Rooms {
                 if moved {
                     self.forget(at);
                     // A role it asked and has not pushed stays queued in the partition it left
-                    // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+                    // (docs/spec/patterns.yaml, Subject).
                     self.asked[at] = None;
                     self.admissions[at] =
                         Admission::Unadmitted(self.admissions[at].stands(), before);
@@ -9021,8 +9021,8 @@ impl Rooms {
 
     /// Brings each device's ledger up to its outbox's change journal: each call laid or settled
     /// since the last quiet is read once by its id and each rename re-keys one row, while a store
-    /// opened or retracted since journals nothing and is listed once (docs/spec/sync/auth/partitions.yaml,
-    /// Unpushed; docs/spec/storage/outbox.md, Live, Renames).
+    /// opened or retracted since journals nothing and is listed once (docs/spec/patterns.yaml,
+    /// Subject; docs/spec/storage/outbox.md, Live, Renames).
     fn outboxed(&mut self) -> Result<(), String> {
         for (device, peer) in self.world.peers.iter().enumerate() {
             let core = &peer.driven.core;
@@ -9144,7 +9144,7 @@ impl Rooms {
             }
             // A keystroke not yet in the title still waits in its device's outbox, in the
             // partition it was made in, until that partition's next session lands it once
-            // (docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/storage/outbox.md, Live).
+            // (docs/spec/patterns.yaml, Subject; docs/spec/storage/outbox.md, Live).
             let queued = credits.titled(&id);
             if count + queued != titled {
                 self.failed.push((
@@ -9507,7 +9507,7 @@ impl Rooms {
 
     /// No call of device `at` that answered `left` still waits in the partition its store stands
     /// in, once it replicates and the world is quiet (**left**;
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`). One its outbox no longer holds was
+    /// docs/spec/patterns.yaml, Subject). One its outbox no longer holds was
     /// sent, or went with a store that lost it.
     fn returned(&mut self, at: usize) -> Result<(), String> {
         if self.replication.get(at) != Some(&Replication::Started) {
@@ -10030,7 +10030,7 @@ impl Rooms {
                 // One still held is judged at a later quiet.
                 let mut held = false;
                 for at in 0..DEVICES {
-                    // docs/spec/sync/auth/partitions.yaml, Unpushed: a device standing in another
+                    // docs/spec/patterns.yaml, Subject: a device standing in another
                     // account keeps what it typed in the partition it left.
                     let left = self.departed(at) && text.starts_with(&format!("{at}."));
                     held |= left || self.cell_held(at, ("text", text))?;
@@ -10177,7 +10177,7 @@ impl Rooms {
     /// row named: each it inserted holds the text its call sent or was refused, a record the
     /// deployment never decided aside (**entrusted**; docs/spec/fields/log.yaml, Prepared;
     /// principles.Reach). One whose held entry names a reference that is not its cell's
-    /// inserted no block and was refused as naming it (docs/spec/fields/lineage.yaml, Aliased). The
+    /// inserted no block and was refused as naming it (docs/spec/patterns.yaml, Contained). The
     /// record of a device that has left the partition it was made in is undecided until that
     /// partition's next session pushes it.
     fn entrusted(&mut self) -> Result<(), String> {
@@ -11103,7 +11103,7 @@ impl Rooms {
                 let returned = trashed.get(&page).copied().unwrap_or(1);
                 refusals.count() >= returned
             };
-            // docs/spec/sync/auth/partitions.yaml, Unpushed
+            // docs/spec/patterns.yaml, Subject
             let waits = || {
                 let row = held.as_ref().and_then(|held| held.get("page")?.get("_id"));
                 (0..DEVICES).any(|of| {
@@ -11261,7 +11261,7 @@ impl Rooms {
                 });
             // A keystroke its device's outbox holds unanswered in a partition the device has left
             // waits for that partition's next session, judged again at the next quiet
-            // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+            // (docs/spec/patterns.yaml, Subject).
             if credits.typed((at, block, waits, typed, saved), &key) {
                 continue;
             }
@@ -11407,7 +11407,7 @@ impl Rooms {
                     .and_then(|card| card.get("revision"))
                     .and_then(rejected);
                 // A role asked before a second tab's sign-in moved the store waits in the partition
-                // it left (docs/spec/sync/auth/partitions.yaml, Unpushed), and one behind a push its
+                // it left (docs/spec/patterns.yaml, Subject), and one behind a push its
                 // keyless device holds unsent waits there (docs/spec/sync/keys.yaml, Borne).
                 let asking = |path: &str, _: &Value| path == "members:update";
                 let parted =
@@ -11501,7 +11501,7 @@ impl Rooms {
             .collect();
         let mut kept = 0;
         // A page made in a partition its device has left waits in its device's outbox for that
-        // partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
+        // partition's next session (docs/spec/patterns.yaml, Subject;
         // docs/spec/storage/outbox.md, Live).
         let mut parted = BTreeSet::new();
         // The pages whose refused create their maker keeps: gone at the deployment, a view of one
@@ -11764,7 +11764,7 @@ impl Rooms {
             // docs/spec/sync/keys.yaml, Borne: a root's first Key trails until its author's keys
             // load, so its root ring, never a successor, stands staged while they cannot. One
             // whose author's store moved to another account waits in the partition it left
-            // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+            // (docs/spec/patterns.yaml, Subject).
             let staged: Vec<&serde_json::Value> = found
                 .iter()
                 .copied()
@@ -11954,7 +11954,7 @@ impl Rooms {
                     .iter()
                     .any(|row| row["key"].as_str() == Some(&made.key));
                 // A block made in a partition its device has left waits in its device's outbox for
-                // that partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
+                // that partition's next session (docs/spec/patterns.yaml, Subject;
                 // docs/spec/storage/outbox.md, Live).
                 let row = made.row.as_ref().and_then(Value::as_str);
                 let parted = !held
@@ -12239,8 +12239,8 @@ impl Rooms {
                 .find(|row| row["key"].as_str() == Some(&made.key))
             else {
                 // A block made in a partition its device has left waits for that partition's next
-                // session, and the room's frames show it meanwhile (docs/spec/sync/auth/partitions.yaml,
-                // Unpushed; docs/spec/sync/peers.yaml, Ranked).
+                // session, and the room's frames show it meanwhile (docs/spec/patterns.yaml,
+                // Subject; docs/spec/sync/peers.yaml, Ranked).
                 if made.made.as_ref().is_some_and(|by| self.departed(by.by)) {
                     continue;
                 }
@@ -12317,7 +12317,7 @@ impl Rooms {
             .iter()
             .flat_map(|row| [text(&row["_id"]), text(&row["embedded"]["lineage"])])
             .collect();
-        // docs/spec/sync/auth/partitions.yaml, Unpushed: a space made in a partition its store
+        // docs/spec/patterns.yaml, Subject: a space made in a partition its store
         // has left waits in its device's outbox for that partition's next session.
         let unheld: Vec<(String, usize)> = self
             .spaces
@@ -12457,7 +12457,7 @@ impl Rooms {
                 .and_then(|row| row["file"].as_str());
             let Some(file) = file else {
                 // A second tab's account holds the store, so the call naming the file waits in the
-                // partition it left (docs/spec/sync/auth/partitions.yaml, Unpushed).
+                // partition it left (docs/spec/patterns.yaml, Subject).
                 let parted = self.ousted(at)
                     && self.queued(at, &|path, args| {
                         path == "blocks:image"
@@ -12532,8 +12532,7 @@ impl Rooms {
         let (at, call, page, from) = (by.by, by.call, made.page, made.from);
         let emptied = by.emptied;
         // A device standing in another account reads none of the partition it left, where its
-        // refusals wait: judged again once it is back (docs/spec/sync/auth/partitions.yaml,
-        // Unpushed).
+        // refusals wait: judged again once it is back (docs/spec/patterns.yaml, Subject).
         if self.departed(at) {
             return Ok(Maker::Kept);
         }
@@ -13058,7 +13057,7 @@ impl Rooms {
     /// Device `at`'s account's other device that is not locked, which can approve it: both signed
     /// in as their own account, since a device a `reauth` signed in as the co-member's stands in
     /// that account's partition, which holds no keys of the request's account
-    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/keys.yaml, Approved).
+    /// (docs/spec/patterns.yaml, Subject; docs/spec/sync/keys.yaml, Approved).
     fn twin(&self, at: usize) -> Option<usize> {
         if !self.own(at) {
             return None;
@@ -13180,7 +13179,7 @@ impl Rooms {
     }
 
     /// Whether device `at` has left the partition its account's writes wait in
-    /// (docs/spec/sync/auth/partitions.yaml, Unpushed).
+    /// (docs/spec/patterns.yaml, Subject).
     fn departed(&self, at: usize) -> bool {
         !self.own(at) || self.ousted(at)
     }
@@ -13569,7 +13568,7 @@ impl Rooms {
     /// Whether every answer a device's core published shows each of its watches only rows the
     /// deployment answers that query to the account the watch's provider stood in as the core
     /// published it, never a row it answers another account (**disclosed**; principles.Reach;
-    /// docs/spec/runtime/kernel.yaml, Admitted; sync/auth/switch.yaml, `PartitionedLane`). That
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/patterns.yaml, Subject). That
     /// account is the one the token of the provider's last admission names, none before its first
     /// or where it named none, and a row is compared by its ids as the deployment spells them, each
     /// minted id by the row carrying it as its lineage (docs/spec/storage/ids.md, First). A row

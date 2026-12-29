@@ -875,7 +875,7 @@ impl Driver {
             self.continued(*waiter, result.clone(), *at, tick)?;
             held.pop_front();
         }
-        // docs/spec/files/upload.yaml, Partitioned
+        // docs/spec/patterns.yaml, Subject
         self.uploads.rebind();
         Ok(())
     }
@@ -1076,7 +1076,7 @@ fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
         })
 }
 
-/// docs/spec/sync/replication.yaml, Answers
+/// docs/spec/patterns.yaml, Contained
 #[cold]
 #[optimize(size)]
 #[inline(never)]

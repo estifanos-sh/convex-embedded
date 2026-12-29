@@ -91,7 +91,7 @@ interface Kept {
 /** The outside writes since the field's last fold, which its next fold adopts: each with the
  * version it committed at; the stages a row's view logged, each the count of writes its adoption
  * took; and how many stages a row logged since stood on, which the fold applies again before it
- * (docs/spec/fields/sequencer.yaml, Lag; docs/spec/fields/log.yaml, Adopted). */
+ * (docs/spec/patterns.yaml, Settled; docs/spec/fields/log.yaml, Adopted). */
 interface Window {
   readonly writes: { readonly at: number; readonly intent: Intent }[];
   readonly stages: number[];
@@ -1081,7 +1081,7 @@ export class System {
   /** Device `d`'s view over the field at `version`, as its held state lands it: its own logged
    * records applied first, then each unsent one. A record keyed on the log keeps its ops, whose
    * keys stand on any later head, a cell the head deleted anchoring its neighbours
-   * (docs/spec/fields/merge.yaml, Unsettled; docs/spec/fields/conflicts.yaml, Tombstone), stamped
+   * (docs/spec/fields/conflicts.yaml, Tombstone), stamped
    * with the landed head's pair as the device stamps a record at send. Only one keyed on a seed is
    * keyed again from its intent, a seed's keys being its value's positions
    * (docs/spec/fields/log.yaml, Mapped): an intent anchors an insert by the characters beside

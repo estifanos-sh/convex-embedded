@@ -346,7 +346,7 @@ impl Open {
         self.place();
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
+    /// docs/spec/patterns.yaml, Subject; docs/spec/sync/reset.md, Carried
     pub(crate) fn fence_left(&mut self, turn: &mut Turn<'_>, unsent: Vec<Asked>) {
         self.hosted.unsent(unsent);
         if self.carry.reopen == Reopen::Held {

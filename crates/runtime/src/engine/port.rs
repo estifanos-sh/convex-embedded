@@ -117,7 +117,7 @@ fn batched<'c>(ctx: &'c Context, answered: Result<Held<'c>, Held<'c>>) -> Result
     Ok(promise)
 }
 
-/// docs/spec/runtime/engine.yaml, Port, Built; docs/spec/fields/disclosure.yaml, Accessors
+/// docs/spec/runtime/engine.yaml, Port, Built
 fn built<'c>(ctx: &'c Context, answered: &Answered<'_>) -> Option<Held<'c>> {
     let placeholder = scripted(ctx, |script| &script.placeholder);
     let build = |bytes: &[u8]| ctx.state().builder.build(ctx, bytes, &placeholder).ok();
@@ -133,7 +133,6 @@ fn built<'c>(ctx: &'c Context, answered: &Answered<'_>) -> Option<Held<'c>> {
     Some(value)
 }
 
-/// docs/spec/fields/disclosure.yaml, Unbuilt
 pub(crate) fn asked<'c>(ctx: &'c Context, op: u32, args: &[u8]) -> Result<Held<'c>, Thrown> {
     let Some(port) = live(ctx) else {
         return Err(raise(ctx, "the port is called outside a run"));

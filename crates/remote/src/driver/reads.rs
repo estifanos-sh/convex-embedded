@@ -146,12 +146,12 @@ impl Named {
 /// docs/spec/sync/driver.yaml, Heard
 pub(crate) type Seat = super::held::Row;
 
-/// docs/spec/sync/driver.yaml, Heard; docs/spec/sync/pages.yaml, Closed
+/// docs/spec/sync/driver.yaml, Heard; docs/spec/patterns.yaml, Held
 #[derive(Debug, Default)]
 pub(crate) struct Seats {
     pages: BTreeMap<QueryKey, Vec<Seat>>,
     rows: BTreeMap<Seat, BTreeSet<QueryKey>>,
-    /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/patterns.yaml, Settled
     turned: Vec<Seat>,
     /// docs/spec/sync/pages.yaml, Abreast
     writer: Option<sequence::Writer>,
@@ -240,7 +240,7 @@ impl Seats {
         self.rows.contains_key(row)
     }
 
-    /// docs/spec/sync/driver.yaml, Heard; docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/sync/driver.yaml, Heard; docs/spec/patterns.yaml, Settled
     pub(crate) fn turned(&self) -> &[Seat] {
         &self.turned
     }
@@ -517,7 +517,7 @@ fn asked(
     Ok(client.watch(path.into_udf_path(), SyncClient::serialize(args), journal))
 }
 
-/// docs/spec/sync/replication.yaml, Answers
+/// docs/spec/patterns.yaml, Contained
 fn result(message: &str, data: Option<&Value>) -> FunctionResult {
     match data {
         Some(data) => FunctionResult::ConvexError(ConvexError {
@@ -528,7 +528,7 @@ fn result(message: &str, data: Option<&Value>) -> FunctionResult {
     }
 }
 
-/// docs/spec/sync/replication.yaml, Answers, Mismatch
+/// docs/spec/sync/replication.yaml, Mismatch; docs/spec/patterns.yaml, Contained
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -547,7 +547,7 @@ fn ended(result: &FunctionResult) -> Option<RemoteError> {
     identity::contract_failure(storage::WIRE_READ_MODULE, result)
 }
 
-/// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/replication.yaml, Answers
+/// docs/spec/queries/watches.yaml, Refused; docs/spec/patterns.yaml, Contained
 fn failed(result: &FunctionResult) -> ReadAnswer<'static> {
     let (message, code, refusal, data) = identity::failure_parts(result);
     ReadAnswer::Refused(Failure {
@@ -619,7 +619,7 @@ impl Default for Reads {
 }
 
 impl Reads {
-    /// docs/spec/sync/replication.yaml, Answers; docs/spec/mutations/online.yaml, Retired
+    /// docs/spec/patterns.yaml, Contained
     fn ends(&self, answers: &BTreeMap<QueryKey, &Read>) -> RemoteResult<()> {
         for (query, read) in answers {
             if let Read::Failed { message, data } = read
@@ -653,7 +653,7 @@ impl Reads {
         )
     }
 
-    /// docs/spec/sync/pages.yaml, Closed; docs/spec/runtime/kernel.yaml, Mapped
+    /// docs/spec/patterns.yaml, Held; docs/spec/runtime/kernel.yaml, Mapped
     pub(crate) fn watches(&self, query: QueryKey) -> bool {
         self.queries
             .get(&query)
@@ -736,7 +736,7 @@ impl Reads {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Closed; docs/spec/mutations/online.yaml, Roused
+    /// docs/spec/patterns.yaml, Held; docs/spec/mutations/online.yaml, Roused
     pub(crate) fn unwatch(
         &mut self,
         client: &mut SyncClient,
@@ -969,7 +969,7 @@ impl Reads {
                     }
                     answer
                 }
-                // docs/spec/mutations/online.yaml, Retired
+                // docs/spec/patterns.yaml, Contained
                 Read::Failed { message, data } => failed(&result(message, data.as_ref())),
             };
             replies.push(Reply {

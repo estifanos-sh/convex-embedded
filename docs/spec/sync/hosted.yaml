@@ -37,8 +37,7 @@ Resolved:
     Forward), resolves only once the device reads its commit, as Convex's client resolves a mutation
     only once the query results that reflect it are visible: a transition has reached the
     timestamp it committed at, and every page a scope of this session holds has landed in the store
-    an answer read at or after it, with nothing opening, untaken or to land (sync/pages.yaml,
-    Quiet), and no held field of a row that stands trails the row a page showed, the chunk answer
+    an answer read at or after it, with nothing opening, untaken or to land, and no held field of a row that stands trails the row a page showed, the chunk answer
     that lands it being the event (fields/base.yaml, Trailed): so a write its client makes once
     it resolves finds the state the run wrote and runs on the device, however the transitions
     that brought its rows were coalesced. Its answer follows the tick that landed those rows, so
@@ -48,13 +47,11 @@ Resolved:
     (queries/watches.yaml, Mismatch). So a resolved mutation's writes are readable on the device
     outside a mismatch window; within one, a hosted watch answers from the store as offline, which
     no page refreshes, until an identity is accepted, and a mutation of the deployment's own
-    resolves on its transition without its rows landed. A collaborative field the deployment renders at the fold may
-    still read its last fold when the call resolves (fields/sequencer.yaml, Lag).
+    resolves on its transition without its rows landed.
   from:
     [
       principles.Convex,
       principles.Events,
-      sync/pages.Quiet,
       fields/base.Trailed,
       mutations/settlement.Answered,
       queries/watches.Mismatch,
@@ -76,7 +73,7 @@ Unnamed:
     refuses it: `EMBEDDED_INVALID_ARGUMENT` with Convex's text, `Could not find public function for
     '<path>'.`, never waiting for a session to answer the same. A name a `"use node"` module exports
     that holds no function is the deployment's to refuse.
-  from: [principles.Convex, principles.Events, principles.Typed]
+  from: [patterns.Waits, principles.Convex, principles.Events, principles.Typed]
 
 Ids:
   rule: >-

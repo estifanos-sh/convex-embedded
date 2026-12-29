@@ -37,7 +37,7 @@ export class Signal<T> {
     };
   }
 
-  // docs/spec/sync/status.yaml, Listener
+  // docs/spec/patterns.yaml, Contained
   write(next: T): void {
     if (same(this.value, next)) return;
     const seen = this.value;

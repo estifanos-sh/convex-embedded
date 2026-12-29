@@ -286,17 +286,15 @@ fn opened(args: &mut Value, name: &str, sealed: String) {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "docs/spec/sync/pages.yaml, Projected"
+    reason = "docs/spec/patterns.yaml, Held"
 )]
 fn place(at: f64) -> Option<usize> {
     (at.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&at)).then_some(at as u32 as usize)
 }
 
-/// docs/spec/sync/pages.yaml, Projected
 fn rendered(shape: &Value, rows: &[Arc<value::Object>], docs: &[Member]) -> Value {
     match shape {
         Value::Object(fields) => {
@@ -321,7 +319,6 @@ fn rendered(shape: &Value, rows: &[Arc<value::Object>], docs: &[Member]) -> Valu
                 let (Some(row), Some(member)) = (rows.get(at), docs.get(at)) else {
                     continue;
                 };
-                // docs/spec/sync/pages.yaml, Projected
                 let held = member.keys.as_ref().filter(|_| marks.len() > 1 || literal);
                 let last = nth + 1 == marks.len();
                 for (name, field) in row.iter() {
@@ -665,7 +662,7 @@ impl Watches {
         ))
     }
 
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/patterns.yaml, Held
     pub(crate) fn unwatch(
         &mut self,
         watch: Watch,
@@ -795,7 +792,7 @@ impl Watches {
         self.cleared((outbox, broken, sealer));
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Clear, Answered
+    /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/patterns.yaml, Subject
     pub(crate) fn cleared(&mut self, (outbox, broken, sealer): Sinks<'_>) -> u64 {
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
         for watch in &watches {
@@ -876,7 +873,8 @@ impl Watches {
         self.overlay(watch);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/sync/pages.yaml, Watch, Closed
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/sync/pages.yaml, Watch;
+    /// docs/spec/patterns.yaml, Held
     pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) -> Option<remote::Command> {
         let entry = self.watched.get_mut(&watch)?;
         if entry.query.is_some() == hosted {

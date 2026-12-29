@@ -17,7 +17,7 @@ interface WebSocketStateSubscriber {
     fun onStateChange(state: WebSocketState)
 }
 
-/// docs/spec/sync/status.yaml, Hosts, Facts, Inflight
+/// docs/spec/sync/status.yaml, Hosts, Facts; docs/spec/patterns.yaml, Readable
 data class ConnectionState(
     val hasInflightRequests: Boolean,
     val isWebSocketConnected: Boolean,
@@ -32,7 +32,8 @@ data class ConnectionState(
 /// docs/spec/sync/status.yaml, Protocol; docs/spec/sync/upgrade.yaml, Behind
 enum class ProtocolState { CURRENT, UPDATE, DEPLOY, REBUILD }
 
-/// docs/spec/runtime/client.yaml, Sides, Persisted; docs/spec/sync/status.yaml, Hosts
+/// docs/spec/runtime/client.yaml, Persisted; docs/spec/patterns.yaml, Readable;
+/// docs/spec/sync/status.yaml, Hosts
 sealed class LocalState {
     data object Idle : LocalState()
 

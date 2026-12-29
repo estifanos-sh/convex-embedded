@@ -13,7 +13,7 @@
  *   (Keyed: by stamp, which is commit order);
  * - a deferred push whose view preceded outside writes not adopted yet, no row logged since them
  *   having seen them, is ordered at its view, before them ({@link Model.ahead};
- *   docs/spec/fields/sequencer.yaml, Lag); the window's adoptions a row's view logged are
+ *   docs/spec/patterns.yaml, Settled); the window's adoptions a row's view logged are
  *   stages, each a later adoption's base ({@link Model.log}).
  *
  * An object's nested containers ({@link PARTS}) are each a model of their own kind.

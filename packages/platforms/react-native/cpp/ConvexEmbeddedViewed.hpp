@@ -9,7 +9,7 @@
 
 namespace convex_embedded {
 
-/// docs/spec/runtime/native.yaml, Checked
+/// docs/spec/patterns.yaml, Contained
 inline std::pair<uint8_t *, size_t> viewed(facebook::jsi::Runtime &runtime,
                                            const facebook::jsi::Object &view) {
   facebook::jsi::ArrayBuffer buffer =

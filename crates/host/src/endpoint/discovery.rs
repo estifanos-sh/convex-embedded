@@ -166,7 +166,6 @@ struct Shared {
     /// docs/spec/runtime/host.yaml, Bonjour
     doomed: Vec<Ref>,
     seen: Vec<Seen>,
-    /// docs/spec/storage/end.md, Unwind
     panic: Option<Box<dyn Any + Send>>,
 }
 
@@ -398,7 +397,6 @@ fn text<'a>(at: *const c_char) -> Option<&'a CStr> {
 }
 
 /// docs/spec/runtime/host.yaml, Bonjour
-/// docs/spec/storage/end.md, Unwind
 fn caught(context: *mut c_void, work: impl FnOnce(&mut Shared)) {
     // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
     let shared = unsafe { &mut *context.cast::<Shared>() };

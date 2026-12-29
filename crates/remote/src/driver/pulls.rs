@@ -1,4 +1,4 @@
-//! docs/spec/sync/remote.yaml, Turn; docs/spec/sync/status.yaml, Scope
+//! docs/spec/sync/remote.yaml, Turn
 
 use super::{Answered, Driver, Link, Output};
 use crate::{Paused, RemoteResult, RemoteTick, RemoteWork, store::Access::Partition};
@@ -44,7 +44,6 @@ impl Pulls {
 }
 
 impl Driver {
-    /// docs/spec/sync/status.yaml, Scope
     pub(super) fn pending_read(&mut self) -> RemoteResult<RemoteWork> {
         let (mutations, uploads) = self
             .session

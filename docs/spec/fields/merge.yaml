@@ -162,19 +162,6 @@ Filter:
     and a frontier naming every row held filters nothing.
   from: [Fold]
 
-Unsettled:
-  rule: >-
-    A device holds its own unpushed rows at the pending stamp 2^53 - 1, after every pushed row, and
-    holds every row it authored until its feed answers it: one path, for a deferred row a push
-    answered can still settle refused (fields/log.yaml, Settled). The feed settles
-    a held row at the row's stamp, returning it first if it is held out, or drops it on the refused
-    flag; a push's answer settles nothing. A
-    held row is folded once, and an answer that re-resolves or refuses one replaces only it and what
-    depends on it. Removing
-    a row undoes its ops in reverse, which only a row no later held row stands on can be; a device
-    holds only rows whose frontier its own frontier covers.
-  from: [Row, Fold]
-
 Dependents:
   rule: >-
     What depends on a held row is each held row naming an id it minted (a path's item, an origin, a
@@ -182,7 +169,7 @@ Dependents:
     it node by node: a node entering a range takes what that range owes a node its frontier names,
     its row's own earlier ops and other rows' deletes deciding a mark, and a node struck or restored
     has the marks over it read again. A held row that only knows it depends on nothing of it.
-  from: [Unsettled, Filter, fields/conflicts.Seat]
+  from: [Filter, fields/conflicts.Seat]
 
 Replaced:
   rule: >-
@@ -218,7 +205,7 @@ Answered:
     hold without that writer's earlier record in another (Cut; `lean/Embedded/Snapshot.lean`,
     `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
     reaches that field by the feed alone (fields/log.yaml, Faithful).
-  from: [Unsettled, Head, Cut, fields/ids.Mismatch]
+  from: [Head, Cut, fields/ids.Mismatch]
 
 Unheld:
   rule: >-
@@ -231,7 +218,7 @@ Unheld:
     fold is refused `EMBEDDED_INVARIANT`.
     The feed hands a device only rows the deployment showed, and a row flips only before it is
     shown, so the log never refuses a row a device filed settled.
-  from: [Refused, Ready, Unsettled]
+  from: [Refused, Ready]
 
 Floor:
   rule: >-
@@ -400,7 +387,7 @@ Rules:
     each pass their own check and their merged value can break it. This is a stated difference from
     plain Convex, where the transaction that commits second rereads the value; an application that
     needs the rule held across writers keeps that value in a plain column.
-  from: [fields/sequencer.Lag, principles.Convex]
+  from: [patterns.Settled, principles.Convex]
 
 Turn:
   rule: >-

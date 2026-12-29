@@ -7,13 +7,13 @@ import {
   errorMessage,
 } from "../lib/error";
 import type { KeysReport, Logged, Status, Upgrade } from "../storage/call";
+import type { Readable } from "../../../../docs/spec/patterns.yaml";
 import type { Behind, Tabs } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { PeersHead, PeersRoom } from "../storage/call";
 import type { PeersFrame } from "../storage/peer";
 import type { Checked, Forked, Gated, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type {
-  Derived,
   Facts,
   Failed,
   Paused,
@@ -25,12 +25,11 @@ import type {
   Persisted,
   Presented,
   Reports,
-  Sides,
 } from "../../../../docs/spec/runtime/client.yaml";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 
-/** {@link Sides} {@link Persisted} */
+/** {@link Readable} {@link Persisted} */
 export type EmbeddedLocalConnectionState =
   | { readonly status: "idle" }
   | { readonly status: "unopened" }
@@ -38,7 +37,7 @@ export type EmbeddedLocalConnectionState =
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/** {@link Sides} {@link States} */
+/** {@link Readable} {@link States} */
 export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
   | { readonly status: "unopened" }
@@ -48,7 +47,7 @@ export type EmbeddedReplicationConnectionState =
   | { readonly status: "error"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/** {@link Sides} */
+/** {@link Readable} */
 export interface EmbeddedConnectionState {
   readonly local: EmbeddedLocalConnectionState;
   readonly replication: EmbeddedReplicationConnectionState;
@@ -126,7 +125,7 @@ export function peerRoom({ audience, members, deepest, convicted }: PeersRoom): 
   });
 }
 
-/** {@link Sides} {@link Facts} */
+/** {@link Readable} {@link Facts} */
 export interface SessionState {
   readonly hasInflightRequests: boolean;
   readonly isWebSocketConnected: boolean;
@@ -138,7 +137,7 @@ export interface SessionState {
   readonly inflightActions: number;
 }
 
-/** {@link Sides} */
+/** {@link Readable} */
 export const IDLE_SESSION: SessionState = Object.freeze({
   hasInflightRequests: false,
   isWebSocketConnected: false,
@@ -150,10 +149,10 @@ export const IDLE_SESSION: SessionState = Object.freeze({
   inflightActions: 0,
 });
 
-/** {@link Sides} {@link Failed} */
+/** {@link Readable} {@link Failed} */
 export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
 
-/** {@link Sides} */
+/** {@link Readable} */
 export interface EmbeddedConnectionError {
   readonly code: EmbeddedConnectionErrorCode;
   readonly message: string;
@@ -173,7 +172,7 @@ export interface Heard {
   readonly logged: Logged;
 }
 
-/** {@link Console} {@link Sides} */
+/** {@link Console} {@link Readable} */
 export interface ConnectionFrame {
   /** {@link Observable} */
   readonly number?: number;
@@ -192,12 +191,12 @@ export interface ConnectionFrame {
   readonly invite?: Invite;
 }
 
-/** {@link Sides} */
+/** {@link Readable} */
 export function failed(error: unknown): ConnectionFrame {
   return { local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" } };
 }
 
-/** {@link Derived} {@link States} */
+/** {@link States} */
 export function replicationState(status: Status): EmbeddedReplicationConnectionState {
   switch (status.phase) {
     case "online":

@@ -35,7 +35,6 @@ import type {
   Abreast,
   Caller,
   Lean,
-  Projected,
   Stand as StandLaw,
   Unreturned,
 } from "../../../../docs/spec/sync/pages.yaml";
@@ -102,7 +101,6 @@ interface Placed {
   readonly id: string;
   readonly path: string;
   readonly noted: Noted;
-  /** {@link Projected} */
   readonly keys: string[] | undefined;
 }
 
@@ -295,7 +293,7 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     this.#missed = joined(this.#missed, found);
   }
 
-  /** {@link Unreturned}, {@link Projected}, {@link StandLaw} */
+  /** {@link Unreturned}, {@link StandLaw} */
   returned(result: unknown): {
     rows: RowAt[];
     withheld: Mark | undefined;
@@ -359,7 +357,6 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     }
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return;
-    /** {@link Projected}: the row's splice last, so a key both hold reads as the row's. */
     for (const [id, handed] of [
       [fields.revId, this.#revisions],
       [fields._id, this.#rows],

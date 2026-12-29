@@ -106,7 +106,7 @@ def sendable : Design → State → List Nat
   | .old, s => s.rows
   | _, s => s.rows.filter fun c => decide (c ∉ s.flagged)
 
-/-- The status count (`docs/spec/sync/status.yaml`, Inflight), read off the store alone. -/
+/-- The status count (`docs/spec/patterns.yaml`, Readable), read off the store alone. -/
 def count (s : State) : Nat := s.rows.length
 
 def live (s : State) : List Nat := s.log.filter fun c => decide (c ∉ s.done ∧ c ∉ s.lost)

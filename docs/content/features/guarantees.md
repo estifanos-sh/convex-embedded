@@ -187,7 +187,7 @@ Where a collaborative value differs from a plain column, it says so:
   order: the last committed stands (`docs/spec/fields/merge.yaml, Last`).
 - A record's rows are in the row once its settle folds them: until then a hosted reader of the row
   can see the record's plain effects without its collaborative value, and the device that pushed it
-  reads `queued` and shows its own write (`docs/spec/fields/sequencer.yaml, Lag`).
+  reads `queued` and shows its own write (`docs/spec/patterns.yaml, Settled`).
 
 A device pushes its records over one session, one call at a time carrying every record then waiting,
 oldest first, each as its mutation authored it at commit. The deployment admits a replica's records only in its counter's

@@ -40,15 +40,14 @@ pub(crate) enum Event {
     Resume(Settled<()>),
     /// docs/spec/runtime/host.yaml, Synced
     Synced,
-    /// docs/spec/storage/end.md, Unwind; docs/spec/runtime/host.yaml, Peered
+    /// docs/spec/runtime/host.yaml, Peered
     #[cfg(feature = "counters")]
     Bench(Bench),
 }
 
-/// docs/spec/storage/end.md, Unwind; docs/spec/runtime/host.yaml, Peered
+/// docs/spec/runtime/host.yaml, Peered
 #[cfg(feature = "counters")]
 pub(crate) enum Bench {
-    /// docs/spec/storage/end.md, Unwind
     PanicNext,
     /// docs/spec/storage/end.md, Corrupt
     Corrupt,

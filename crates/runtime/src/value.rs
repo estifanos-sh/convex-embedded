@@ -1206,9 +1206,7 @@ unsafe extern "C" fn finalize<T>(_: *mut JSRuntime, value: JSValue) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Data {
-    /// docs/spec/fields/disclosure.yaml, Accessors
     Get,
-    /// docs/spec/fields/disclosure.yaml, Accessors
     Set,
     /// docs/spec/runtime/engine.yaml, Settled
     Settled,

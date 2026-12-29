@@ -1231,7 +1231,6 @@ export class Replay {
     );
   }
 
-  /** docs/spec/sync/pages.yaml, Projected: where a read's answer places its rows. */
   static #placed(this: void, answer: Value): Value[] {
     return [...valueItems(valueField(answer, "rows") ?? [])].flatMap((page) => [
       ...valueItems(page),

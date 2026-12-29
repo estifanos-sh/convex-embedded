@@ -45,7 +45,7 @@ void keyed(void *context, bool ok, CemSlice answer, double) noexcept {
   (*done)(std::string(), std::vector<uint8_t>(answer.ptr, answer.ptr + answer.len));
 }
 
-/// docs/spec/runtime/host.yaml, Lent; docs/spec/runtime/native.yaml, Boundary
+/// docs/spec/runtime/host.yaml, Lent; docs/spec/patterns.yaml, Contained
 void check(bool ok, const Buffer &error) {
   if (ok) return;
   throw std::runtime_error(error.empty() ? std::string("the Android platform failed")

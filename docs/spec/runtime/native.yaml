@@ -25,13 +25,6 @@ Once:
     whichever thread or queue finished the work.
   from: [Platform, principles.Events]
 
-Boundary:
-  rule: >-
-    No exception crosses a boundary, a function the library, Swift or JSI calls: a library callback
-    is `noexcept`, keeps what its body raised and has it rethrown once control is back in C++, and a
-    block Swift calls whose exception escapes ends the process there.
-  from: [Module, principles.Typed]
-
 Owned:
   rule: >-
     A context the module hands the C ABI is freed exactly once, by the callback that receives it,
@@ -51,13 +44,6 @@ Named:
     JavaScript names a store by a 32-bit number the module maps to the library's 64-bit handle,
     which a JavaScript number cannot hold whole; a number that names no open store names none.
   from: [Module]
-
-Checked:
-  rule: >-
-    A JavaScript number naming a store, an operation, a size or an offset is refused unless it is a
-    whole number its integer type holds, and a `Uint8Array` unless its offset and length lie inside
-    its buffer.
-  from: [Module, principles.Typed]
 
 Leaked:
   rule: >-
@@ -87,7 +73,8 @@ Failure:
     answers the library's `EMBEDDED_RUNTIME` reply. A boundary the library or JSI calls catches
     everything it can raise and answers that text; a turn that cannot be handed is delivered as
     that reply, and one whose text cannot be taken whole is told its prefix alone.
-  from: [Module, Boundary, Turn, principles.Typed, storage/cipher.Key, runtime/calls.Coded]
+  from:
+    [Module, Turn, patterns.Contained, principles.Typed, storage/cipher.Key, runtime/calls.Coded]
 
 Closed:
   rule: >-

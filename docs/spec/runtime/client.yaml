@@ -212,29 +212,7 @@ Erased:
     holding it; a live worker runner resets with every tab of its scope and reopens the store itself,
     its calls and watches waiting there. `clear()` empties only the signed-in user's partition and
     loses no write (sync/auth/partitions.yaml, Clear).
-  from: [Opened, Closed, sync/auth/partitions.Clear, storage/outbox.Incompatible]
-
-Sides:
-  rule: >-
-    The device's connection is two independent states: the local runtime's (sync/status.yaml,
-    LocalState) and replication's as the core derives it
-    (sync/status.yaml, States), so local reads and writes go on while replication is offline or in a
-    recoverable error. A failure carries a code for recovery decisions and a message for diagnosis
-    only. Applications read Convex's `ConnectionState`, written whenever one of its facts moves, built
-    from the session's facts the core reports (sync/status.yaml, Facts), before the first report
-    nothing connected and nothing in flight, with every committed and unsettled device write counted
-    in flight (sync/status.yaml, Inflight); beside it the wire contract (sync/status.yaml, Protocol)
-    and the failure replication ended by (sync/status.yaml, Failed), each published current value
-    first.
-  from:
-    [
-      sync/status.Convex,
-      sync/status.LocalState,
-      sync/status.States,
-      sync/status.Facts,
-      sync/status.Inflight,
-      sync/status.Failed,
-    ]
+  from: [Opened, Closed, sync/auth/partitions.Clear, storage/outbox.Incompatible, patterns.Own]
 
 Persisted:
   rule: >-
@@ -249,7 +227,7 @@ Persisted:
     request is never waited on before `ready`, since a browser may hold it on a permission prompt;
     an absent or refused API answers false. A store the browser evicted is no local fact
     (storage/opfs.md, Evicted).
-  from: [Sides, sync/status.LocalState, principles.Events, principles.NoLoss]
+  from: [sync/status.LocalState, patterns.Readable, principles.Events, principles.NoLoss]
 
 Reports:
   rule: >-
@@ -448,16 +426,6 @@ Uploaded:
     deployment before any write naming it is pushed (files/upload.yaml, Order).
   from: [files/upload.Order, files/upload.Answer, principles.Convex]
 
-Placed:
-  rule: >-
-    The application's functions are known as the core's engine holds them (`__script.describe`, the
-    build's manifest): where each runs, the device or the deployment, a function the pack does not
-    place on the device being the deployment's or refused by the core (`Handlers::absent`). A
-    component's function reference is not one the core runs; its proxy answers its symbol on read,
-    not on `in`. A device-only query not yet registered has no subscription name. Whether a function
-    is the deployment's is unknown until the runner has loaded the application.
-  from: [sync/hosted.Unnamed, principles.OnePath]
-
 Port:
   rule: >-
     A client drives one port, its runner: the local runtime below it or a page's proxy to a worker's.
@@ -538,13 +506,13 @@ Dialed:
     the client resets its channel. The core owns the session: it attaches, pulls, starts again after a
     failure, chooses the provider whose tokens it takes, stops once no page replicates, lets go of a
     socket when the network goes down or it has been silent too long, and derives the one status every
-    page shows (sync/status.yaml, Derived). The device's network hint is the core's to follow: down
+    page shows. The device's network hint is the core's to follow: down
     lets go of the socket and holds a start until up, which ends every wait on the reconnect clock at
     once; a page that started offline says so before the session may dial. A download ends by its
     answer or the core's cancel, never by its length, and an upload is never aborted, its answer
     settling it whichever client runs then; a POST to a local upload URL is answered by the runner as
     the deployment would.
-  from: [sync/status.Derived, sync/driver.Early, files/upload.Answer, principles.Events]
+  from: [sync/driver.Early, files/upload.Answer, principles.Events]
 
 Identity:
   rule: >-

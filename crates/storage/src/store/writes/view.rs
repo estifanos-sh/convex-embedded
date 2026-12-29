@@ -166,7 +166,7 @@ impl Writes<'_> {
         Ok((owner, self.store.driver.commits()?))
     }
 
-    /// docs/spec/sync/status.yaml, Inflight
+    /// docs/spec/patterns.yaml, Readable
     pub fn inflight(self) -> Result<Queued, StorageError> {
         self.store.read(|txn| txn.writes().inflight())
     }

@@ -55,7 +55,7 @@ Rules:
 
 - `server/read.ts`, `reader.ts`, `scan.ts`, `files.ts`, `abreast.ts`, `pull.ts`, `query.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
-- `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`.
+- `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`.
 - `server/replay.ts`, `batch.ts`, `write.ts`, `writer.ts`, `component/writes.ts`, `component/push.ts`,
   `component/fieldwrite.ts`, `component/inquiry.ts`, `inserts.ts` and `component/protocol.ts`: `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (Seated), `docs/spec/mutations/admission.yaml`,
   `docs/spec/fields/base.yaml`.

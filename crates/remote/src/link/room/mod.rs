@@ -92,7 +92,7 @@ pub enum Out {
 }
 
 impl Out {
-    // docs/spec/errors/codes.yaml, PeerRefused
+    // docs/spec/patterns.yaml, Contained
     #[must_use]
     pub const fn refusal(&self) -> Option<&'static str> {
         match self {

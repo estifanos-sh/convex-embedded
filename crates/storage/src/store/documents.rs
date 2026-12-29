@@ -67,7 +67,6 @@ pub(super) struct TableRuntime {
     pub(super) layout: Layout,
     pub(super) walk: Option<Arc<Walk>>,
     pub(super) validator: Option<value::Validator>,
-    /// docs/spec/fields/disclosure.yaml, Accessors
     pub(super) members: Vec<Option<value::Validator>>,
     pub(super) kinds: Vec<Kind>,
 }

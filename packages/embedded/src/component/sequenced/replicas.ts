@@ -27,6 +27,7 @@ import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
 import { hostedError } from "../../lib/error";
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
+import type { Subject } from "../../../../../docs/spec/patterns.yaml";
 import type {
   Asked,
   Clock,
@@ -39,7 +40,6 @@ import type { Oversized } from "../../../../../docs/spec/mutations/settlement.ya
 import type {
   Admission as AdmissionLaw,
   Bound,
-  Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Moved, Status } from "../../../../../docs/spec/sync/peers.yaml";
@@ -67,7 +67,7 @@ export interface Claimed {
 /** {@link Retired} */
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
-/** {@link AdmissionLaw}, {@link WriterLaw} */
+/** {@link AdmissionLaw}, {@link Subject} */
 type Filed = Pick<Doc<"admissions">, "root" | "identity" | "session" | "readyThrough" | "ended">;
 
 export class Replicas {

@@ -75,7 +75,7 @@ failure: that call fails with its boundary's code, writes nothing, and the insta
 host's argument or a run's or a commit's document answers `EMBEDDED_INVALID_ARGUMENT`
 (errors/codes.yaml, Argument); a frame or row the deployment sent fails replication
 `EMBEDDED_REPLICATION` (sync/link.yaml, Failed); a peer's frame is refused at its link
-`EMBEDDED_PEER_REFUSED` (errors/codes.yaml, PeerRefused). Every external byte enters the store
+`EMBEDDED_PEER_REFUSED` (patterns.yaml, Contained). Every external byte enters the store
 only after the same codec and structure check its readers enforce, at the door it enters by
 (deployment, peer); a stored structure that then fails a check is the store's own damage
 (Corrupt). The outbox's own frames keep their handling (storage/outbox.md, Damaged).
@@ -129,18 +129,6 @@ with the `ended` effect.
 
 A panic in a store job ends it the same way: that call answers `EMBEDDED_INVARIANT` naming the
 panic, and nothing waits on the dead job.
-
-## Unwind
-
-Native artifacts unwind: the host library's core, the Node and Bun addon's among them
-(runtime/addon.yaml, Hosted), catches a job's panic (`EmbeddedStore::step`) and serves on, and
-one in the replication client ends it alone (`Driver::panicked`). A panic anywhere else in
-the core is caught where the host entered it: the host library's pass fails its store
-(runtime/host.yaml, Failed): its effects report `EMBEDDED_INVARIANT`, and every later call and
-its close answer it until the store is opened again, as a trap abandons the browser module. A
-Bonjour callback's panic is caught at its C boundary and raised again in the host library's pass
-once the callback returned, which fails its store; a resolve thread's panic answers its lookup
-failed, as a host it cannot find does. No panic ends the host's process.
 
 ## Trap
 

@@ -134,7 +134,7 @@ Identified:
     unauthenticated one when it names none), the user identity and its Convex Auth user, and the
     deployment's metadata (`name`, a `region` of text or null, `class`), which the store adopts.
     Until a read accepts the session's identity the seed answers wait held, a push's and an
-    upload's answer filed as it comes (sync/auth/switch.yaml, Paused, PartitionedLane), and after an answer that does
+    upload's answer filed as it comes (sync/auth/switch.yaml, Paused; patterns.yaml, Subject), and after an answer that does
     not accept no push or upload goes, a push's answer is dropped and an upload's waits held. An untyped refusal of the read's shape is
     the deployment's `embedded:pull` of another release (sync/replication.yaml, Mismatch), any
     other untyped failure is tried again, and the session names this build's contract once, in the
@@ -148,8 +148,8 @@ Identified:
       sync/replication.Unaccepted,
       sync/contracts.Said,
       sync/auth/switch.Paused,
-      sync/auth/switch.PartitionedLane,
       sync/auth/partitions.Principal,
+      patterns.Subject,
     ]
 
 Resets:
@@ -245,14 +245,7 @@ Watched:
     newest push the deployment answered waits until the results reach that push. Each page's
     currency (unread since it opened, read at a deployment time and behind, or current) is
     counted, so the deployment time every held page has answered at or after is a lookup.
-  from:
-    [
-      sync/pages.Watch,
-      sync/pages.Applied,
-      sync/pages.Quiet,
-      queries/watches.Settled,
-      principles.Cost,
-    ]
+  from: [sync/pages.Watch, sync/pages.Applied, queries/watches.Settled, principles.Cost]
 
 Staged:
   rule: >-
@@ -266,18 +259,6 @@ Staged:
     query's page has landed again. A page's rows are authoritative as of the snapshot it was read
     at, so a settlement committed later wins in the store.
   from: [sync/pages.Untaken, sync/pages.Echo, storage/durability.Savepoint, principles.NoLoss]
-
-Released:
-  rule: >-
-    The rows applied settlements wrote that no held query lists, and that this device did not
-    insert, leave the device in one release,
-    once every held page has landed an answer read at or after the deployment time the latest
-    results were read at, with nothing to land, open or take up; the records answered retracted
-    beside them leave their fields' views in that turn. The host's mutations whose commits the
-    device reads are answered after the tick that landed their rows and once no held field trails
-    the row a page showed; with no scope written, or the pages stopped by a mismatch, the
-    transition decides.
-  from: [sync/pages.Applied, sync/pages.Quiet, sync/hosted.Resolved, fields/log.Prepared]
 
 Batched:
   rule: >-
@@ -376,7 +357,7 @@ Uploaded:
     reconnect clock. A POST's answer settles in the partition its claim was taken in, whichever
     driver takes it, and the deployment refuses an upload only as `EMBEDDED_INVALID_ARGUMENT` and a
     bound file only as `EMBEDDED_REJECTED`.
-  from: [files/upload.Reserve, files/upload.Bind, files/upload.Orphan, files/upload.Answer, Retried]
+  from: [files/upload.Reserve, files/upload.Bind, files/upload.Answer, Retried]
 
 Owed:
   rule: >-

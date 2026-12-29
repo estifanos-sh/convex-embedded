@@ -119,7 +119,7 @@ impl Open {
             .is_some_and(|handlers| handlers.local(name))
     }
 
-    /// docs/spec/sync/pages.yaml, Watch, Closed
+    /// docs/spec/sync/pages.yaml, Watch; docs/spec/patterns.yaml, Held
     fn command(&mut self, command: Option<remote::Command>) {
         if let (Some(command), ClientState::Active(client)) = (command, &mut self.client) {
             client.command(command);

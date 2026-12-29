@@ -54,7 +54,7 @@ import type { Emitted, Paused } from "../../../../docs/spec/sync/status.yaml";
 import type { Admitted } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
-import type { Answered } from "../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Subject } from "../../../../docs/spec/patterns.yaml";
 import type {
   Audiences,
   Call,
@@ -308,7 +308,7 @@ export interface WatchSurface {
   commit(change: WatchChange): Promise<number>;
 }
 
-/** {@link Call} {@link Drained} {@link Answered} */
+/** {@link Call} {@link Drained} {@link Subject} */
 export interface CallSurface {
   /** {@link Device} {@link Taken} */
   call(

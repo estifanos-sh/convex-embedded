@@ -7,7 +7,6 @@ import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/typ
 import type { RemoteInit, WorkerFrame } from "./protocol";
 import type { PrimedDialer } from "./dialer";
 import type { Primed, Worker } from "./runtime";
-import type { Derived } from "../../../../docs/spec/sync/status.yaml";
 import type { Dialed, Relayed, Uploaded } from "../../../../docs/spec/runtime/client.yaml";
 import type { Term } from "../../../../docs/spec/runtime/tabs.yaml";
 
@@ -25,7 +24,7 @@ interface Attempt {
   readonly reject: (error: Error) => void;
 }
 
-/** {@link Dialed} {@link Derived} */
+/** {@link Dialed} */
 export class WorkerRemote {
   socket: RemoteSocketState = { kind: "idle" };
   /** {@link Relayed} */

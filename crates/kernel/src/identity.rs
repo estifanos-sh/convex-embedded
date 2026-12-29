@@ -426,7 +426,7 @@ impl Identity {
         }
     }
 
-    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
+    /// docs/spec/patterns.yaml, Subject; docs/spec/sync/reset.md, Carried
     pub(crate) fn stood(&self, provider: u32) -> bool {
         self.providers
             .get(&provider)

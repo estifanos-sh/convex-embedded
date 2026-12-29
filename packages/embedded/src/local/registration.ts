@@ -3,7 +3,7 @@ import type { GenericValidator, PropertyValidators } from "convex/values";
 import { record } from "../lib/record";
 import { Reference } from "../lib/reference";
 import type { FunctionVisibility } from "../client/functions";
-import type { Device, Placed, Stamped } from "../../../../docs/spec/runtime/local.yaml";
+import type { Device, Stamped } from "../../../../docs/spec/runtime/local.yaml";
 
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
 export const LOCAL_FUNCTION_PREFIX = "local/";
@@ -29,7 +29,6 @@ export interface LocalRegistration<
   readonly [Reference.NAME]: string | undefined;
 }
 
-/** {@link Placed} */
 export class Registration {
   static decode(value: unknown): LocalRegistration | undefined {
     const candidate = record(value);
