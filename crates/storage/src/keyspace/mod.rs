@@ -11,6 +11,7 @@ pub(crate) mod fields;
 pub(crate) mod fronts;
 pub(crate) mod held;
 pub(crate) mod hosted;
+pub(crate) mod items;
 pub(crate) mod kept;
 pub(crate) mod key;
 pub(crate) mod keyrings;

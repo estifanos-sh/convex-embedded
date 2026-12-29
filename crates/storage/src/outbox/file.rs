@@ -6,7 +6,6 @@ use super::frame::Frame;
 use super::io;
 use super::oversized;
 use super::probe;
-use super::record::Kept;
 use super::record::Plain;
 use super::record::RECORD;
 use super::record::Spot;
@@ -40,9 +39,10 @@ pub(super) const PIECE: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub enum Place {
     Calls(u64),
-    Kept(u8),
-    /// docs/spec/storage/outbox.md, Damaged
-    Carried(u8),
+    /// docs/spec/storage/outbox.md, Keep
+    Keep,
+    /// docs/spec/storage/outbox.md, Keep
+    Trailer,
 }
 
 /// docs/spec/storage/outbox.md, Frame
@@ -55,17 +55,13 @@ pub struct Seal {
 
 impl Seal {
     pub fn data(&self, at: u64) -> Data {
-        self.placed(self.place, at)
-    }
-
-    fn placed(&self, place: Place, at: u64) -> Data {
         let at = at.to_be_bytes();
-        match place {
+        match self.place {
             Place::Calls(epoch) => {
                 Data::new(Kind::Outbox, &self.id, &[&[1], &epoch.to_be_bytes(), &at])
             }
-            Place::Kept(file) => Data::new(Kind::Outbox, &self.id, &[&[2, file], &at]),
-            Place::Carried(file) => Data::new(Kind::Outbox, &self.id, &[&[3, file], &at]),
+            Place::Keep => Data::new(Kind::Outbox, &self.id, &[&[2], &at]),
+            Place::Trailer => Data::new(Kind::Outbox, &self.id, &[&[3], &at]),
         }
     }
 }
@@ -381,10 +377,6 @@ impl Reader {
         }))
     }
 
-    pub(super) fn end_run(&mut self) {
-        self.seek(self.limit, self.limit);
-    }
-
     pub(super) fn pass(&mut self) -> Result<bool, StorageError> {
         let Some(total) = self.head()? else {
             return Ok(false);
@@ -616,59 +608,6 @@ impl<'f> Writer<'f> {
         Ok((at, (AROUND + size) as u64))
     }
 
-    /// docs/spec/storage/outbox.md, Damaged
-    pub(super) fn carried(
-        &mut self,
-        file: u8,
-        source: &dyn lsm::File,
-        at: u64,
-        length: usize,
-        piece: &mut Vec<u8>,
-    ) -> Result<Result<(), StorageError>, StorageError> {
-        let size = u32::try_from(length).map_err(|_| oversized())?;
-        let start = self.end();
-        let Self {
-            pieces, sealing, ..
-        } = self;
-        let cipher = sealing.cipher.as_ref();
-        let nonce = cipher.nonce();
-        let mut head = [0; HEAD];
-        head[..4].copy_from_slice(&size.to_be_bytes());
-        head[4..].copy_from_slice(&nonce);
-        pieces.push(&head).map_err(io)?;
-        let mut stream = cipher.stream(&sealing.placed(Place::Carried(file), start), &nonce);
-        let mut done = 0;
-        while done < length {
-            piece.resize((length - done).min(PIECE), 0);
-            let read = match source.read(at + done as u64, piece) {
-                Ok(read) => read,
-                Err(error) => return Ok(Err(io(error))),
-            };
-            piece[read..].fill(0);
-            pieces
-                .seal(piece, &mut stream, cipher, &mut None)
-                .map_err(io)?;
-            done += piece.len();
-        }
-        pieces.push(&stream.finish()).map_err(io).map(Ok)
-    }
-
-    /// docs/spec/storage/outbox.md, Shelved
-    pub(super) fn rewind(&mut self, at: u64) {
-        self.pieces.buffer.clear();
-        self.pieces.at = at;
-    }
-
-    pub(super) fn write(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
-        self.flush()?;
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        self.pieces.file.write(self.pieces.at, bytes).map_err(io)?;
-        self.pieces.at += bytes.len() as u64;
-        Ok(())
-    }
-
     pub(super) fn flush(&mut self) -> Result<(), StorageError> {
         self.pieces.flush().map_err(io)
     }
@@ -816,7 +755,5 @@ pub(super) enum Taken<'a> {
     Bound(&'a str, &'a [(String, String)]),
     Store([u8; 16]),
     Batch(u64),
-    Item(&'a [u8]),
-    Kept(&'a Kept),
     Cut(&'a str),
 }

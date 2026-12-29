@@ -23,11 +23,9 @@ compile time, so a codec change moves the identity and `--check` refuses a stale
 A store of another layout or another key (storage/cipher.md, Foreign), bytes holding no store, or
 bytes a tag refuses (storage/end.md, Corrupt), a manifest, contract or generation the
 store lacks, or a record no codec decodes,
-is emptied at open; its outbox carries every
-unsent write (storage/outbox.md) and each local-table row, `rejected` revision and ended job its
-commits kept,
-and nothing else survives: a local file, a waiting upload and a pair of ids are kept only from a
-store this build reads (storage/outbox.md, Kept). A store whose outbox is of another format is
+is kept as far as it reads and emptied at open (storage/outbox.md, Keep): its outbox carries every
+unsent write (storage/outbox.md) and its items each local-table row, `rejected` revision, ended job
+and pair of ids its commits kept (storage/outbox.md, Kept), and nothing else survives. A store whose outbox is of another format is
 emptied too, its outbox with it, so before 1.0 nothing of it survives (storage/outbox.md, Frozen).
 
 ## Beside
@@ -47,8 +45,8 @@ sync access handle for each, well under the about 250 WebKit grants.
 
 ## Outbox
 
-`outbox`: The outbox's four files, each `path-<suffix>`, outside the pool so nothing the engine
-writes reaches them: the two files of calls, then the two kept files (storage/outbox.md, Files).
+`outbox`: The outbox's three files, each `path-<suffix>`, outside the pool so nothing the engine
+writes reaches them: the two files of calls, then the keep file (storage/outbox.md, Files, Keep).
 Frozen from 1.0 (storage/outbox.md, Frozen).
 
 ## Changed
@@ -287,10 +285,18 @@ whether a call naming it sealed was answered, the draw its frames went under, th
 ## Restores
 
 What each partition owes a restore (docs/spec/storage/outbox.md, Restored): `[Restores][identity]`
-→ empty while it owes one, and `[Restores][identity][table][id]` → empty for each row deleted since,
-which the restore writes no more. A write of the row drops its key; the restore's end and a clear
-drop the partition's keys. `[Restores]` alone → empty once a restore left a row its local table's
+→ empty while it owes one, which the restore's end drops and a clear writes. `[Restores]` alone → empty once a restore left a row its local table's
 validator refused, which a commit owing a restore drops.
+
+## Items
+
+`[Items][partition][table][row]` → one kept item (docs/spec/storage/outbox.md, Kept). `Items` lies
+outside every generation, and its number and the item codec are frozen with the outbox; its key is
+never read back for meaning, the item carrying its partition, table and row, so a keep copies values
+alone and a take derives each key again. `[Bootstrap]["took"]` → the keep file's id (16 bytes), the
+taking build's physical layout (32 bytes), the place in the file (`u64`) and the file's `sends` and
+`lift` counts (`u32`s), big-endian (outbox.md, Keep). A store whose only bootstrap key is `took`
+reads as empty.
 
 ## Revisions
 

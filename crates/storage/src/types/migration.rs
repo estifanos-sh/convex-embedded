@@ -154,6 +154,15 @@ impl StoreContract {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Keep
+    pub(crate) fn current_layout() -> [u8; 32] {
+        let layout = &*LAYOUT;
+        let manifest = [&layout.bootstrap, &layout.generation, &layout.origin_writer]
+            .map(String::as_str)
+            .concat();
+        value::Domain::LAYOUT.hash(manifest.as_bytes())
+    }
+
     #[must_use]
     pub(crate) fn has_exact_current_layout(&self) -> bool {
         let layout = &*LAYOUT;

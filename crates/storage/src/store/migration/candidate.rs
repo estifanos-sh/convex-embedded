@@ -300,8 +300,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         // docs/spec/storage/outbox.md, Restored
         self.driver.fence(false)?;
-        self.driver
-            .outbox_keep(&mut crate::outbox::Outbox::compact_held)?;
         // docs/spec/storage/outbox.md, Restored
         let refused = self.driver.keys(&mut |keys| keys.restore_refuses())?;
         let due = {

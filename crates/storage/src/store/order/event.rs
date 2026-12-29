@@ -246,10 +246,15 @@ impl<'e, 't> Event<'e, 't> {
         if frames.is_empty() {
             return Ok(());
         }
-        let mut items = crate::outbox::ItemRecord::new(&self.txn.identity_key.read());
-        items.pushed(mutation_id, &frames);
+        let identity = self.txn.identity_key.read();
+        let mut item = crate::outbox::ItemRecord::new(&identity);
+        item.pushed(mutation_id, &frames);
+        let mut item = item.finish();
         self.txn.queued_framed_put(mutation_id.as_bytes(), frames)?;
-        self.txn.driver.outbox_items(items)
+        self.txn.driver.keys(&mut |keys| {
+            let item = std::mem::take(&mut item);
+            keys.item_write(&identity, (crate::outbox::PUSHES, mutation_id), item)
+        })
     }
 }
 

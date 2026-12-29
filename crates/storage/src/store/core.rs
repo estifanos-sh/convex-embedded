@@ -9,8 +9,10 @@ use super::{
 };
 use crate::driver::{End, Life};
 use crate::keyspace::bootstrap::Layout;
+use crate::keyspace::bootstrap::{TOOK_KEY, Took};
 use crate::keyspace::marks::Mark;
 use crate::keyspace::table::Table;
+use crate::outbox::{Keep, KeepFile, KeptItem};
 use crate::types::IdentityState;
 
 /// docs/spec/storage/end.md, Corrupt
@@ -104,7 +106,7 @@ impl EmbeddedStore {
     /// docs/spec/storage/outbox.md, Recovery
     #[must_use]
     pub const fn emptied(&self) -> bool {
-        self.emptied.is_some()
+        self.emptied
     }
 
     #[cfg(feature = "counters")]
@@ -113,6 +115,7 @@ impl EmbeddedStore {
         Driver::open(path, &lsm::Key::new(key, seed)).err()
     }
 
+    /// docs/spec/storage/outbox.md, Keep (`lean/Embedded/Keep.lean`, `opens`)
     fn opened(
         path: &str,
         selector_key: &str,
@@ -132,23 +135,13 @@ impl EmbeddedStore {
                 "the store was found corrupt again after an open emptied it".to_owned(),
             ));
         }
-        let empty = empty || found == Found::Corrupt;
-        let mut emptied = None;
-        if empty {
-            let _guard = operation_lock.lock();
-            let carried = Driver::open(path, &lsm::Key::new(key, value::Entropy::new(seed).read()))
-                .map_or_default(|driver| Self::counted(&driver));
-            Driver::wipe(path)?;
-            emptied = Some(carried);
-        }
-        let mut salts = value::Entropy::new(seed);
-        loop {
+        let memory = path.starts_with(":memory:");
+        let asked = empty || found == Found::Corrupt;
+        // A memory store is new at every open, so there is nothing of it to keep.
+        let mut empty = asked && !memory;
+        let build = |driver: Driver| {
             let mut entropy = value::Entropy::new(seed);
-            let opened = {
-                let _guard = operation_lock.lock();
-                Driver::open(path, &lsm::Key::new(key, salts.read()))
-            };
-            let store = opened.map(|driver| Self {
+            Self {
                 lease: Guarded::new(entropy.uuid()),
                 session: Guarded::new((entropy.uuid(), 0)),
                 rowed: Guarded::new(None),
@@ -160,7 +153,7 @@ impl EmbeddedStore {
                 commit_seq: Guarded::new(None),
                 path_key: path_key.clone(),
                 operation_lock: Arc::clone(&operation_lock),
-                emptied,
+                emptied: false,
                 #[cfg(not(target_arch = "wasm32"))]
                 owner_lease: Guarded::new(owner_lease.clone()),
                 tables: Guarded::new(Tables::default()),
@@ -177,33 +170,61 @@ impl EmbeddedStore {
                 writers: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
-            });
-            let (error, carried) = match store {
-                Ok(store) => match store.admitted(selector_key) {
-                    Ok(()) => return Ok(store),
-                    Err(error) => (error, Self::counted(&store.driver)),
-                },
-                Err(error) => (error, Sent::default()),
-            };
-            if emptied.is_some() || !unreadable(&error) {
-                return Err(error);
             }
-            let _guard = operation_lock.lock();
-            Driver::wipe(path)?;
-            emptied = Some(carried);
+        };
+        let mut salts = value::Entropy::new(seed);
+        let mut deleted = false;
+        loop {
+            let (file, keep, opened) = {
+                let _guard = operation_lock.lock();
+                let file = Driver::kept(path, &lsm::Key::new(key, salts.read()))?;
+                let keep = file.read()?;
+                let opened = Driver::open(path, &lsm::Key::new(key, salts.read()));
+                (file, keep, opened)
+            };
+            let served = opened.map(&build).and_then(|store| {
+                store.admitted(selector_key)?;
+                Ok(store)
+            });
+            let served = match served {
+                Err(error) if memory || deleted || !unreadable(&error) => return Err(error),
+                served => served,
+            };
+            let place = match (&keep, &served) {
+                (Keep::Whole { from, .. }, Ok(store)) => store.lock().taker(*from)?,
+                _ => None,
+            };
+            // A whole file is an emptying under way, which answers one asked for.
+            empty &= !matches!(keep, Keep::Whole { .. });
+            match (keep, served, place) {
+                (Keep::Whole { from, end, sent }, Ok(store), Some(at)) if at < end => {
+                    store.lock().take(&file, (from, end, sent), at)?;
+                }
+                (Keep::Whole { .. }, Ok(store), Some(_)) => {
+                    store.driver.fence(false)?;
+                    file.delete()?;
+                }
+                (Keep::Whole { .. }, served, _) => {
+                    drop(served);
+                    let _guard = operation_lock.lock();
+                    Driver::wipe(path)?;
+                    deleted = true;
+                }
+                (keep, Ok(mut store), _) if !empty => {
+                    if matches!(keep, Keep::Begun) {
+                        file.delete()?;
+                    }
+                    let took = store.lock().took()?;
+                    store.emptied = took.is_some() || (asked && memory);
+                    return Ok(store);
+                }
+                (_, served, _) => {
+                    drop(served);
+                    let _guard = operation_lock.lock();
+                    Driver::keep(path, &lsm::Key::new(key, salts.read()))?;
+                }
+            }
         }
-    }
-
-    /// docs/spec/storage/durability.md, Marker
-    fn counted(driver: &Driver) -> Sent {
-        driver
-            .keys(&mut |keys| {
-                Ok(Sent {
-                    sends: keys.sends().unwrap_or(0),
-                    lift: keys.lift().unwrap_or(0),
-                })
-            })
-            .unwrap_or_default()
     }
 
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
@@ -280,7 +301,7 @@ impl EmbeddedStore {
         self.release();
         drop(txn);
         if end == Some(End::Corrupt) {
-            *self.operation_lock.lock() = if self.emptied.is_some() {
+            *self.operation_lock.lock() = if self.emptied {
                 Found::Refused
             } else {
                 Found::Corrupt
@@ -553,6 +574,52 @@ impl EmbeddedStore {
 }
 
 impl Txn<'_> {
+    fn took(&self) -> Result<Option<Took>, StorageError> {
+        self.driver.keys(&mut |keys| keys.took())
+    }
+
+    /// Where the store takes the whole file kept from `from` next, 0 for one nothing laid out,
+    /// which takes it from the start (docs/spec/storage/outbox.md, Keep).
+    fn taker(&self, from: [u8; 16]) -> Result<Option<u64>, StorageError> {
+        Ok(match self.took()? {
+            Some(took) => (took.file == from && took.layout == StoreContract::current_layout())
+                .then_some(took.place),
+            None => (self.store().layout()? == Layout::Empty).then_some(0),
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Keep
+    fn take(
+        &self,
+        file: &KeepFile,
+        (from, end, sent): ([u8; 16], u64, Sent),
+        at: u64,
+    ) -> Result<(), StorageError> {
+        let (mut items, place) = file.piece(from, (at.max(KeepFile::FIRST), end))?;
+        self.driver.begin_setup()?;
+        let taken = self.driver.keys(&mut |keys| {
+            for item in std::mem::take(&mut items) {
+                let (identity, table, id) = KeptItem::key(&item)?;
+                keys.item_write(&identity, (&table, &id), item)?;
+            }
+            let took = Took {
+                file: from,
+                layout: StoreContract::current_layout(),
+                place,
+                sent,
+            };
+            keys.bootstrap_write(TOOK_KEY, &took.encode());
+            Ok(())
+        });
+        match taken {
+            Ok(()) => self.commit_transaction(),
+            Err(error) => {
+                let rolled = self.rollback();
+                Err(error.with_rollback(rolled))
+            }
+        }
+    }
+
     fn validate_layout(&self) -> Result<(), StorageError> {
         let layout = self.store().layout()?;
         if layout == Layout::Empty {
@@ -610,9 +677,6 @@ impl Txn<'_> {
         schema_signature: &str,
         schema_manifest: &[u8],
     ) -> Result<(), StorageError> {
-        // docs/spec/storage/outbox.md, Restored
-        self.driver
-            .outbox_keep(&mut crate::outbox::Outbox::compact_held)?;
         let previous_generation = self.driver.generation();
         self.driver.begin_setup()?;
         let written = (|| -> Result<(), StorageError> {
@@ -634,7 +698,11 @@ impl Txn<'_> {
             let contract = StoreContract::for_schema(schema).encode();
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
             // docs/spec/storage/durability.md, Marker
-            if let Some(Sent { sends, lift }) = self.store().emptied {
+            if let Some(Took {
+                sent: Sent { sends, lift },
+                ..
+            }) = self.took()?
+            {
                 let lift = lift.saturating_add(2);
                 for (key, number) in [
                     (crate::keyspace::bootstrap::SENT_KEY, sends),
@@ -649,6 +717,7 @@ impl Txn<'_> {
                         &crate::keyspace::bootstrap::number(i64::from(number)),
                     )?;
                 }
+                self.bootstrap_delete(TOOK_KEY)?;
             }
             self.restores_owe()
         })();

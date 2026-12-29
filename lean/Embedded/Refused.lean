@@ -10,8 +10,7 @@ records that a restore refused a row, one fact for every partition, and a valida
 restore only while it stands. A change that owes one drops the fact, every partition restoring
 again and recording it anew.
 
-`Step.declare` of `Shelf.lean` requires a restore owed wherever the new schema takes a row the one
-before refused; `no_row_missed` is that obligation for a change that owes none.
+`no_row_missed` is the obligation of a change that owes none.
 -/
 
 namespace Embedded.Refused

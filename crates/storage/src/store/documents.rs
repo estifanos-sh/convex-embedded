@@ -36,7 +36,6 @@ pub(super) enum Carry<'b> {
     Row(f64, &'b [u8]),
     Gone,
     Rejected(f64, &'b [u8]),
-    Retracted,
     /// docs/spec/mutations/scheduler.yaml, Ended
     Job(Vec<u8>),
 }
@@ -877,7 +876,7 @@ impl Txn<'_> {
             if delete.table == REVISIONS {
                 // docs/spec/mutations/revisions.yaml, Refused
                 if !asks && self.alone_held(&delete.id)? {
-                    items.insert(("", &delete.id), Carry::Retracted);
+                    items.insert(("", &delete.id), Carry::Gone);
                 }
             } else if self.store().def(&delete.table)?.placement == TablePlacement::Device {
                 items.insert((&delete.table, &delete.id), Carry::Gone);
@@ -898,7 +897,7 @@ impl Txn<'_> {
         });
         let carry = match &held {
             Some((created, fields)) => Carry::Rejected(*created, fields),
-            None => Carry::Retracted,
+            None => Carry::Gone,
         };
         self.items_lay(&BTreeMap::from([(("", id), carry)]))
     }
@@ -911,7 +910,7 @@ impl Txn<'_> {
         ))
     }
 
-    /// docs/spec/storage/outbox.md, Kept, Restored
+    /// docs/spec/storage/outbox.md, Kept
     pub(super) fn items_lay(
         &self,
         items: &BTreeMap<(&str, &str), Carry<'_>>,
@@ -920,28 +919,21 @@ impl Txn<'_> {
             return Ok(());
         }
         let identity = self.identity_key.read();
-        // docs/spec/storage/outbox.md, Restored
         self.driver.keys(&mut |keys| {
-            if !keys.restore_owes(&identity)? {
-                return Ok(());
-            }
-            for ((table, id), carry) in items {
-                let table = if table.is_empty() { REVISIONS } else { table };
-                let gone = matches!(carry, Carry::Gone | Carry::Retracted);
-                keys.restore_skip(&identity, (table, id), gone)?;
+            for (&key @ (table, id), carry) in items {
+                let mut record = ItemRecord::new(&identity);
+                match carry {
+                    Carry::Row(created, fields) => record.row(table, id, *created, fields),
+                    Carry::Rejected(created, fields) => record.rejected(id, *created, fields),
+                    Carry::Job(fields) => record.job(id, fields),
+                    Carry::Gone => {
+                        keys.item_delete(&identity, key)?;
+                        continue;
+                    }
+                }
+                keys.item_write(&identity, key, record.finish())?;
             }
             Ok(())
-        })?;
-        let mut record = ItemRecord::new(&identity);
-        for (&(table, id), carry) in items {
-            match carry {
-                Carry::Row(created, fields) => record.row(table, id, *created, fields),
-                Carry::Gone => record.gone(table, id),
-                Carry::Rejected(created, fields) => record.rejected(id, *created, fields),
-                Carry::Retracted => record.retracted(id),
-                Carry::Job(fields) => record.job(id, fields),
-            }
-        }
-        self.driver.outbox_items(record)
+        })
     }
 }

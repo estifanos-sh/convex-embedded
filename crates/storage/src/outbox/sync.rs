@@ -1,23 +1,16 @@
 //! docs/spec/storage/outbox.md, Order, Synced
 
-use super::Behind;
-use super::Copied;
 use super::Durability;
 use super::Handoff;
 use super::Other;
 use super::Outbox;
 use super::Reach;
-use super::Shelf;
-use super::Stash;
 use super::Survived;
 use super::Unsure;
 use super::compact::Compaction;
 use super::file::Place;
 use super::file::Seal;
-use super::frame::Frame;
 use super::indeterminate;
-use super::item::ItemRecord;
-use super::record::Kept;
 use crate::error::StorageError;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -142,55 +135,6 @@ impl Outbox {
         }
     }
 
-    pub(super) fn shelf(&self, file: usize) -> Seal {
-        self.sealing(Place::Kept(Self::kept(file)))
-    }
-
-    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
-    pub(super) fn renaming(&mut self, frames: &[Frame]) -> Option<Kept> {
-        let mut kept = None;
-        for frame in frames {
-            if let Frame::Cleared(identity) = frame {
-                kept.get_or_insert_with(|| self.kept_now().clone())
-                    .runs
-                    .retain(|run| run.identity != *identity);
-            }
-        }
-        if kept.is_some() {
-            self.abandon();
-        }
-        kept.or_else(|| self.naming.clone())
-    }
-
-    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
-    pub(crate) fn clear(&mut self, identity: &str) -> Result<Vec<Frame>, StorageError> {
-        let mut frames = Vec::with_capacity(2);
-        if self.index.itemed > 0 {
-            let mut record = ItemRecord::new(identity);
-            let mut held = false;
-            for (_, table, id) in (self.rows()?.items.keys()).filter(|(of, ..)| of == identity) {
-                held = true;
-                if table.is_empty() {
-                    record.retracted(id);
-                } else {
-                    record.gone(table, id);
-                }
-            }
-            if held {
-                frames.push(self.pack_items(record)?);
-            }
-        }
-        if self
-            .kept_now()
-            .runs
-            .iter()
-            .any(|run| run.identity == identity)
-        {
-            frames.push(Frame::Cleared(identity.to_owned()));
-        }
-        Ok(frames)
-    }
-
     /// docs/spec/storage/outbox.md, Order, Compact
     pub fn sync(&mut self) -> Result<(), StorageError> {
         if self.durability.owes() {
@@ -200,50 +144,20 @@ impl Outbox {
             }
             (self.started, self.synced) = (self.end, self.end);
         }
-        self.fenced();
+        self.durability = Durability::Synced;
         self.empty(|file| file.sync());
-        if let Stash::Ended { .. } = self.stash {
-            self.stash = Stash::Idle;
-        }
         Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Key
     fn empty(&mut self, durable: fn(&dyn lsm::File) -> Result<(), lsm::Error>) {
-        for file in 0..self.retire.len() {
-            if self.emptying(file) && self.shelves[file].truncate(0).is_ok() {
-                self.retire[file] = Shelf::Live;
-                self.filled[file] = 0;
-            }
-        }
         if !self.other.earlier() || matches!(self.compaction, Compaction::Region(_)) {
             return;
         }
-        let file = 1 - self.current;
-        let calls = self.files[file].as_ref();
-        let emptied = calls
-            .truncate(0)
-            .and_then(|()| durable(calls))
-            .and_then(|()| {
-                self.shelves
-                    .iter()
-                    .zip(self.filled)
-                    .filter(|&(_, filled)| filled == 0)
-                    .try_for_each(|(shelf, _)| durable(shelf.as_ref()))
-            });
-        if emptied.is_ok() {
+        let calls = self.files[1 - self.current].as_ref();
+        if calls.truncate(0).and_then(|()| durable(calls)).is_ok() {
             self.other = Other::Plain;
-            self.behind = Behind::Gone;
         }
-    }
-
-    /// docs/spec/storage/outbox.md, Compact
-    fn emptying(&self, file: usize) -> bool {
-        self.retire[file] == Shelf::Retired && !self.behind.names(file)
-    }
-
-    pub(super) fn retiring(&self) -> bool {
-        self.emptying(0) || self.emptying(1)
     }
 
     /// docs/spec/storage/outbox.md, Order; docs/spec/storage/durability.md, Barrier
@@ -256,9 +170,8 @@ impl Outbox {
             self.started = self.end;
         }
         self.durability = self.durability.ordered();
-        self.copied = Copied::fenced(&self.index.kept);
-        if self.other.earlier() || self.retiring() {
-            written |= self.other.earlier();
+        if self.other.earlier() {
+            written = true;
             self.empty(|file| file.order());
         }
         Ok(written)
@@ -308,11 +221,6 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn owes(&self) -> bool {
-        self.durability.owes() || self.other.earlier() || self.retiring()
-    }
-
-    fn fenced(&mut self) {
-        self.durability = Durability::Synced;
-        self.copied = Copied::fenced(&self.index.kept);
+        self.durability.owes() || self.other.earlier()
     }
 }

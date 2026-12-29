@@ -20,10 +20,6 @@ pub(crate) fn resolve<'a>(names: &'a FxHashMap<String, String>, id: &'a str) -> 
 pub(super) static UNBOUND: FxHashMap<String, String> =
     FxHashMap::with_hasher(rustc_hash::FxBuildHasher);
 
-pub(crate) fn rename(value: &mut Value, names: &FxHashMap<String, String>) {
-    renamed(value, names);
-}
-
 pub(super) fn renamed(value: &mut Value, names: &FxHashMap<String, String>) -> bool {
     match value {
         Value::String(text) => renamed_id(text, names),

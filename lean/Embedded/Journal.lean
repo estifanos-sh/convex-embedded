@@ -18,7 +18,7 @@ Each op is one commit, so one frame: a power cut keeps it whole or not at all, a
 keeps is `Embedded.Outbox`'s. One partition, every call framing a room. `base` is the store's
 queued base, which a cut call's images are diffs against and which goes when the queue of pushes
 empties: a refusal from a store without it holds the outbox's arguments, its images not whole.
-Rot of a kept `pushed` item (`docs/spec/storage/outbox.md, Items`) is not stepped.
+Rot of a kept `pushed` item (`docs/spec/storage/outbox.md, Kept`) is not stepped.
 
 The kernel holds a commit and a client's resend while a carry is owed (`crates/kernel/src/step.rs`
 returns before it serves calls while reconciling). Rot is found by an open's scan, and an open owes

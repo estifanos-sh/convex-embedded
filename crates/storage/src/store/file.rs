@@ -9,23 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// docs/spec/fields/sealed.yaml, File
 pub const SEALED: &str = "application/octet-stream";
-/// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Stated
-pub(crate) const SEALED_URL: &str = "sealed";
-/// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Attached
-pub(crate) const UNNAMED_URL: &str = "unnamed";
-/// docs/spec/storage/outbox.md, Items; docs/spec/files/storage.yaml, Local
-pub(crate) const LOCAL_URL: &str = "local";
-
-/// docs/spec/storage/outbox.md, Items
-pub(crate) fn restored(url: Option<&str>) -> FileState {
-    let seal = match url {
-        Some(LOCAL_URL) => return FileState::Local,
-        Some(SEALED_URL) => FileSeal::Sealed,
-        _ => FileSeal::Plain,
-    };
-    FileState::Own { seal }
-}
-
 pub(super) fn storage_map(
     local_id: &str,
     mapping: IdMappingContent,

@@ -1,8 +1,6 @@
 //! docs/spec/storage/outbox.md, Current, Rewritten
 
-use super::Behind;
 use super::Carry;
-use super::Copied;
 use super::Durability;
 use super::FRAMES;
 use super::Handoff;
@@ -10,8 +8,6 @@ use super::Other;
 use super::Outbox;
 use super::Probe;
 use super::Reach;
-use super::Shelf;
-use super::Stash;
 use super::compact::Compaction;
 use super::compact::Pace;
 use super::compact::Reread;
@@ -38,16 +34,13 @@ use super::unreplayed;
 use crate::error::StorageError;
 use lsm::Cipher;
 use std::sync::Arc;
-use std::sync::Weak;
 
 impl Outbox {
     /// docs/spec/storage/outbox.md, Key
-    pub fn open(files: [Arc<dyn lsm::File>; 4], cipher: Arc<Cipher>) -> Result<Self, StorageError> {
-        let [first, second, kept, other] = files;
-        let files = probe::opening([first, second], &cipher).map(|file| {
+    pub fn open(files: [Arc<dyn lsm::File>; 2], cipher: Arc<Cipher>) -> Result<Self, StorageError> {
+        let files = probe::opening(files, &cipher).map(|file| {
             Arc::new(Sure::new(file, probe::Unreadable::default())) as Arc<dyn lsm::File>
         });
-        let shelves = [kept, other];
         let mut headers = Vec::with_capacity(2);
         let mut other = false;
         for (index, file) in files.iter().enumerate() {
@@ -63,12 +56,8 @@ impl Outbox {
         for (index, header, _) in &headers {
             epochs[*index] = Some(header.epoch);
         }
-        let filled = [
-            shelves[0].size().map_err(io)?,
-            shelves[1].size().map_err(io)?,
-        ];
         let floor = epochs[0].max(epochs[1]).unwrap_or(0);
-        let mut outbox = Self::new(files, shelves, cipher, filled, floor);
+        let mut outbox = Self::new(files, cipher, floor);
         for (index, header, holding) in headers {
             let size = outbox.files[index].size().map_err(io)?;
             outbox.id = header.id;
@@ -79,7 +68,6 @@ impl Outbox {
                 Scan::Damaged => continue,
             };
             let other = 1 - index;
-            outbox.behind = Behind::opened(epochs[other]);
             outbox.current = index;
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
@@ -89,11 +77,6 @@ impl Outbox {
             outbox.index = scanned.index;
             outbox.index.rows.hold();
             outbox.reopen(&header, holding, scanned.mark, scanned.last)?;
-            for (file, shelf) in outbox.retire.iter_mut().enumerate() {
-                if !outbox.index.kept.names(file) {
-                    *shelf = Shelf::Retired;
-                }
-            }
             outbox.other = outbox.beside(&header, epochs[other])?;
             return Ok(outbox);
         }
@@ -101,13 +84,12 @@ impl Outbox {
             return Err(outbox.reformat()?);
         }
         outbox.id = outbox.cipher.id();
-        outbox.behind = Behind::opened(epochs[1]);
         Ok(outbox)
     }
 
     /// docs/spec/storage/outbox.md, Frozen
     fn reformat(&self) -> Result<StorageError, StorageError> {
-        for file in self.files.iter().chain(&self.shelves) {
+        for file in &self.files {
             file.truncate(0).and_then(|()| file.sync()).map_err(io)?;
         }
         Ok(reformatted())
@@ -126,16 +108,9 @@ impl Outbox {
         })
     }
 
-    pub(super) fn new(
-        files: [Arc<dyn lsm::File>; 2],
-        shelves: [Arc<dyn lsm::File>; 2],
-        cipher: Arc<Cipher>,
-        filled: [u64; 2],
-        floor: u64,
-    ) -> Self {
+    pub(super) fn new(files: [Arc<dyn lsm::File>; 2], cipher: Arc<Cipher>, floor: u64) -> Self {
         Self {
             files,
-            shelves,
             cipher,
             id: [0; 16],
             current: 0,
@@ -143,18 +118,11 @@ impl Outbox {
             end: 0,
             held: 0,
             index: Index::default(),
-            filled,
-            stash: Stash::Idle,
-            naming: None,
-            retire: [Shelf::Live; 2],
-            behind: Behind::Gone,
             compaction: Compaction::Idle,
             durability: Durability::Unwritten,
             fencing: Handoff::Idle,
             started: 0,
             synced: 0,
-            copied: Copied::Both,
-            still: Weak::new(),
             carry: Carry::Idle,
             other: Other::Plain,
             floor,
@@ -283,7 +251,6 @@ impl Outbox {
     fn looked(&mut self, index: Index) {
         self.index.rows = index.rows;
         self.index.called = index.called;
-        self.index.listed = index.listed;
         self.index.dead = index.dead;
         self.index.calls = index.calls;
         self.index.store = index.store;

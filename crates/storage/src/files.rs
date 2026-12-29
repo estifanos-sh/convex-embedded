@@ -6,6 +6,6 @@ pub(crate) struct Files;
 impl Files {
     /// The engine's pool: the path itself and `POOL - 1` files `path-1`, `path-2`, … beside it.
     pub(crate) const POOL: usize = 48;
-    /// The outbox's files, each `path-<suffix>`: the two of calls, then the two kept.
-    pub(crate) const OUTBOX: [&str; 4] = ["outbox-0", "outbox-1", "outbox-kept-0", "outbox-kept-1"];
+    /// The outbox's files, each `path-<suffix>`: the two of calls, then the keep.
+    pub(crate) const OUTBOX: [&str; 3] = ["outbox-0", "outbox-1", "outbox-keep"];
 }

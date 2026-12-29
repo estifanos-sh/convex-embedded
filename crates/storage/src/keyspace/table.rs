@@ -78,16 +78,18 @@ pub(crate) enum Table {
     PendingByDoc = 146,
     Copies = 147,
     QueuedBases = 148,
+    Items = 149,
 }
 
 impl Table {
     /// docs/spec/storage/layout.md, Tables
-    pub(crate) const FROZEN: [Self; 5] = [
+    pub(crate) const FROZEN: [Self; 6] = [
         Self::Bootstrap,
         Self::Origin,
         Self::FileContents,
         Self::FileBodies,
         Self::FileHolds,
+        Self::Items,
     ];
 
     pub(crate) const GENERATION: [Self; 47] = [
@@ -214,8 +216,8 @@ impl Table {
         manifest
     }
 
-    const fn frozen(self) -> bool {
-        (self as u8) < Self::Meta as u8
+    fn frozen(self) -> bool {
+        Self::FROZEN.contains(&self)
     }
 }
 

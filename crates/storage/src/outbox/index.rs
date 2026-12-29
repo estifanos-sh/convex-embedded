@@ -7,8 +7,6 @@ use super::file::RESERVE;
 use super::file::Taken;
 use super::frame::Called;
 use super::frame::Frame;
-use super::item::Item;
-use super::record::Kept;
 use super::record::Plain;
 use super::record::RECORD;
 use super::record::Record;
@@ -62,10 +60,6 @@ pub struct Rows {
     /// docs/spec/storage/outbox.md, Base
     pub(super) keys: FxHashMap<Row, usize>,
     parts: FxHashMap<String, Part>,
-    /// docs/spec/storage/outbox.md, Kept
-    pub(super) items: FxHashMap<Row, Spot>,
-    /// docs/spec/storage/outbox.md, Kept
-    records: FxHashMap<(u64, usize), usize>,
     /// docs/spec/storage/outbox.md, Named, Parked
     pub(super) vacated: Option<(String, usize, (Stance, bool))>,
     /// docs/spec/storage/outbox.md, Compact
@@ -163,11 +157,6 @@ pub struct Index {
     pub(super) rows: Looked,
     /// docs/spec/storage/outbox.md, Renames
     pub(super) bound: FxHashMap<String, FxHashMap<String, String>>,
-    /// docs/spec/storage/outbox.md, Renames
-    pub(super) renamed: FxHashMap<String, Vec<String>>,
-    rewrites: u64,
-    pub kept: Kept,
-    pub(super) listed: u64,
     /// docs/spec/storage/outbox.md, Compact
     pub(super) called: u64,
     pub dead: u64,
@@ -184,8 +173,6 @@ pub struct Index {
     pub(super) rot: Option<u64>,
     /// docs/spec/storage/outbox.md, Rot; docs/spec/storage/end.md, Sync
     pub(super) passed: Vec<(u64, u64)>,
-    /// docs/spec/storage/outbox.md, Kept
-    pub(super) itemed: u64,
 }
 
 impl Index {
@@ -263,10 +250,6 @@ impl Index {
                 self.take_batch(sequence, spot);
                 Ok(())
             }
-            Record::Items(keys) => {
-                self.take_items(keys, spot);
-                Ok(())
-            }
         }
     }
 
@@ -276,7 +259,6 @@ impl Index {
                 self.take_settled(ids.len(), &mut ids.iter().map(String::as_str), spot.weight);
             }
             Plain::Bound { identity, pairs } => self.take_bound(&identity, &pairs, spot.weight),
-            Plain::Kept(kept) => self.take_kept(kept.into_owned(), spot.weight),
             Plain::Cut(id) => self.take_cut(&id, spot.weight),
         }
     }
@@ -303,14 +285,6 @@ impl Index {
             }
             Taken::Batch(sequence) => {
                 self.take_batch(sequence, spot);
-                Ok(())
-            }
-            Taken::Item(body) => {
-                self.take_items(Item::keys(body)?, spot);
-                Ok(())
-            }
-            Taken::Kept(kept) => {
-                self.take_kept(kept.clone(), spot.weight);
                 Ok(())
             }
             Taken::Cut(id) => {
@@ -508,41 +482,10 @@ impl Index {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Kept
-    fn take_items(&mut self, keys: Vec<Row>, spot: Spot) {
-        self.itemed += spot.weight;
-        let Some(held) = self.rows.rows_mut() else {
-            return;
-        };
-        held.records.insert((spot.at, spot.from), keys.len());
-        for key in keys {
-            let Some(older) = held.items.insert(key, spot) else {
-                continue;
-            };
-            let at = (older.at, older.from);
-            if let Some(live) = held.records.get_mut(&at) {
-                *live -= 1;
-                if *live == 0 {
-                    held.records.remove(&at);
-                    self.itemed -= older.weight;
-                    self.dead += older.weight;
-                }
-            }
-        }
-    }
-
     fn take_bound(&mut self, identity: &str, pairs: &[(String, String)], weight: u64) {
         self.dead += weight;
         if pairs.is_empty() {
             return;
-        }
-        let fresh = !self.renamed.contains_key(identity);
-        self.renamed
-            .entry(identity.to_owned())
-            .or_default()
-            .extend(pairs.iter().map(|(from, _)| from.clone()));
-        if fresh {
-            self.rewrites = self.rewriting(&self.kept);
         }
         self.bound
             .entry(identity.to_owned())
@@ -553,19 +496,6 @@ impl Index {
     /// docs/spec/storage/outbox.md, Renames
     pub(super) fn bound(&self, identity: &str) -> &FxHashMap<String, String> {
         self.bound.get(identity).unwrap_or(&UNBOUND)
-    }
-
-    /// docs/spec/storage/outbox.md, Shelved
-    fn take_kept(&mut self, kept: Kept, weight: u64) {
-        self.dead += self.listed;
-        self.listed = if kept.any() {
-            weight
-        } else {
-            self.dead += weight;
-            0
-        };
-        self.rewrites = self.rewriting(&kept);
-        self.kept = kept;
     }
 
     /// docs/spec/storage/outbox.md, Batch
@@ -623,23 +553,13 @@ impl Index {
         }
     }
 
-    fn rewriting(&self, kept: &Kept) -> u64 {
-        kept.runs
-            .iter()
-            .filter(|run| self.renamed.contains_key(&run.identity))
-            .map(|run| run.length)
-            .sum()
-    }
-
     /// docs/spec/storage/outbox.md, Compact
     pub const fn live(&self) -> u64 {
-        self.called + self.batched + self.listed + self.itemed
+        self.called + self.batched
     }
 
     /// docs/spec/storage/outbox.md, Compact
     pub(super) fn due(&self, end: u64) -> bool {
-        end >= self.waits && self.dead >= (self.live() + self.rewrites).max(RESERVE as u64)
+        end >= self.waits && self.dead >= self.live().max(RESERVE as u64)
     }
 }
-
-pub(crate) type Latest = FxHashMap<(String, String), u64>;

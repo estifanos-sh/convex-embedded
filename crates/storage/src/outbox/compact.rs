@@ -1,13 +1,11 @@
 //! docs/spec/storage/outbox.md, Compact
 
-use super::Behind;
 use super::Count;
 use super::Durability;
 use super::FRAMES;
 use super::Looked;
 use super::Other;
 use super::Outbox;
-use super::Shelf;
 use super::base::Based;
 use super::base::unbased;
 use super::file::HEAD;
@@ -26,22 +24,14 @@ use super::index::Index;
 use super::index::Rows;
 use super::index::Saved;
 use super::io;
-use super::item::Item;
-use super::item::ItemRecord;
-use super::items::Items;
 use super::record::BASED;
 use super::record::BATCH;
 use super::record::CODED;
-use super::record::Kept;
 use super::record::Plain;
 use super::record::RECORD;
 use super::record::Row;
-use super::record::Run;
 use super::record::STORE;
 use super::record::Spot;
-use super::record::extend;
-use super::record::sorted;
-use super::record::unpacked;
 use super::rename::renamed;
 use super::unreadable;
 use crate::error::StorageError;
@@ -107,13 +97,6 @@ impl Pace {
 
 /// docs/spec/storage/outbox.md, Compact
 pub(crate) struct Region {
-    kept: Kept,
-    /// docs/spec/storage/outbox.md, Kept
-    items: Vec<(String, Spot)>,
-    shelved: u64,
-    unbound: Vec<String>,
-    moved: Option<usize>,
-    rekept: bool,
     pub(super) held: bool,
     store: Option<[u8; 16]>,
     index: Index,
@@ -142,9 +125,6 @@ enum Next {
     Calls(usize),
     Bases(usize),
     Newest(usize),
-    Renames(usize),
-    Items(usize),
-    Kept,
     Zeros,
     Tail(Box<Reader>),
 }
@@ -156,9 +136,7 @@ impl Outbox {
             return Ok(());
         }
         match std::mem::take(&mut self.compaction) {
-            Compaction::Idle if self.naming.is_some() || !self.compacting() || self.unkept() => {
-                Ok(())
-            }
+            Compaction::Idle if !self.compacting() || self.unkept() => Ok(()),
             Compaction::Idle => {
                 let reread = self.again();
                 self.reread_share(reread, 0)
@@ -176,7 +154,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called
     pub(crate) fn compacts(&self) -> bool {
-        if self.end == 0 || self.naming.is_some() || self.draining() {
+        if self.end == 0 || self.draining() {
             return false;
         }
         match &self.compaction {
@@ -198,23 +176,9 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     pub(super) fn compacting(&self) -> bool {
         self.index.due(self.end)
-            || self.durability.kept()
-                && (0..self.retire.len()).any(|file| {
-                    self.retire[file] == Shelf::Retired
-                        && self.filled[file] > 0
-                        && self.behind.names(file)
-                })
     }
 
     /// docs/spec/storage/outbox.md, Compact
-    /// docs/spec/storage/outbox.md, Restored
-    pub fn compact_held(&mut self) -> Result<(), StorageError> {
-        if self.index.live() == 0 {
-            return Ok(());
-        }
-        self.compact()
-    }
-
     pub fn compact(&mut self) -> Result<(), StorageError> {
         self.region_open()?;
         while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
@@ -241,39 +205,6 @@ impl Outbox {
             .rows
             .rows()
             .map_or_default(|rows| rows.read.get());
-        let kept = self
-            .naming
-            .clone()
-            .unwrap_or_else(|| self.index.kept.clone());
-        let rebound = self.rebind(&kept).map(|rebound| match rebound {
-            Some((kept, unbound)) => (kept, unbound, true),
-            None => (kept, Vec::new(), false),
-        });
-        let (kept, unbound, rekept) = match rebound {
-            Ok(rebound) => rebound,
-            Err(error) => {
-                self.index.rows.shed();
-                return Err(error);
-            }
-        };
-        let (kept, moved) = self.reclaim(kept);
-        self.retire[kept.file] = Shelf::Live;
-        let mut items: Vec<(String, Spot)> = self.index.rows.rows().map_or_default(|rows| {
-            let mut records = FxHashMap::default();
-            for ((identity, _, _), spot) in &rows.items {
-                if spot.at < self.end {
-                    records
-                        .entry((spot.at, spot.from))
-                        .or_insert_with(|| (identity.clone(), *spot));
-                }
-            }
-            records.into_values().collect()
-        });
-        items.sort_unstable_by(|one, two| {
-            (&one.0, one.1.at, one.1.from).cmp(&(&two.0, two.1.at, two.1.from))
-        });
-        let shelved = self.filled[kept.file];
-        let rekept = rekept || moved.is_some() || !items.is_empty();
         let held = matches!(self.index.rows, Looked::Held(_));
         let (calls, stood) = self.index.rows.rows_mut().map_or_default(|rows| {
             let saved = Saved {
@@ -287,15 +218,9 @@ impl Outbox {
         });
         let mut index = Index::sized(calls, stood);
         index.floor = self.index.floor;
-        let slots = (calls + 2 * stood + unbound.len()) as u64 * RECORD as u64;
+        let slots = (calls + 2 * stood) as u64 * RECORD as u64;
         let pace = Pace::new(slots + self.index.live(), self.index.live());
         let region = Box::new(Region {
-            kept,
-            items,
-            shelved,
-            unbound,
-            moved,
-            rekept,
             held,
             store: self.index.store,
             index,
@@ -372,9 +297,6 @@ impl Outbox {
             return Ok(None);
         }
         writer.flush()?;
-        if !region.items.is_empty() {
-            self.shelves[region.kept.file].order().map_err(io)?;
-        }
         let length = writer.end() - FRAMES as u64;
         let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
         let header = Header::new(&self.cipher, self.id, epoch, (length, sum));
@@ -399,7 +321,7 @@ impl Outbox {
             .ok_or_else(|| unreadable("a compaction without its rows"))?;
         let here = self.here();
         let mut spent = 0;
-        match std::mem::replace(&mut region.next, Next::Kept) {
+        match std::mem::replace(&mut region.next, Next::Zeros) {
             Next::Store => {
                 if let (Some(store), false) = (region.store, self.index.batches.is_empty()) {
                     let spot = writer.record(STORE, &store)?;
@@ -464,35 +386,8 @@ impl Outbox {
                         }
                         Next::Newest(base + 1)
                     }
-                    _ => Next::Renames(0),
+                    _ => Next::Zeros,
                 };
-            }
-            Next::Renames(at) => {
-                region.next = if at < region.unbound.len() {
-                    spent += RECORD as u64 + self.region_renames(region, writer, at)?;
-                    Next::Renames(at + 1)
-                } else {
-                    Next::Items(0)
-                };
-            }
-            Next::Items(at) => {
-                region.next = if at < region.items.len() {
-                    spent += self.region_item(region, &here, at)?;
-                    Next::Items(at + 1)
-                } else {
-                    Next::Kept
-                };
-            }
-            Next::Kept => {
-                if region.kept.any() {
-                    let frame = Plain::Kept(Cow::Borrowed(&region.kept));
-                    let spot = writer.written(&frame)?;
-                    region.index.take(frame, spot);
-                    spent += spot.weight;
-                } else {
-                    region.index.kept.file = region.kept.file;
-                }
-                region.next = Next::Zeros;
             }
             Next::Zeros => {
                 self.region_zeros(region, writer, &here)?;
@@ -560,51 +455,6 @@ impl Outbox {
         Ok(spent)
     }
 
-    /// docs/spec/storage/outbox.md, Kept, Compact
-    fn region_item(
-        &self,
-        region: &mut Region,
-        here: &(Arc<dyn lsm::File>, Seal),
-        at: usize,
-    ) -> Result<u64, StorageError> {
-        let (identity, spot) = &region.items[at];
-        let body = Self::read_at(here, *spot)?;
-        let unpacked = unpacked(&body)?;
-        let (_, items) = Item::read(&unpacked)?;
-        let newest = self.index.rows.rows().map_or_default(|rows| {
-            items
-                .iter()
-                .filter(|item| {
-                    rows.items
-                        .get(&item.key(identity))
-                        .is_some_and(|held| (held.at, held.from) == (spot.at, spot.from))
-                })
-                .collect::<Vec<_>>()
-        });
-        let file = region.kept.file;
-        let mut kept = Writer::new(
-            self.shelves[file].as_ref(),
-            region.shelved,
-            self.sealing(Place::Kept(Self::kept(file))),
-        );
-        let from = kept.end();
-        for item in newest {
-            let mut alone = ItemRecord::new(identity);
-            alone.out.raw(item.raw);
-            kept.plain(&alone.finish())?;
-        }
-        kept.flush()?;
-        region.shelved = kept.end();
-        let identity = identity.clone();
-        extend(
-            &mut region.kept.runs,
-            &identity,
-            from,
-            region.shelved - from,
-        );
-        Ok(spot.weight)
-    }
-
     /// docs/spec/storage/outbox.md, Base
     fn region_base(
         &self,
@@ -619,35 +469,6 @@ impl Outbox {
         let spot = writer.record(BASED, &body)?;
         region.newest.insert(row.clone(), base);
         region.index.take_based(row, spot);
-        Ok(spot.weight)
-    }
-
-    /// docs/spec/storage/outbox.md, Renames
-    fn region_renames(
-        &self,
-        region: &mut Region,
-        writer: &mut Writer<'_>,
-        at: usize,
-    ) -> Result<u64, StorageError> {
-        let identity = &region.unbound[at];
-        let bound = self.index.bound(identity);
-        let pairs: Vec<(String, String)> = self
-            .index
-            .renamed
-            .get(identity)
-            .into_iter()
-            .flatten()
-            .filter_map(|from| bound.get(from).map(|to| (from.clone(), to.clone())))
-            .collect();
-        if pairs.is_empty() {
-            return Ok(0);
-        }
-        let frame = Plain::Bound {
-            identity: Cow::Borrowed(identity),
-            pairs: Cow::Owned(pairs),
-        };
-        let spot = writer.written(&frame)?;
-        region.index.take(frame, spot);
         Ok(spot.weight)
     }
 
@@ -682,18 +503,13 @@ impl Outbox {
         self.probe.late(region.late.get());
         let Region {
             mut index,
-            moved,
             held,
             zeroed,
-            kept,
-            shelved,
             ..
         } = region;
-        self.filled[kept.file] = self.filled[kept.file].max(shelved);
         if let Some((store, floor)) = self.index.floor {
             index.retire(store, floor);
         }
-        self.behind = Behind::replaced(&self.index.kept);
         self.index = index;
         if held {
             self.index.rows.hold();
@@ -709,10 +525,6 @@ impl Outbox {
         self.end = FRAMES as u64 + length;
         (self.started, self.synced) = (self.end, FRAMES as u64);
         self.held = self.end.max(zeroed);
-        if let Some(from) = moved {
-            self.retire[from] = self.retire[from].unnamed();
-        }
-        self.named();
         self.durability = Durability::Unsynced { epoch: self.epoch };
     }
 
@@ -724,10 +536,7 @@ impl Outbox {
         self.forget(region);
         let file = self.files[1 - self.current].as_ref();
         match file.truncate(0).and_then(|()| file.sync()) {
-            Ok(()) => {
-                self.behind = Behind::Gone;
-                error
-            }
+            Ok(()) => error,
             Err(_) => indeterminate(),
         }
     }
@@ -741,23 +550,12 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Compact
-    pub(super) fn abandon(&mut self) {
-        match std::mem::take(&mut self.compaction) {
-            Compaction::Region(region) if region.rekept => self.forget(&region),
-            other => self.compaction = other,
-        }
-    }
-
     fn forget(&mut self, region: &Region) {
         if let Some(rows) = self.index.rows.rows_mut() {
             rows.saved = None;
         }
         if !region.held {
             self.index.rows = Looked::Unread;
-        }
-        if !self.index.kept.names(region.kept.file) {
-            self.retire[region.kept.file] = Shelf::Retired;
         }
     }
 
@@ -855,68 +653,5 @@ impl Outbox {
         call: &Call,
     ) -> Result<Called, StorageError> {
         Called::decode(&Self::read_at(source, call.spot)?)
-    }
-
-    /// docs/spec/storage/outbox.md, Renames
-    fn rebind(&mut self, kept: &Kept) -> Result<Option<(Kept, Vec<String>)>, StorageError> {
-        let bound = &self.index.bound;
-        let renamed = &self.index.renamed;
-        let mut partitions: Vec<&str> = kept
-            .runs
-            .iter()
-            .filter(|run| renamed.contains_key(&run.identity))
-            .map(|run| run.identity.as_str())
-            .collect();
-        if bound.is_empty() || partitions.is_empty() {
-            return Ok(None);
-        }
-        partitions.sort_unstable();
-        partitions.dedup();
-        if self.still() {
-            let unbound = partitions.into_iter().map(str::to_owned).collect();
-            return Ok(Some((kept.clone(), unbound)));
-        }
-        let source = Arc::clone(&self.shelves[kept.file]);
-        let mut writer = Writer::new(
-            source.as_ref(),
-            self.filled[kept.file],
-            self.sealing(Place::Kept(Self::kept(kept.file))),
-        );
-        let mut runs: Vec<Run> = kept
-            .runs
-            .iter()
-            .filter(|run| !renamed.contains_key(&run.identity))
-            .cloned()
-            .collect();
-        let mut unbound = Vec::new();
-        for identity in partitions {
-            let own = || kept.runs.iter().filter(move |run| run.identity == identity);
-            let rewritten = Self::rewritten(
-                Items::new(
-                    Arc::clone(&source),
-                    self.shelf(kept.file),
-                    own().map(|run| (run.at, run.length)).collect(),
-                    identity,
-                ),
-                self.index.bound(identity),
-                &mut writer,
-                &mut runs,
-            )?;
-            if !rewritten {
-                runs.extend(own().cloned());
-                unbound.push(identity.to_owned());
-            }
-        }
-        writer.flush()?;
-        source.order().map_err(io)?;
-        self.filled[kept.file] = writer.end();
-        sorted(&mut runs);
-        Ok(Some((
-            Kept {
-                file: kept.file,
-                runs,
-            },
-            unbound,
-        )))
     }
 }

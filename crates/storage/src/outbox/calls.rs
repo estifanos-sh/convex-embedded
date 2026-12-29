@@ -2,7 +2,7 @@
 
 /// docs/spec/storage/outbox.md, Files
 #[must_use]
-pub fn names(path: &str) -> [String; 4] {
+pub fn names(path: &str) -> [String; 3] {
     crate::files::Files::OUTBOX.map(|suffix| format!("{path}-{suffix}"))
 }
 

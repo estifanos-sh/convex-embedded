@@ -671,7 +671,38 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
         };
         records.push((format!("policy:{full}"), policy.encode()));
     }
+    let took = crate::keyspace::bootstrap::Took {
+        file: [3; 16],
+        layout: [4; 32],
+        place: 25,
+        sent: crate::store::Sent { sends: 1, lift: 2 },
+    };
+    records.push((
+        crate::keyspace::bootstrap::TOOK_KEY.to_owned(),
+        took.encode(),
+    ));
     records
+}
+
+fn items() -> Vec<Vec<u8>> {
+    let minted = value::Minted {
+        table: TABLE,
+        bits: [5; 16],
+    }
+    .text();
+    let item = |lay: &dyn Fn(&mut crate::outbox::ItemRecord)| {
+        let mut record = crate::outbox::ItemRecord::new(IDENTITY);
+        lay(&mut record);
+        record.finish()
+    };
+    vec![
+        item(&|record| record.row(TABLE, &minted, 1.5, b"row")),
+        item(&|record| record.rejected(ROW, 1.5, b"rejected")),
+        item(&|record| record.job("job", b"job")),
+        item(&|record| record.framed(("_rooms/room", "1:2"), b"frame")),
+        item(&|record| record.pushed("mutation", &[])),
+        item(&|record| record.keyring(&[7; 32], &[b"entry".to_vec()])),
+    ]
 }
 
 fn any() -> value::Value {
@@ -1434,9 +1465,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             )?;
         }
         Table::Sourced => keys.sourced_write(IDENTITY, &[6; 32], (TABLE, ROW), true)?,
+        Table::Items => {
+            for (at, item) in items().into_iter().enumerate() {
+                keys.item_write(IDENTITY, (TABLE, &format!("{ROW}:{at}")), item)?;
+            }
+            keys.item_paired(IDENTITY, (TABLE, "hosted", ROW))?;
+        }
         Table::Restores => {
             keys.restore_owe(IDENTITY)?;
-            keys.restore_skip(IDENTITY, (TABLE, ROW), true)?;
             keys.restore_refuse(true);
         }
         Table::Uploads => {

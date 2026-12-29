@@ -3,17 +3,11 @@
 use super::Probe;
 use super::base::Based;
 use super::base::unbased;
-use super::file::AROUND;
-use super::file::HEAD;
 use super::file::MARK;
-use super::file::PIECE;
-use super::file::Reader;
-use super::file::Writer;
 use super::frame::Called;
 use super::frame::id_read;
 use super::frame::id_write;
 use super::io;
-use super::item::Item;
 use super::unreadable;
 use crate::error::StorageError;
 use std::borrow::Cow;
@@ -22,15 +16,12 @@ use value::Value;
 /// docs/spec/storage/outbox.md, Records
 pub(super) const SETTLED: u8 = 3;
 pub(super) const BOUND: u8 = 4;
-pub(super) const KEPT: u8 = 5;
 /// docs/spec/storage/migration.md, Policy
 pub(super) const CUT: u8 = 6;
 /// docs/spec/storage/outbox.md, Coded
 pub(super) const CODED: u8 = 7;
 /// docs/spec/storage/outbox.md, Base
 pub(super) const BASED: u8 = 8;
-/// docs/spec/storage/outbox.md, Kept
-pub(super) const ITEM: u8 = 9;
 /// docs/spec/storage/outbox.md, Batch
 pub(super) fn unpacked(packed: &[u8]) -> Result<Vec<u8>, StorageError> {
     let (block, size) = packed
@@ -68,8 +59,6 @@ pub(super) enum Record<'a> {
         synced: u64,
         ops: &'a [u8],
     },
-    /// docs/spec/storage/outbox.md, Kept
-    Items(Vec<Row>),
 }
 
 /// docs/spec/storage/outbox.md, Records, Incompatible
@@ -88,7 +77,7 @@ pub(super) fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>,
             .ok_or_else(|| unreadable("a record is cut short"))?;
         at = from + size;
         let record = match kind {
-            SETTLED..=CUT => Record::Plain(Plain::decode(kind, body)?),
+            SETTLED | BOUND | CUT => Record::Plain(Plain::decode(kind, body)?),
             CODED => {
                 let (id, identity) = Called::head(body)?;
                 // docs/spec/storage/outbox.md, Base
@@ -117,7 +106,6 @@ pub(super) fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>,
                     key,
                 }
             }
-            ITEM => Record::Items(Item::keys(body)?),
             STORE => Record::Store(
                 body.try_into()
                     .map_err(|_| unreadable("a store record is not 16 bytes"))?,
@@ -165,31 +153,6 @@ pub struct Receipt {
 
 pub(crate) type Row = (String, String, String);
 
-#[derive(Clone)]
-pub struct Run {
-    pub(super) identity: String,
-    pub at: u64,
-    pub length: u64,
-}
-
-/// docs/spec/storage/outbox.md, Shelved
-#[derive(Clone, Default)]
-pub struct Kept {
-    pub file: usize,
-    pub runs: Vec<Run>,
-}
-
-impl Kept {
-    /// docs/spec/storage/outbox.md, Compact
-    pub(super) const fn names(&self, file: usize) -> bool {
-        file == self.file && !self.runs.is_empty()
-    }
-
-    pub(super) const fn any(&self) -> bool {
-        !self.runs.is_empty()
-    }
-}
-
 /// docs/spec/storage/outbox.md, Records
 pub(super) enum Plain<'a> {
     Settled(Cow<'a, [String]>),
@@ -197,7 +160,6 @@ pub(super) enum Plain<'a> {
         identity: Cow<'a, str>,
         pairs: Cow<'a, [(String, String)]>,
     },
-    Kept(Cow<'a, Kept>),
     Cut(Cow<'a, str>),
 }
 
@@ -206,7 +168,6 @@ impl Plain<'_> {
         match self {
             Self::Settled(_) => SETTLED,
             Self::Bound { .. } => BOUND,
-            Self::Kept(_) => KEPT,
             Self::Cut(_) => CUT,
         }
     }
@@ -224,15 +185,6 @@ impl Plain<'_> {
                 for (from, to) in pairs.iter() {
                     writer.str(from);
                     writer.str(to);
-                }
-            }
-            Self::Kept(kept) => {
-                writer.u64(kept.file as u64);
-                writer.count(kept.runs.len());
-                for run in &kept.runs {
-                    writer.str(&run.identity);
-                    writer.u64(run.at);
-                    writer.u64(run.length);
                 }
             }
         }
@@ -262,7 +214,7 @@ impl Plain<'_> {
                         .collect::<Result<_, _>>()?,
                 )),
                 CUT => Plain::Cut(Cow::Owned(id_read(&mut input)?)),
-                BOUND => Plain::Bound {
+                _ => Plain::Bound {
                     identity: Cow::Owned(input.str()?),
                     pairs: Cow::Owned(
                         (0..input.count()?)
@@ -270,124 +222,10 @@ impl Plain<'_> {
                             .collect::<Result<_, value::Refusal>>()?,
                     ),
                 },
-                _ => {
-                    let file = usize::from(input.tag(2)? != 0);
-                    let runs = (0..input.count()?)
-                        .map(|_| {
-                            Ok(Run {
-                                identity: input.str()?,
-                                at: input.u64()?,
-                                length: input.u64()?,
-                            })
-                        })
-                        .collect::<Result<_, value::Refusal>>()?;
-                    Plain::Kept(Cow::Owned(Kept { file, runs }))
-                }
             };
             input.finish()?;
             Ok(plain)
         };
         read().map_err(|_| unreadable("a record's body is not its kind's"))
-    }
-}
-
-pub(super) fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
-    if length == 0 {
-        return;
-    }
-    if let Some(last) = runs.last_mut()
-        && last.identity == identity
-        && last.at + last.length == at
-    {
-        last.length += length;
-        return;
-    }
-    runs.push(Run {
-        identity: identity.to_owned(),
-        at,
-        length,
-    });
-}
-
-/// docs/spec/storage/outbox.md, Damaged
-pub(super) fn sorted(runs: &mut [Run]) {
-    runs.sort_unstable_by(|one, two| (&one.identity, one.at).cmp(&(&two.identity, two.at)));
-}
-
-/// docs/spec/storage/outbox.md, Frame, Damaged
-pub(super) fn copy(
-    reader: &mut Reader,
-    source: &dyn lsm::File,
-    runs: &[Run],
-    writer: &mut Writer<'_>,
-    into: u8,
-    piece: &mut Vec<u8>,
-    moved: &mut Vec<Run>,
-) -> Result<Result<(), StorageError>, StorageError> {
-    let (lead, around) = (HEAD, AROUND);
-    for run in runs {
-        let begin = writer.end();
-        reader.seek(run.at, run.at + run.length);
-        while reader.at() < reader.limit {
-            let at = reader.at();
-            match reader.frame() {
-                Ok(Some(frame)) => {
-                    writer.laid(frame.payload(), &[])?;
-                    continue;
-                }
-                Ok(None) => {}
-                Err(error) => return Ok(Err(error)),
-            }
-            let held = match reader.pass() {
-                Ok(held) => held,
-                Err(error) => return Ok(Err(error)),
-            };
-            if !held {
-                reader.end_run();
-            }
-            let length = usize::try_from(reader.at() - at).unwrap_or(usize::MAX);
-            let mut carried = Vec::with_capacity(1);
-            if held {
-                carried.push((at + lead as u64, length - around));
-            } else {
-                let mut done = 0;
-                while done < length {
-                    let take = (length - done).min(PIECE);
-                    carried.push((at + done as u64, take));
-                    done += take;
-                }
-            }
-            for (from, length) in carried {
-                if let Err(error) = writer.carried(into, source, from, length, piece)? {
-                    return Ok(Err(error));
-                }
-            }
-        }
-        writer.flush()?;
-        extend(moved, &run.identity, begin, writer.end() - begin);
-    }
-    Ok(Ok(()))
-}
-
-pub(super) fn subtract(run: Run, restored: &[(u64, u64)], out: &mut Vec<Run>) {
-    let end = run.at + run.length;
-    let first = restored.partition_point(|&(at, _)| at < run.at);
-    let mut cursor = run.at;
-    for &(at, length) in restored[first..].iter().take_while(|&&(at, _)| at < end) {
-        if at > cursor {
-            out.push(Run {
-                identity: run.identity.clone(),
-                at: cursor,
-                length: at - cursor,
-            });
-        }
-        cursor = cursor.max(at + length);
-    }
-    if cursor < end {
-        out.push(Run {
-            identity: run.identity,
-            at: cursor,
-            length: end - cursor,
-        });
     }
 }

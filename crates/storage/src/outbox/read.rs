@@ -14,7 +14,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     pub(super) fn settled(&mut self) -> Result<(), StorageError> {
         let due = Probe::replaying(&mut self.files[self.current]) || self.compacting();
-        if self.naming.is_some() || self.end == 0 || !due {
+        if self.end == 0 || !due {
             return Ok(());
         }
         let synced = if self.unkept() { self.sync() } else { Ok(()) };

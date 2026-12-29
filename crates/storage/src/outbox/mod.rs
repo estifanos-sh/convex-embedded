@@ -8,8 +8,7 @@ mod file;
 mod frame;
 mod index;
 mod item;
-mod items;
-mod kept;
+mod keep;
 mod open;
 #[cfg(feature = "counters")]
 mod probe;
@@ -45,34 +44,29 @@ pub use frame::Patch;
 pub use frame::Sealed;
 pub(crate) use frame::signed_in;
 pub use index::Index;
-pub(crate) use index::Latest;
 pub use index::Rows;
-pub use item::Filed;
 pub(crate) use item::ItemRecord;
-pub use item::Keep;
+pub use item::KeptItem;
 pub(crate) use item::PUSHES;
+pub(crate) use item::framed_key;
 pub(crate) use item::framed_of;
 pub(crate) use item::kept_record;
 pub(crate) use item::kept_rooms;
-pub(crate) use items::At;
-pub use items::Items;
-pub use kept::Restored;
+pub(crate) use keep::Keep;
+pub(crate) use keep::KeepFile;
 use probe::Count;
 use probe::Probe;
 #[cfg(feature = "counters")]
 pub use probe::*;
-pub use record::Kept;
 pub use record::Receipt;
-pub use record::Run;
 pub(crate) use sync::HandedBack;
 
 use crate::error::StorageError;
 use lsm::Cipher;
 use std::sync::Arc;
-use std::sync::Weak;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 33;
+const VERSION: u8 = 34;
 pub(crate) const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// docs/spec/storage/outbox.md, Version
 pub const FRAMES: usize = COPY + file::SEALED_HEADER;
@@ -150,7 +144,6 @@ fn indeterminate() -> StorageError {
 /// docs/spec/storage/outbox.md, Files
 pub struct Outbox {
     files: [Arc<dyn lsm::File>; 2],
-    shelves: [Arc<dyn lsm::File>; 2],
     cipher: Arc<Cipher>,
     /// docs/spec/storage/outbox.md, Version
     id: [u8; 16],
@@ -160,14 +153,6 @@ pub struct Outbox {
     /// docs/spec/storage/outbox.md, Reserve
     held: u64,
     index: Index,
-    filled: [u64; 2],
-    /// docs/spec/storage/outbox.md, Kept
-    stash: Stash,
-    naming: Option<Kept>,
-    /// docs/spec/storage/outbox.md, Compact
-    retire: [Shelf; 2],
-    /// docs/spec/storage/outbox.md, Compact
-    behind: Behind,
     /// docs/spec/storage/outbox.md, Compact
     pub(crate) compaction: Compaction,
     /// docs/spec/storage/outbox.md, Synced
@@ -178,10 +163,6 @@ pub struct Outbox {
     started: u64,
     /// docs/spec/storage/end.md, Sync
     synced: u64,
-    /// docs/spec/storage/outbox.md, Compact
-    copied: Copied,
-    /// docs/spec/storage/outbox.md, Restored
-    still: Weak<Still>,
     /// docs/spec/storage/outbox.md, Batch
     carry: Carry,
     /// docs/spec/storage/outbox.md, Key
@@ -228,12 +209,6 @@ pub enum Survived {
     Mixed,
 }
 
-/// docs/spec/storage/outbox.md, Restored
-pub struct Pinned(#[expect(dead_code, reason = "held for its count")] Arc<Still>);
-
-/// docs/spec/storage/outbox.md, Restored
-struct Still;
-
 /// docs/spec/storage/outbox.md, Batch; docs/spec/storage/outbox.md, Withdrawn
 enum Carry {
     Idle,
@@ -243,96 +218,6 @@ enum Carry {
         failure: Option<StorageError>,
     },
     Failed(StorageError),
-}
-
-/// docs/spec/storage/lifecycle.yaml, Copied
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Copied {
-    One { named: Option<usize> },
-    Both,
-}
-
-impl Copied {
-    const fn fenced(kept: &Kept) -> Self {
-        Self::One {
-            named: if kept.runs.is_empty() {
-                None
-            } else {
-                Some(kept.file)
-            },
-        }
-    }
-
-    const fn laid(self, kept: &Kept) -> Self {
-        match (self, Self::fenced(kept)) {
-            (Self::One { named: None }, laid) => laid,
-            (Self::One { named: Some(file) }, Self::One { named: Some(now) }) if file != now => {
-                Self::Both
-            }
-            (copied, _) => copied,
-        }
-    }
-
-    const fn names(self, file: usize) -> bool {
-        match self {
-            Self::One { named } => matches!(named, Some(at) if at == file),
-            Self::Both => true,
-        }
-    }
-}
-
-/// docs/spec/storage/outbox.md, Compact
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Shelf {
-    Live,
-    Unnamed,
-    Retired,
-}
-
-impl Shelf {
-    const fn unnamed(self) -> Self {
-        match self {
-            Self::Live | Self::Unnamed => Self::Unnamed,
-            Self::Retired => Self::Retired,
-        }
-    }
-}
-
-/// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Current
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Behind {
-    Unread,
-    Names(Option<usize>),
-    Gone,
-}
-
-impl Behind {
-    const fn opened(epoch: Option<u64>) -> Self {
-        if epoch.is_some() {
-            Self::Unread
-        } else {
-            Self::Gone
-        }
-    }
-
-    const fn replaced(kept: &Kept) -> Self {
-        Self::Names(if kept.any() { Some(kept.file) } else { None })
-    }
-
-    const fn names(self, file: usize) -> bool {
-        match self {
-            Self::Unread => true,
-            Self::Names(named) => matches!(named, Some(at) if at == file),
-            Self::Gone => false,
-        }
-    }
-}
-
-/// docs/spec/storage/outbox.md, Kept
-enum Stash {
-    Idle,
-    Written(Vec<Run>),
-    Ended { before: Kept },
 }
 
 /// docs/spec/storage/outbox.md, Index

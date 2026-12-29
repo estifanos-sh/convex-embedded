@@ -23,6 +23,7 @@ import Embedded.Ahead
 import Embedded.Unwritten
 import Embedded.Rebase
 import Embedded.Kept
+import Embedded.Keep
 import Embedded.Removing
 import Embedded.Partial
 import Embedded.RoomEmptied
@@ -70,7 +71,6 @@ import Embedded.Stepped
 import Embedded.Mark
 import Embedded.Lifetime
 import Embedded.Vector
-import Embedded.Shelf
 import Embedded.Insert
 import Embedded.Shown
 import Embedded.Skipped

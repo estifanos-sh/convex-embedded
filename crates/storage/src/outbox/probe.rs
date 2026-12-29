@@ -573,12 +573,7 @@ impl Changed {
                     .iter()
                     .map(|(from, to)| (identity.to_owned(), from.clone(), to.clone())),
             ),
-            Taken::Based(..)
-            | Taken::Store(_)
-            | Taken::Batch(_)
-            | Taken::Item(_)
-            | Taken::Kept(_)
-            | Taken::Cut(_) => {}
+            Taken::Based(..) | Taken::Store(_) | Taken::Batch(_) | Taken::Cut(_) => {}
         }
     }
 }

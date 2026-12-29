@@ -16,7 +16,7 @@ pub enum Class {
     Arena,
     /// docs/spec/storage/lsm.yaml, Counted
     Outbox,
-    /// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/outbox.md, Shelved
+    /// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/outbox.md, Keep
     Kept,
 }
 
@@ -39,7 +39,7 @@ impl Class {
             Self::Manifest
         } else if name.contains(".blob.") {
             Self::Arena
-        } else if name.contains("-outbox-kept-") {
+        } else if name.ends_with("-outbox-keep") {
             Self::Kept
         } else if name.contains("-outbox-") {
             Self::Outbox

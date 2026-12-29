@@ -63,8 +63,8 @@ pub use keyspace::vector::dotted;
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{
-    Carried, Claim, Forward, LAID, Outcome, Restored, SealEntry, Seals, Secret, Survived, Unsure,
-    marks, typed,
+    Carried, Claim, Forward, LAID, Outcome, SealEntry, Seals, Secret, Survived, Unsure, marks,
+    typed,
 };
 pub use owed::Owed;
 pub use store::keyrings::{handles, stored};
@@ -202,7 +202,7 @@ pub use store::deployment::Epoch;
 pub use store::file::view::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
 pub use store::held::RemoteVerdicts;
 pub use store::outbox::{
-    Batch, CutFrames, Held, Maker, Opened, Quotes, Replayed, Requeued, Waited, Witness,
+    Batch, CutFrames, Held, Maker, Opened, Quotes, Replayed, Requeued, Restored, Waited, Witness,
 };
 pub use store::replica::Rotated;
 pub use store::stage::FileStage;

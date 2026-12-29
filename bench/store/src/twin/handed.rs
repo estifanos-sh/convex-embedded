@@ -11,17 +11,17 @@ use super::{Out, held};
 
 /// The seal of the current file of calls, read through a copy of the outbox under `dir`, since an
 /// open writes what it opens.
-fn sealed(paths: &[String; 4], dir: &Path) -> Out<Seal> {
+fn sealed(paths: &[String; 3], dir: &Path) -> Out<Seal> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let names = ["0", "1", "2", "3"];
+    let names = ["0", "1"];
     for (path, name) in paths.iter().zip(names) {
         std::fs::copy(path, dir.join(name)).map_err(|error| error.to_string())?;
     }
-    let files: [Arc<dyn lsm::File>; 4] = lsm::FsIo::open(dir)
+    let files: [Arc<dyn lsm::File>; 2] = lsm::FsIo::open(dir)
         .and_then(|io| io.files(&names))
         .map_err(|error| error.to_string())?
         .try_into()
-        .map_err(|_| "the outbox is four files")?;
+        .map_err(|_| "the outbox has two files of calls")?;
     let cipher = lsm::Cipher::beside(&lsm::Key::new(bench_trace::KEY, [0; 32]));
     let outbox = Outbox::open(files, Arc::new(cipher)).map_err(held)?;
     let (_, epoch, _) = outbox.log();

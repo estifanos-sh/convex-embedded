@@ -4,6 +4,7 @@ use super::Keys;
 use super::record::Record;
 use super::table::Table;
 use crate::error::StorageError;
+use crate::store::Sent;
 
 pub(crate) const ACTIVE_GENERATION_KEY: &str = "active_generation";
 pub(crate) const NEXT_GENERATION_KEY: &str = "next_generation";
@@ -31,6 +32,58 @@ pub(crate) const SENT_KEY: &str = "sends";
 pub(crate) const LIFT_KEY: &str = "lift";
 /// docs/spec/sync/peers.yaml, Forked
 pub(crate) const FLOOR_KEY: &str = "floor";
+/// docs/spec/storage/outbox.md, Keep
+pub(crate) const TOOK_KEY: &str = "took";
+
+/// docs/spec/storage/outbox.md, Keep
+#[derive(Clone, Copy)]
+pub(crate) struct Took {
+    pub(crate) file: [u8; 16],
+    pub(crate) layout: [u8; 32],
+    pub(crate) place: u64,
+    pub(crate) sent: Sent,
+}
+
+impl Took {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(&self.file);
+        out.extend_from_slice(&self.layout);
+        out.extend_from_slice(&self.place.to_be_bytes());
+        out.extend_from_slice(&self.sent.sends.to_be_bytes());
+        out.extend_from_slice(&self.sent.lift.to_be_bytes());
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let read = || -> Option<Self> {
+            let (file, rest) = bytes.split_first_chunk::<16>()?;
+            let (layout, rest) = rest.split_first_chunk::<32>()?;
+            let (place, rest) = rest.split_first_chunk::<8>()?;
+            let (sends, rest) = rest.split_first_chunk::<4>()?;
+            let (lift, _) = rest.split_first_chunk::<4>()?;
+            Some(Self {
+                file: *file,
+                layout: *layout,
+                place: u64::from_be_bytes(*place),
+                sent: Sent {
+                    sends: u32::from_be_bytes(*sends),
+                    lift: u32::from_be_bytes(*lift),
+                },
+            })
+        };
+        read().ok_or_else(|| unnumbered(TOOK_KEY))
+    }
+}
+
+/// docs/spec/storage/durability.md, Marker
+pub(crate) fn numbered(name: &str, bytes: &[u8]) -> Result<u32, StorageError> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse::<i64>().ok())
+        .and_then(|number| u32::try_from(number).ok())
+        .ok_or_else(|| unnumbered(name))
+}
 
 macro_rules! states {
     ($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
@@ -171,11 +224,6 @@ impl Keys<'_> {
         self.counted(SENT_KEY)
     }
 
-    /// docs/spec/storage/durability.md, Marker
-    pub(crate) fn lift(&mut self) -> Result<u32, StorageError> {
-        self.counted(LIFT_KEY)
-    }
-
     /// docs/spec/sync/peers.yaml, Forked
     pub(crate) fn floor(&mut self) -> Result<u32, StorageError> {
         self.counted(FLOOR_KEY)
@@ -184,11 +232,7 @@ impl Keys<'_> {
     fn counted(&mut self, name: &'static str) -> Result<u32, StorageError> {
         Ok(self
             .kept_decoded(self.table(Table::Bootstrap).text(name), |bytes| {
-                std::str::from_utf8(bytes)
-                    .ok()
-                    .and_then(|text| text.parse::<i64>().ok())
-                    .and_then(|number| u32::try_from(number).ok())
-                    .ok_or_else(|| unnumbered(name))
+                numbered(name, bytes)
             })?
             .unwrap_or(0))
     }
@@ -205,11 +249,29 @@ impl Keys<'_> {
         self.delete(key);
     }
 
+    pub(crate) fn took(&mut self) -> Result<Option<Took>, StorageError> {
+        self.bootstrap_kept(TOOK_KEY, Took::decode)
+    }
+
+    /// docs/spec/storage/outbox.md, Keep
     pub(crate) fn layout(&mut self) -> Result<Layout, StorageError> {
-        if self.held(self.table(Table::Bootstrap))? {
+        let (mut taken, mut bootstrapped) = (false, false);
+        self.range(
+            self.table(Table::Bootstrap),
+            None,
+            lsm::Order::Asc,
+            2,
+            &mut |mut fields, _| {
+                let took = fields.text()? == TOOK_KEY;
+                taken |= took;
+                bootstrapped |= !took;
+                Ok(true)
+            },
+        )?;
+        if bootstrapped {
             return Ok(Layout::Bootstrapped);
         }
-        Ok(if self.held(&[][..])? {
+        Ok(if !taken && self.held(&[][..])? {
             Layout::Foreign
         } else {
             Layout::Empty

@@ -14,6 +14,7 @@
 )]
 
 use std::cell::RefCell;
+use std::ops::{Bound, ControlFlow};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -22,8 +23,12 @@ use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::Keys;
+use crate::keyspace::bootstrap::{LIFT_KEY, SENT_KEY, TOOK_KEY, Took, numbered};
+use crate::keyspace::key::Key;
 use crate::keyspace::names::Names;
-use crate::outbox::{Frame, HandedBack, Items, Latest, Outbox, Pinned, RESERVE};
+use crate::keyspace::table::Table;
+use crate::outbox::{Frame, HandedBack, KeepFile, Outbox, RESERVE};
+use crate::store::Sent;
 
 #[cold]
 #[optimize(size)]
@@ -361,28 +366,98 @@ impl Driver {
     /// docs/spec/storage/cipher.md, Key
     pub fn open(path: &str, key: &lsm::Key) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
-        if path.starts_with(":memory:") {
-            return Self::named(&io, Self::name(path), Self::outbox(path, false, key)?, key);
-        }
-        let proved = lsm::Engine::holds(io.as_ref(), STORE).map_err(engine)?;
-        let outbox = Self::outbox(path, proved, key)?;
-        Self::named(&io, STORE, outbox, key)
+        let memory = path.starts_with(":memory:");
+        let proved = !memory && lsm::Engine::holds(io.as_ref(), STORE).map_err(engine)?;
+        let [calls, other, _] = Self::files(path, proved)?;
+        let outbox = Self::outbox([calls, other], key)?;
+        let name = if memory { Self::name(path) } else { STORE };
+        Self::named(&io, name, outbox, key)
     }
 
-    /// docs/spec/storage/outbox.md, Key
-    fn outbox(path: &str, proved: bool, key: &lsm::Key) -> Result<Outbox, StorageError> {
-        let files = if path.starts_with(":memory:") {
+    /// The keep file of the store at `path`, whose directory entry its creation synced
+    /// (docs/spec/storage/outbox.md, Keep).
+    pub(crate) fn kept(path: &str, key: &lsm::Key) -> Result<KeepFile, StorageError> {
+        let [_, _, keep] = Self::files(path, true)?;
+        Ok(KeepFile::new(keep, Arc::new(lsm::Cipher::beside(key))))
+    }
+
+    /// Reads every item of the store at `path` that reads into its keep file
+    /// (docs/spec/storage/outbox.md, Keep).
+    pub(crate) fn keep(path: &str, key: &lsm::Key) -> Result<(), StorageError> {
+        // docs/spec/storage/durability.md, Names
+        let [calls, other, keep] = Self::files(path, false)?;
+        let file = KeepFile::new(keep, Arc::new(lsm::Cipher::beside(key)));
+        let outbox = Arc::new(Guarded::new(Self::outbox([calls, other], key)?));
+        let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(outbox));
+        let opened = Self::io(path).and_then(|io| {
+            lsm::Kept::open(io, STORE, Self::options(), key, &journal).map_err(engine)
+        });
+        let kept = match opened {
+            Ok(kept) => kept,
+            Err(StorageError::Layout(_) | StorageError::Engine(lsm::Error::Corrupt { .. })) => {
+                return file.begin([0; 16])?.whole(Sent::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut fill = file.begin(kept.store())?;
+        let prefix = Keys::table_at(Table::Items, 0).into_bytes();
+        let mut filled = Ok(());
+        kept.visit(
+            Bound::Included(&prefix),
+            Bound::Excluded(&Key::past(&prefix)),
+            &mut |_, value| {
+                filled = fill.item(value);
+                if filled.is_ok() {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            },
+        )
+        .map_err(engine)?;
+        filled?;
+        fill.whole(Self::sent(&kept))
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    fn sent(kept: &lsm::Kept) -> Sent {
+        let Ok(snapshot) = kept.snapshot() else {
+            return Sent::default();
+        };
+        let read = |name: &str| {
+            let key = Keys::table_at(Table::Bootstrap, 0).text(name);
+            snapshot.read(key.as_bytes()).ok().flatten()
+        };
+        if let Some(took) = read(TOOK_KEY).and_then(|bytes| Took::decode(&bytes).ok()) {
+            return took.sent;
+        }
+        let number = |name: &str| {
+            read(name)
+                .and_then(|bytes| numbered(name, &bytes).ok())
+                .unwrap_or(0)
+        };
+        Sent {
+            sends: number(SENT_KEY),
+            lift: number(LIFT_KEY),
+        }
+    }
+
+    fn files(path: &str, proved: bool) -> Result<[Arc<dyn lsm::File>; 3], StorageError> {
+        if path.starts_with(":memory:") {
             let memory = lsm::MemoryIo::new();
             let names = crate::outbox::names(Self::name(path));
             let mut files = Vec::with_capacity(names.len());
             for name in &names {
                 files.push(lsm::Io::open(&memory, name).map_err(engine)?);
             }
-            Self::four(files)?
-        } else {
-            Self::outbox_files(path, proved)?
-        };
-        Outbox::open(Self::counted(files), Arc::new(lsm::Cipher::beside(key)))
+            return Ok(Self::counted(Self::three(files)?));
+        }
+        Ok(Self::counted(Self::outbox_files(path, proved)?))
+    }
+
+    /// docs/spec/storage/outbox.md, Key
+    fn outbox(files: [Arc<dyn lsm::File>; 2], key: &lsm::Key) -> Result<Outbox, StorageError> {
+        Outbox::open(files, Arc::new(lsm::Cipher::beside(key)))
     }
 
     cfg_select! {
@@ -390,20 +465,20 @@ impl Driver {
             fn outbox_files(
                 path: &str,
                 _proved: bool,
-            ) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+            ) -> Result<[Arc<dyn lsm::File>; 3], StorageError> {
                 let names = crate::outbox::names(path);
                 let mut files = Vec::with_capacity(names.len());
                 for name in &names {
                     files.push(crate::opfs::file(name)?);
                 }
-                Self::four(files)
+                Self::three(files)
             }
         }
         _ => {
             fn outbox_files(
                 path: &str,
                 proved: bool,
-            ) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+            ) -> Result<[Arc<dyn lsm::File>; 3], StorageError> {
                 let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
                 let names = crate::outbox::names(Self::name(path));
                 let outbox = files
@@ -412,15 +487,15 @@ impl Driver {
                 if proved {
                     files.named();
                 }
-                Self::four(outbox)
+                Self::three(outbox)
             }
         }
     }
 
-    pub fn four(files: Vec<Arc<dyn lsm::File>>) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+    fn three(files: Vec<Arc<dyn lsm::File>>) -> Result<[Arc<dyn lsm::File>; 3], StorageError> {
         files
             .try_into()
-            .map_err(|_| StorageError::Invariant("the outbox is four files".to_owned()))
+            .map_err(|_| StorageError::Invariant("the outbox is three files".to_owned()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -490,19 +565,18 @@ impl Driver {
 
     cfg_select! {
         feature = "counters" => {
-            fn counted(files: [Arc<dyn lsm::File>; 4]) -> [Arc<dyn lsm::File>; 4] {
-                let [calls, other, kept, shelf] = files;
+            fn counted(files: [Arc<dyn lsm::File>; 3]) -> [Arc<dyn lsm::File>; 3] {
+                let [calls, other, keep] = files;
                 let counted = |file, class| lsm::counted::Counted::file(file, class, &crate::FILES);
                 [
                     counted(calls, lsm::counted::Class::Outbox),
                     counted(other, lsm::counted::Class::Outbox),
-                    counted(kept, lsm::counted::Class::Kept),
-                    counted(shelf, lsm::counted::Class::Kept),
+                    counted(keep, lsm::counted::Class::Kept),
                 ]
             }
         }
         _ => {
-            const fn counted(files: [Arc<dyn lsm::File>; 4]) -> [Arc<dyn lsm::File>; 4] {
+            const fn counted(files: [Arc<dyn lsm::File>; 3]) -> [Arc<dyn lsm::File>; 3] {
                 files
             }
         }
@@ -1173,34 +1247,6 @@ impl Driver {
         Ok(())
     }
 
-    /// docs/spec/storage/outbox.md, Kept, Records
-    pub(crate) fn outbox_items(
-        &self,
-        items: crate::outbox::ItemRecord,
-    ) -> Result<(), StorageError> {
-        self.live()?;
-        let frame = self
-            .outbox
-            .lock()
-            .pack_items(items)
-            .map_err(|error| self.outbox_failed(error))?;
-        self.outbox_stage(frame)
-    }
-
-    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/auth/partitions.yaml, Clear
-    pub(crate) fn outbox_clear(&self, identity: &str) -> Result<(), StorageError> {
-        self.live()?;
-        let frames = self
-            .outbox
-            .lock()
-            .clear(identity)
-            .map_err(|error| self.outbox_failed(error))?;
-        for frame in frames {
-            self.outbox_stage(frame)?;
-        }
-        Ok(())
-    }
-
     pub fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
         let Open::Begun { frames, .. } = &mut *open else {
@@ -1220,86 +1266,16 @@ impl Driver {
         Ok(())
     }
 
-    pub fn outbox_keep(
-        &self,
-        work: &mut dyn FnMut(&mut Outbox) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
-        self.live()?;
-        work(&mut self.outbox.lock()).map_err(|error| self.outbox_failed(error))
-    }
-
-    /// docs/spec/storage/outbox.md, Kept
-    pub fn outbox_keeping(
-        &self,
-        items: &mut dyn FnMut() -> Result<usize, StorageError>,
-    ) -> Result<usize, StorageError> {
-        let kept = self
-            .outbox_keep(&mut Outbox::keep_begin)
-            .and_then(|()| items())
-            .and_then(|kept| {
-                self.outbox_keep(&mut Outbox::keep_end)?;
-                self.fence(false)?;
-                Ok(kept)
-            });
-        if kept.is_err() && self.outbox.lock().unkeep() {
-            #[expect(
-                clippy::unused_result_ok,
-                reason = "the keep's own failure is returned; the index before it still waits, and \
-                    the next outbox write writes it"
-            )]
-            self.outbox_write(&[]).ok();
-        }
-        kept
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
-    pub fn outbox_open(
-        &self,
-        identity: &str,
-    ) -> Result<Option<(Items, Latest, Pinned)>, StorageError> {
-        let pinned = self.outbox_read(&mut Outbox::pin);
-        let Some(items) = self.outbox_read(&mut |outbox| outbox.items(identity)) else {
-            return Ok(None);
-        };
-        let latest = self.outbox_read(&mut |outbox| outbox.latest(identity))?;
-        Ok(Some((items, latest, pinned)))
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
-    pub fn outbox_shelve(
-        &self,
-        pinned: &Pinned,
-        identity: &str,
-        restored: &[(u64, u64)],
-    ) -> Result<(), StorageError> {
-        if restored.is_empty() {
-            return Ok(());
-        }
-        self.fence(false)?;
-        self.outbox.lock().shelve(pinned, identity, restored);
-        self.outbox_write(&[])?;
-        Ok(())
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
-    pub fn outbox_land(&self) -> Result<(), StorageError> {
-        if self.outbox.lock().naming() {
-            self.outbox_write(&[])?;
-        }
-        Ok(())
-    }
-
     pub fn outbox_read<T>(&self, work: &mut dyn FnMut(&mut Outbox) -> T) -> T {
         work(&mut self.outbox.lock())
     }
 
     fn outbox_write(&self, frames: &[Frame]) -> Result<u64, StorageError> {
         let mut outbox = self.outbox.lock();
-        let naming = outbox.naming();
         let at = outbox
             .append(frames)
             .map_err(|error| self.outbox_failed(error))?;
-        if !naming && (frames.is_empty() || !self.durable()) {
+        if !self.durable() {
             return Ok(at);
         }
         outbox

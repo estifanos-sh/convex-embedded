@@ -3,7 +3,6 @@ use sequence::room::Author;
 use crate::keyspace::Keys;
 use crate::keyspace::bootstrap::{ACTIVE_GENERATION_KEY, Layout};
 use crate::keyspace::replicas::ReplicaRecord;
-use crate::outbox::ItemRecord;
 use crate::store::receivers::{Identity, Stepped};
 use crate::store::{Clock, IDENTITY_STATE_META, StorageError, Txn};
 use crate::types::IdentityState;
@@ -128,18 +127,14 @@ impl Identity<'_, Stepped> {
                     txn.driver
                         .keys(&mut |keys| keys.documents_clear(&table.name, &identity))?;
                 }
-                let (items, carried) = txn
-                    .driver
+                // docs/spec/storage/outbox.md, Restored
+                txn.driver
                     .keys(&mut |keys| cleared_but_own(keys, &identity, rooms))?;
-                txn.driver.outbox_clear(&identity)?;
                 txn.holds_release_identity(&identity)?;
                 txn.write_replica_for_identity(&identity, &record)?;
                 txn.driver
                     .keys(&mut |keys| keys.field_replica_write(&identity, &numbered))?;
                 txn.commit_seq_high_delete()?;
-                if carried {
-                    txn.driver.outbox_items(items)?;
-                }
                 let landing = txn.fields_landed_next()?;
                 txn.fields_gone(landing)
             })?;
@@ -167,7 +162,7 @@ fn cleared_but_own(
     keys: &mut Keys<'_>,
     identity: &str,
     rooms: &[(String, Author)],
-) -> Result<(ItemRecord, bool), StorageError> {
+) -> Result<(), StorageError> {
     let own = rooms
         .iter()
         .map(|(room, me)| {
@@ -177,16 +172,11 @@ fn cleared_but_own(
         .collect::<Result<Vec<_>, StorageError>>()?;
     keys.identity_clear(identity)?;
     keys.origin_identity_clear(identity)?;
-    let mut items = ItemRecord::new(identity);
-    let mut carried = false;
+    keys.restore_owe(identity)?;
     for (room, author, kept) in &own {
         keys.room_own_write(identity, room, *author, kept)?;
-        for (turn, record) in kept {
-            items.framed((room.as_str(), *author, *turn), record);
-            carried = true;
-        }
     }
-    Ok((items, carried))
+    Ok(())
 }
 
 /// docs/spec/sync/auth/partitions.yaml, Principal

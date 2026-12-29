@@ -162,9 +162,9 @@ impl<'a> Step<'a> {
 
 /// docs/spec/storage/durability.md, Marker
 #[derive(Clone, Copy, Default)]
-struct Sent {
-    sends: u32,
-    lift: u32,
+pub(crate) struct Sent {
+    pub(crate) sends: u32,
+    pub(crate) lift: u32,
 }
 
 pub struct EmbeddedStore {
@@ -181,8 +181,8 @@ pub struct EmbeddedStore {
     commit_seq: Guarded<Option<i64>>,
     path_key: String,
     operation_lock: Arc<Guarded<core::Found>>,
-    /// docs/spec/storage/durability.md, Marker
-    emptied: Option<Sent>,
+    /// docs/spec/storage/outbox.md, Keep
+    emptied: bool,
     #[cfg(not(target_arch = "wasm32"))]
     owner_lease: Guarded<Option<Arc<OwnerLease>>>,
     tables: Guarded<documents::Tables>,

@@ -68,7 +68,6 @@ pub(crate) enum Reconcile {
 pub(crate) enum Carry {
     Requeue,
     Replay(Replays),
-    Land,
     Open,
     Restore(Box<Opened>),
     Shelve(Box<Opened>),
@@ -131,10 +130,6 @@ fn carried(
             outbox
                 .replay(handlers.replayed(call)?)
                 .map(Landed::Replayed)
-        }
-        Carry::Land => {
-            outbox.carried()?;
-            outbox.land().map(|()| Landed::Done)
         }
         Carry::Open => outbox
             .open()
@@ -330,10 +325,19 @@ impl Open {
         }
         self.relaunched(turn, replaying.placed);
         self.unrejoined(turn);
-        Carry::Land
+        self.all_requeued(turn)
     }
 
-    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Damaged
+    /// docs/spec/sync/keys.yaml, Borne
+    fn all_requeued(&mut self, turn: &mut Turn<'_>) -> Carry {
+        self.sealer.requeued(
+            turn.store,
+            (&mut turn.budget.broken, &mut turn.budget.slots.keys),
+        );
+        Carry::Open
+    }
+
+    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Rot
     pub(crate) fn unrejoined(&mut self, turn: &mut Turn<'_>) {
         for call in self.hosted.unread(self.calls.partition()) {
             self.settle(turn, call, crate::hosted::indeterminate());
@@ -375,7 +379,7 @@ impl Open {
                 self.watches.hide(hidden);
                 if requeued.replays.is_empty() {
                     self.unrejoined(turn);
-                    Carry::Land
+                    self.all_requeued(turn)
                 } else {
                     self.replication.owe();
                     Carry::Replay(Replays {
@@ -398,14 +402,6 @@ impl Open {
                 #[cfg(not(feature = "counters"))]
                 drop(replayed);
                 self.replays_left(turn, replaying)
-            }
-            (Carry::Land, Landed::Done) => {
-                // docs/spec/sync/keys.yaml, Borne
-                self.sealer.requeued(
-                    turn.store,
-                    (&mut turn.budget.broken, &mut turn.budget.slots.keys),
-                );
-                Carry::Open
             }
             (Carry::Open, Landed::Opened(Some(restoring))) => Carry::Restore(restoring),
             (Carry::Open, Landed::Opened(None)) => Carry::Place,

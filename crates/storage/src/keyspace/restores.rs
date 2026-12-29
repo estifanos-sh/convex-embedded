@@ -19,32 +19,6 @@ impl Keys<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn restore_skip(
-        &mut self,
-        identity: &str,
-        (table, row): (&str, &str),
-        gone: bool,
-    ) -> Result<(), StorageError> {
-        let key = self.rowed(Table::Restores, identity, table, row)?;
-        if gone {
-            self.write(key, Vec::new());
-        } else {
-            self.delete(key);
-        }
-        Ok(())
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn restore_skips(
-        &self,
-        identity: &str,
-        (table, row): (&str, &str),
-    ) -> Result<bool, StorageError> {
-        let key = self.rowed(Table::Restores, identity, table, row)?;
-        self.holds(key)
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn restore_refuses(&self) -> Result<bool, StorageError> {
         self.holds(self.table(Table::Restores))
     }

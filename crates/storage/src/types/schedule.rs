@@ -45,7 +45,7 @@ impl ScheduledJob {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Items; docs/spec/mutations/scheduler.yaml, Ended
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
     pub(crate) fn kept(&self) -> value::Value {
         let text = |text: &str| value::Value::String(text.to_owned());
         let mut fields = value::Object::from([
@@ -62,7 +62,7 @@ impl ScheduledJob {
         value::Value::Object(fields)
     }
 
-    /// docs/spec/storage/outbox.md, Items; docs/spec/mutations/scheduler.yaml, Ended
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
     pub(crate) fn decode(job_id: String, kept: &value::Value) -> Option<Self> {
         let value::Value::Object(fields) = kept else {
             return None;

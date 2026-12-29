@@ -44,9 +44,9 @@ meets, an arena record, a replay the open refuses (Torn)), or a record of the st
 codec refuses or that decodes to what its reader cannot take (storage/layout.md, Emptied), which the
 step that read it ends, ends the instance as an unreadable store does at open:
 that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
-first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep
-nothing beyond what the outbox already holds, its local rows and `rejected` revisions restored
-(storage/outbox.md, Kept, Restored). The calls in flight and those
+first, once what reads of them is kept (storage/outbox.md, Keep), its outbox kept and replayed
+(storage/outbox.md, Recovery); its local rows and `rejected` revisions are restored as far as they
+read (storage/outbox.md, Kept, Restored). The calls in flight and those
 taken after are carried to the reopened instance as an emptying reset carries them (sync/reset.md,
 Carried), a scheduled job's run excepted; a mutation it deferred to the deployment, whose barrier the
 unreadable store cannot name, waits until the reopened outbox places its kept forward and answers
@@ -66,7 +66,7 @@ A read the platform fails (an I/O error reading a segment block or an arena reco
 a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_STORAGE`
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
 on (a refused marker write is no read and ends it as a failed sync does, Sync), and the next call that needs those bytes reads them again, as the outbox leaves a range it
-cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag,
+cannot read where it lies and goes on (storage/outbox.md, Left). Only bytes read whole that a tag,
 a structure check or a store record's codec refuses are Corrupt: every decode of bytes the store wrote
 (a document, a field's rows, a revision and its snapshot, an origin record, a kept room frame or
 landing, a migration's marker) fails through the one decode of a store record, which ends the
@@ -78,7 +78,7 @@ host's argument or a run's or a commit's document answers `EMBEDDED_INVALID_ARGU
 `EMBEDDED_PEER_REFUSED` (patterns.yaml, Contained). Every external byte enters the store
 only after the same codec and structure check its readers enforce, at the door it enters by
 (deployment, peer); a stored structure that then fails a check is the store's own damage
-(Corrupt). The outbox's own frames keep their handling (storage/outbox.md, Damaged).
+(Corrupt). The outbox's own frames keep their handling (storage/outbox.md, Rot, Keep).
 
 A store step remembers the first failure the engine, arena or outbox hands it. Even if its work
 catches the failure and returns success, each later keyspace commit in the step rolls back and
@@ -112,7 +112,7 @@ their publications. A commit of the device's store held across a reopen answers 
 holds it: the reopen reads back every frame the log holds, an unfenced tail included, writes them again and
 syncs them before it opens unless a clean close shut the file (storage/outbox.md, Rewritten), so a failed sync or a panic
 loses none, and the commit answers as it was only once that sync made it durable. A corrupt end empties the store,
-keeping only what the outbox holds, its calls and the items its commits kept (Corrupt). A held commit of the device's store whose push the outbox
+keeping what reads of it and what the outbox holds, its calls (Corrupt). A held commit of the device's store whose push the outbox
 replays (storage/outbox.md, Reconcile) answers as that replay settles: as the device answered it once
 the deployment applies it, with the deployment's typed refusal once refused, and
 `EMBEDDED_COMMIT_INDETERMINATE` (Unknown) where the deployment's outcome is not known here or the

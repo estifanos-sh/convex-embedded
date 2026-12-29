@@ -116,7 +116,7 @@ Stated:
     at the deployment's write alike: a file stated plain named in a keyed audience's field, or one
     stated sealed in a keyless audience's, is refused `EMBEDDED_INVALID_ARGUMENT`, writing nothing,
     so neither side alone stands between a plain file and a sealed audience. The outbox spells a
-    sealed file's record by its source, `sealed` (storage/outbox.md, Items).
+    sealed file's record by its source, `sealed` (storage/outbox.md, Kept).
   from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.OnePath]
 
 Named:

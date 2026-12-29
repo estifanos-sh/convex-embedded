@@ -2,19 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
-use crate::keyspace::schedules::SCHEDULED_FUNCTIONS;
-use crate::outbox::{
-    At, Carried, Filed, Forward, Frame, Items, Keep, Latest, Outcome, Pinned, Restored,
-};
+use crate::outbox::{Carried, Forward, Frame, ItemRecord, KeptItem, Outcome};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::receivers::scoped;
 use crate::store::revision::{Left, Refused};
 use crate::store::{
-    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, FileState, IdMap,
-    IdMappingContent, StorageError, Txn, WriteBatch,
+    CommitMutation, CommitOptions, CommitSource, DocWrite, IdMap, IdMappingContent, StorageError,
+    Txn, WriteBatch,
 };
 use crate::types::REVISIONS;
 use crate::types::write::Uncommitted;
@@ -123,21 +119,17 @@ pub struct Replayed {
 
 /// docs/spec/storage/outbox.md, Restored
 pub struct Opened {
-    items: Items,
-    at: At,
-    latest: Latest,
-    unshelved: Vec<(u64, u64)>,
+    identity: String,
+    after: Vec<u8>,
     damaged: usize,
     written: usize,
     untold: Vec<String>,
-    pinned: Pinned,
 }
 
 impl Opened {
     /// docs/spec/storage/outbox.md, Restored
     pub fn land(&mut self, batch: Batch) -> bool {
-        self.at = batch.at;
-        self.unshelved.extend(batch.restored);
+        self.after = batch.after;
         self.damaged += batch.damaged;
         self.written += batch.written;
         self.untold.extend(batch.untold);
@@ -147,8 +139,7 @@ impl Opened {
 
 /// docs/spec/storage/outbox.md, Restored
 pub struct Batch {
-    at: At,
-    restored: Vec<(u64, u64)>,
+    after: Vec<u8>,
     damaged: usize,
     written: usize,
     end: bool,
@@ -168,6 +159,29 @@ impl Batch {
     #[must_use]
     pub const fn keyed(&self) -> bool {
         self.keyed
+    }
+}
+
+/// docs/spec/storage/outbox.md, Restored
+#[derive(Default)]
+pub struct Restored {
+    pub written: usize,
+    pub damaged: usize,
+    /// docs/spec/storage/outbox.md, Restored
+    pub cut: Vec<CutFrames>,
+}
+
+impl Restored {
+    /// docs/spec/storage/outbox.md, Restored
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub fn report(&self) -> String {
+        format!(
+            "{} kept items cannot be read; they were preserved",
+            self.damaged
+        )
     }
 }
 
@@ -238,62 +252,43 @@ impl Outbox<'_> {
 
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
-        self.store
-            .read(|txn| txn.driver.outbox_keeping(&mut || txn.keep_all()))
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
-    pub fn land(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.driver.outbox_land())
+        self.store.read(|txn| txn.keep_all())
     }
 
     /// docs/spec/storage/outbox.md, Restored
     pub fn open(&self) -> Result<Option<Opened>, StorageError> {
         self.store.read(|txn| {
+            // docs/spec/storage/outbox.md, Index
+            txn.driver.outbox_read(&mut crate::outbox::Outbox::release);
             let identity = txn.identity_key.read().as_ref().to_owned();
-            if !txn.driver.keys(&mut |keys| keys.restore_owes(&identity))? {
-                return Ok(None);
-            }
-            Ok(txn
-                .driver
-                .outbox_open(&identity)?
-                .map(|(items, latest, pinned)| Opened {
-                    items,
-                    at: At::default(),
-                    latest,
-                    unshelved: Vec::new(),
-                    untold: Vec::new(),
-                    damaged: 0,
-                    written: 0,
-                    pinned,
-                }))
+            let owes = txn.driver.keys(&mut |keys| keys.restore_owes(&identity))?;
+            Ok(owes.then(|| Opened {
+                identity,
+                after: Vec::new(),
+                damaged: 0,
+                written: 0,
+                untold: Vec::new(),
+            }))
         })
     }
 
     /// docs/spec/storage/outbox.md, Restored
     pub fn restore(&self, restoring: &Opened) -> Result<Batch, StorageError> {
-        self.store.read(|txn| {
-            txn.restore_batch(
-                &mut restoring.items.reopened(restoring.at),
-                &restoring.latest,
-            )
-        })
+        self.store
+            .read(|txn| txn.restore_batch(&restoring.identity, restoring.after.clone()))
     }
 
     /// docs/spec/storage/outbox.md, Restored
     pub fn shelve(&self, restoring: &Opened) -> Result<Restored, StorageError> {
         self.store.read(|txn| {
-            let identity = restoring.items.identity();
-            txn.driver
-                .outbox_shelve(&restoring.pinned, identity, &restoring.unshelved)?;
             // docs/spec/storage/outbox.md, Restored
             let cut = txn.atomic(|| {
-                // docs/spec/storage/outbox.md, Restored
                 let mut cut = Vec::new();
                 for id in &restoring.untold {
                     cut.extend(txn.cut_frames_settle(id)?);
                 }
-                txn.driver.keys(&mut |keys| keys.restore_settle(identity))?;
+                txn.driver
+                    .keys(&mut |keys| keys.restore_settle(&restoring.identity))?;
                 Ok(cut)
             })?;
             Ok(Restored {
@@ -307,7 +302,6 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Restored
     #[cfg(feature = "counters")]
     pub fn restore_all(&self) -> Result<Restored, StorageError> {
-        self.land()?;
         let Some(mut restoring) = self.open()? else {
             return Ok(Restored::default());
         };
@@ -534,14 +528,6 @@ impl Outbox<'_> {
                 }
                 Ok(requeued)
             })
-        })
-    }
-
-    /// docs/spec/storage/outbox.md, Index
-    pub fn carried(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.driver.outbox_read(&mut crate::outbox::Outbox::release);
-            Ok(())
         })
     }
 
@@ -846,16 +832,6 @@ impl Txn<'_> {
     }
 }
 
-impl Restore<'_> {
-    fn pending(&self) -> bool {
-        !self.restored.is_empty()
-            || self.invalid
-            || !self.jobs.is_empty()
-            || !self.device.doc_writes.is_empty()
-            || !self.remote.doc_writes.is_empty()
-    }
-}
-
 #[derive(Default)]
 struct Restore<'a> {
     device: WriteBatch<'a>,
@@ -870,21 +846,16 @@ struct Restore<'a> {
     refused: std::collections::BTreeSet<String>,
     /// docs/spec/storage/outbox.md, Restored
     invalid: bool,
-    restored: Vec<(u64, u64)>,
     untold: Vec<String>,
-    bytes: usize,
 }
 
 impl Txn<'_> {
     /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn restores_owe(&self) -> Result<(), StorageError> {
-        let partitions = self
-            .driver
-            .outbox_read(&mut crate::outbox::Outbox::partitions);
         self.driver.keys(&mut |keys| {
             keys.restore_refuse(false);
-            for partition in &partitions {
-                keys.restore_owe(partition)?;
+            for partition in keys.item_partitions()? {
+                keys.restore_owe(&partition)?;
             }
             Ok(())
         })
@@ -898,7 +869,6 @@ impl Txn<'_> {
         for identity in identities {
             kept += self.keep_pairs(&identity)?;
             kept += self.keep_mapped(&identity)?;
-            kept += self.keep_files(&identity)?;
             kept += self.keep_keyrings(&identity)?;
         }
         Ok(kept)
@@ -906,14 +876,15 @@ impl Txn<'_> {
 
     /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/keys.yaml, Borne
     fn keep_keyrings(&self, identity: &str) -> Result<usize, StorageError> {
-        let roots = self
-            .driver
-            .keys(&mut |keys| keys.keyrings_unlanded(identity))?;
-        if !roots.is_empty() {
-            self.driver
-                .outbox_keep(&mut |outbox| outbox.keep_keyrings(identity, &roots))?;
-        }
-        Ok(roots.len())
+        self.driver.keys(&mut |keys| {
+            let roots = keys.keyrings_unlanded(identity)?;
+            for (root, entries) in &roots {
+                let mut item = ItemRecord::new(identity);
+                item.keyring(root, entries);
+                keys.item_write(identity, ("", &value::Hex::encode(root)), item.finish())?;
+            }
+            Ok(roots.len())
+        })
     }
 
     /// docs/spec/storage/ids.md, Reset
@@ -921,15 +892,16 @@ impl Txn<'_> {
         let mut after: Option<Vec<u8>> = None;
         let mut kept = 0;
         loop {
-            let mut pairs = Vec::new();
             let next = self.driver.keys(&mut |keys| {
-                keys.lineage_minted(identity, after.as_deref(), lsm::STEP, &mut pairs)
+                let mut pairs = Vec::new();
+                let next =
+                    keys.lineage_minted(identity, after.as_deref(), lsm::STEP, &mut pairs)?;
+                for (table, id, to) in &pairs {
+                    keys.item_paired(identity, (table, id, to))?;
+                }
+                kept += pairs.len();
+                Ok(next)
             })?;
-            kept += pairs.len();
-            if !pairs.is_empty() {
-                self.driver
-                    .outbox_keep(&mut |outbox| outbox.keep_pairs(identity, &pairs))?;
-            }
             let Some(next) = next else {
                 return Ok(kept);
             };
@@ -951,7 +923,7 @@ impl Txn<'_> {
                 })?;
                 let done = page.len() < lsm::STEP;
                 after = page.last().map(|mapping| mapping.local_id.clone());
-                let pairs: Vec<(String, String, String)> = page
+                let pairs: Vec<(String, String)> = page
                     .into_iter()
                     .filter(|mapping| {
                         value::Minted::decode(&mapping.local_id)
@@ -959,19 +931,21 @@ impl Txn<'_> {
                     })
                     .filter_map(|mapping| match mapping.mapping {
                         crate::types::IdMappingContent::Mapped { convex_id } => {
-                            Some((table.name.clone(), convex_id, mapping.local_id))
+                            Some((convex_id, mapping.local_id))
                         }
                         crate::types::IdMappingContent::Placed { convex_id } => {
-                            Some((table.name.clone(), mapping.local_id, convex_id))
+                            Some((mapping.local_id, convex_id))
                         }
                         _ => None,
                     })
                     .collect();
                 kept += pairs.len();
-                if !pairs.is_empty() {
-                    self.driver
-                        .outbox_keep(&mut |outbox| outbox.keep_pairs(identity, &pairs))?;
-                }
+                self.driver.keys(&mut |keys| {
+                    for (from, to) in &pairs {
+                        keys.item_paired(identity, (&table.name, from, to))?;
+                    }
+                    Ok(())
+                })?;
                 if done {
                     break;
                 }
@@ -981,196 +955,57 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    fn restore_batch(&self, items: &mut Items, latest: &Latest) -> Result<Batch, StorageError> {
+    fn restore_batch(&self, identity: &str, mut after: Vec<u8>) -> Result<Batch, StorageError> {
+        let mut items = Vec::new();
+        let more = self
+            .driver
+            .keys(&mut |keys| keys.items_read(identity, &mut after, &mut items))?;
         let mut rows = Restore::default();
-        let mut written = 0;
-        let end = loop {
-            let Some(keep) = items.next()? else {
-                break true;
+        let (mut written, mut damaged) = (0, 0);
+        for item in &items {
+            let Ok(item) = KeptItem::decode(item) else {
+                damaged += 1;
+                continue;
             };
-            match keep {
+            match item {
                 // docs/spec/storage/outbox.md, Kept
-                keep @ (Keep::Row { .. } | Keep::Rejected { .. }) => {
-                    let extent = items.done()?;
-                    let (table, id, mut value) = match keep {
-                        Keep::Row { table, id, value } => (table, id, value),
-                        Keep::Rejected { id, value } => (REVISIONS.to_owned(), id, value),
-                        _ => continue,
-                    };
-                    let key = if table == REVISIONS {
-                        (String::new(), id)
-                    } else {
-                        (table, id)
-                    };
-                    let table = if key.0.is_empty() { REVISIONS } else { &key.0 };
-                    // docs/spec/storage/outbox.md, Restored
-                    if latest.get(&key) == Some(&extent.0)
-                        && !self.driver.keys(&mut |keys| {
-                            keys.restore_skips(items.identity(), (table, &key.1))
-                        })?
-                    {
-                        self.driver
-                            .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
-                        written += self
-                            .restore_row(&mut rows, table, &key.1, value)?
-                            .unwrap_or(0);
-                    }
+                KeptItem::Row { table, id, value } => {
+                    written += self.restore_row(&mut rows, &table, &id, value)?;
                 }
-                Keep::Gone { .. } | Keep::Retracted { .. } => {}
-                keep @ (Keep::Framed { .. } | Keep::Pushed { .. }) => {
-                    rows.untold.extend(self.restore_room(items, latest, keep)?);
+                KeptItem::Rejected { id, value } => {
+                    written += self.restore_row(&mut rows, REVISIONS, &id, value)?;
+                }
+                // docs/spec/sync/peers.yaml, Forked, Headed
+                KeptItem::Framed { table, id, record } => {
+                    self.restore_framed(identity, (&table, &id), &record)?;
+                }
+                KeptItem::Pushed { id, rooms } => {
+                    rows.untold.extend(self.restore_pushed(&id, &rooms)?);
                 }
                 // docs/spec/mutations/scheduler.yaml, Ended
-                Keep::Job { id, value } => {
-                    written += self.restore_job(&mut rows, items, latest, id, value)?;
+                KeptItem::Job { id, value } => {
+                    written += self.restore_job(&mut rows, id, &value)?;
                 }
                 // docs/spec/sync/keys.yaml, Borne
-                Keep::Keyring { entries } => {
-                    rows.bytes += entries.iter().map(|entry| entry.bytes.len()).sum::<usize>();
-                    rows.keyrings.extend(entries);
-                    rows.restored.push(items.done()?);
-                }
-                Keep::Pair { table, from, to } => {
-                    if self.store().validate_id_mapping_table(&table).is_err() {
-                        continue;
-                    }
-                    rows.bytes += table.len() + from.len() + to.len();
-                    rows.pairs.push((table, from, to));
-                    rows.restored.push(items.done()?);
-                }
-                Keep::File {
-                    id,
-                    content_type,
-                    url,
-                    created,
-                    size,
-                } => {
-                    if rows.pending() {
-                        let at = items.before();
-                        return self.restored(&mut rows, (at, items.damaged()), (written, false));
-                    }
-                    let metadata = FileMetadata {
-                        storage_id: id,
-                        sha256: String::new(),
-                        size: 0,
-                        content_type,
-                        created_time: Some(created),
-                        updated_time: created,
-                        state: crate::store::file::restored(url.as_deref()),
-                    };
-                    let named = url.as_deref() != Some(crate::store::file::UNNAMED_URL);
-                    match self.restore_file(items, (metadata, named), size) {
-                        Ok((file, extent)) => {
-                            return Ok(Batch {
-                                at: items.after(),
-                                restored: vec![extent],
-                                damaged: items.damaged(),
-                                written: file,
-                                end: false,
-                                untold: std::mem::take(&mut rows.untold),
-                                keyed: false,
-                            });
-                        }
-                        Err(StorageError::Outbox(_)) => items.abandon()?,
-                        Err(error) => return Err(error),
+                KeptItem::Keyring { entries } => rows.keyrings.extend(entries),
+                KeptItem::Pair { table, from, to } => {
+                    if self.store().validate_id_mapping_table(&table).is_ok() {
+                        rows.pairs.push((table, from, to));
                     }
                 }
-            }
-            if rows.bytes >= lsm::STEP {
-                break false;
-            }
-        };
-        self.restored(&mut rows, (items.after(), items.damaged()), (written, end))
-    }
-
-    fn restored(
-        &self,
-        rows: &mut Restore<'_>,
-        (at, damaged): (At, usize),
-        (written, end): (usize, bool),
-    ) -> Result<Batch, StorageError> {
-        let keyed = !rows.keyrings.is_empty();
-        Ok(Batch {
-            at,
-            keyed,
-            restored: self.restore_flush(rows)?,
-            damaged,
-            written,
-            end,
-            untold: std::mem::take(&mut rows.untold),
-        })
-    }
-
-    fn keep_files(&self, identity: &str) -> Result<usize, StorageError> {
-        let mut after: Option<String> = None;
-        let mut kept = 0;
-        loop {
-            let page = self.driver.keys(&mut |keys| {
-                keys.id_mappings_page(identity, "_storage", after.as_deref(), 64)
-            })?;
-            let Some(last) = page.last() else {
-                return Ok(kept);
-            };
-            after = Some(last.local_id.clone());
-            for mapping in page {
-                if mapping.mapping != crate::types::IdMappingContent::Local {
-                    continue;
-                }
-                let id = mapping.local_id;
-                let Some(metadata) = self
-                    .driver
-                    .keys(&mut |keys| keys.file_read(identity, &id))?
-                else {
-                    continue;
-                };
-                let named = self
-                    .driver
-                    .keys(&mut |keys| keys.upload_read(identity, &id))?
-                    .is_some();
-                let Some(digest) = value::Hex::array::<32>(&metadata.sha256) else {
-                    continue;
-                };
-                let Some(content) = self.driver.keys(&mut |keys| keys.content_read(&digest))?
-                else {
-                    continue;
-                };
-                let Some(body) = self.driver.keys(&mut |keys| keys.body_read(content.id))? else {
-                    continue;
-                };
-                let Some(created) = metadata.created_time else {
-                    continue;
-                };
-                let filed = Filed {
-                    id: &id,
-                    content_type: metadata.content_type.as_deref(),
-                    url: match metadata.state {
-                        FileState::Local => Some(crate::store::file::LOCAL_URL),
-                        _ if metadata.sealed() => Some(crate::store::file::SEALED_URL),
-                        _ => (!named).then_some(crate::store::file::UNNAMED_URL),
-                    },
-                    created,
-                    size: body.size,
-                };
-                let mut index = 0;
-                self.driver.outbox_keep(&mut |outbox| {
-                    outbox.keep_file(identity, &filed, &mut |chunk| {
-                        let Some(at) = (index < body.runs.count())
-                            .then(|| body.runs.at(index))
-                            .flatten()
-                        else {
-                            return Ok(false);
-                        };
-                        self.driver
-                            .arenas()
-                            .read_into(body.arena, at, Arenas::chunk(body.size, index), chunk)
-                            .map_err(|error| self.driver.failed(error))?;
-                        index += 1;
-                        Ok(true)
-                    })
-                })?;
-                kept += 1;
             }
         }
+        let keyed = !rows.keyrings.is_empty();
+        let untold = std::mem::take(&mut rows.untold);
+        self.restore_flush(rows)?;
+        Ok(Batch {
+            after,
+            keyed,
+            damaged,
+            written,
+            end: !more,
+            untold,
+        })
     }
 
     /// docs/spec/storage/outbox.md, Replay
@@ -1193,32 +1028,18 @@ impl Txn<'_> {
     fn restore_job(
         &self,
         rows: &mut Restore<'_>,
-        items: &mut Items,
-        latest: &Latest,
         id: String,
-        mut value: Value,
+        value: &Value,
     ) -> Result<usize, StorageError> {
-        let extent = items.done()?;
-        let key = (SCHEDULED_FUNCTIONS.to_owned(), id);
-        if latest.get(&key) != Some(&extent.0)
-            || self.driver.keys(&mut |keys| {
-                keys.restore_skips(items.identity(), (SCHEDULED_FUNCTIONS, &key.1))
-            })?
-        {
-            return Ok(0);
-        }
-        self.driver
-            .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
-        let held = self.schedule_read(&key.1)?;
+        let held = self.schedule_read(&id)?;
         let Some(job) =
-            crate::types::ScheduledJob::decode(key.1, &value).filter(|job| job.state.finished())
+            crate::types::ScheduledJob::decode(id, value).filter(|job| job.state.finished())
         else {
             return Ok(0);
         };
         if !held.is_none_or(|held| held.state == crate::types::ScheduledState::Pending) {
             return Ok(0);
         }
-        rows.bytes += job.name.len();
         rows.jobs.push(job);
         Ok(1)
     }
@@ -1229,26 +1050,26 @@ impl Txn<'_> {
         table: &str,
         id: &str,
         value: value::Value,
-    ) -> Result<Option<usize>, StorageError> {
+    ) -> Result<usize, StorageError> {
         let Ok(def) = self.store().def(table) else {
-            return Ok(None);
+            return Ok(0);
         };
         let remote = table == REVISIONS;
         if def.placement != TablePlacement::Device && !remote {
-            return Ok(None);
+            return Ok(0);
         }
         let value::Value::Object(mut fields) = value else {
-            return Ok(None);
+            return Ok(0);
         };
         if self.doc_has(table, id)? {
-            return Ok(Some(0));
+            return Ok(0);
         }
         if remote {
             crate::store::revision::kept(&mut fields);
         }
         let Some(fields) = self.schema_holds(table, fields)? else {
             rows.invalid |= !remote;
-            return Ok(None);
+            return Ok(0);
         };
         // docs/spec/mutations/revisions.yaml, Refused
         if remote
@@ -1265,13 +1086,12 @@ impl Txn<'_> {
             std::borrow::Cow::Owned(value::Value::Object(fields).encode()),
             now,
         )?;
-        rows.bytes += write.data.len();
         if remote {
             rows.remote.doc_writes.push(write);
         } else {
             rows.device.doc_writes.push(write);
         }
-        Ok(Some(1))
+        Ok(1)
     }
 
     fn schema_holds(
@@ -1296,34 +1116,6 @@ impl Txn<'_> {
             fields.insert("_creationTime".to_owned(), time);
         }
         Ok(Some(fields))
-    }
-
-    /// docs/spec/storage/outbox.md, Restored; docs/spec/sync/peers.yaml, Forked, Headed
-    fn restore_room(
-        &self,
-        items: &mut Items,
-        latest: &Latest,
-        keep: Keep,
-    ) -> Result<Option<String>, StorageError> {
-        let extent = items.done()?;
-        let newest = |table: &str, id: &str| {
-            latest.get(&(table.to_owned(), id.to_owned())) == Some(&extent.0)
-        };
-        match keep {
-            Keep::Framed {
-                table,
-                id,
-                record: Some(record),
-            } if newest(&table, &id) => {
-                self.restore_framed(items.identity(), (&table, &id), &record)?;
-                Ok(None)
-            }
-            Keep::Pushed {
-                id,
-                rooms: Some(rooms),
-            } if newest(crate::outbox::PUSHES, &id) => self.restore_pushed(&id, &rooms),
-            _ => Ok(None),
-        }
     }
 
     /// docs/spec/storage/outbox.md, Restored; docs/spec/sync/peers.yaml, Forked
@@ -1368,19 +1160,17 @@ impl Txn<'_> {
         Ok((!queued).then(|| mutation_id.to_owned()))
     }
 
-    fn restore_flush(&self, rows: &mut Restore<'_>) -> Result<Vec<(u64, u64)>, StorageError> {
-        if !rows.pending() {
-            return Ok(Vec::new());
-        }
-        let device = std::mem::take(&mut rows.device);
-        let remote = std::mem::take(&mut rows.remote);
-        let refused = std::mem::take(&mut rows.refused);
-        let invalid = std::mem::take(&mut rows.invalid);
-        let restored = std::mem::take(&mut rows.restored);
-        let pairs = std::mem::take(&mut rows.pairs);
-        let keyrings = std::mem::take(&mut rows.keyrings);
-        let jobs = std::mem::take(&mut rows.jobs);
-        rows.bytes = 0;
+    fn restore_flush(&self, rows: Restore<'_>) -> Result<(), StorageError> {
+        let Restore {
+            device,
+            remote,
+            refused,
+            invalid,
+            pairs,
+            keyrings,
+            jobs,
+            untold: _,
+        } = rows;
         let now = self.store().clock.lock().reading.now_ms();
         self.atomic(|| {
             if invalid {
@@ -1426,66 +1216,6 @@ impl Txn<'_> {
             }
             self.rev_recarded(refused, now)?;
             self.refs_filed().map(drop)
-        })?;
-        Ok(restored)
-    }
-
-    /// docs/spec/storage/outbox.md, Restored
-    fn restore_file(
-        &self,
-        items: &mut Items,
-        (mut metadata, named): (FileMetadata, bool),
-        size: u64,
-    ) -> Result<(usize, (u64, u64)), StorageError> {
-        if self.id_read("_storage", &metadata.storage_id)?.is_some() {
-            return Ok((0, items.done()?));
-        }
-        let stage = self.stage_open()?;
-        let staged = self
-            .restore_stage(items, stage, size)
-            .and_then(|(sha256, size)| {
-                metadata.sha256 = value::Hex::encode(&sha256);
-                metadata.size = i64::try_from(size).map_err(|_| {
-                    StorageError::InvalidArgument("the file is too large to size".to_owned())
-                })?;
-                let extent = items.done()?;
-                // docs/spec/fields/sealed.yaml, Attached
-                self.atomic(|| {
-                    if named {
-                        self.file_store(stage, &metadata)
-                    } else {
-                        self.file_keep(stage, &metadata)
-                    }
-                })?;
-                Ok(extent)
-            });
-        match staged {
-            Ok(extent) => {
-                self.stage_forget(stage);
-                Ok((1, extent))
-            }
-            Err(error) => {
-                self.stage_discard(stage);
-                Err(error)
-            }
-        }
-    }
-
-    fn restore_stage(
-        &self,
-        items: &mut Items,
-        stage: u64,
-        size: u64,
-    ) -> Result<([u8; 32], u64), StorageError> {
-        while let Some(chunk) = items.chunk()? {
-            self.stage_append(stage, chunk)?;
-        }
-        let (sha256, staged) = self.stage_digest(stage)?;
-        if staged != size {
-            return Err(StorageError::Outbox(
-                "a kept file's bytes are not its size".to_owned(),
-            ));
-        }
-        Ok((sha256, staged))
+        })
     }
 }

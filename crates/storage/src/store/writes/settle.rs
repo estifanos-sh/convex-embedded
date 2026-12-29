@@ -203,6 +203,11 @@ impl Writes<'_, '_> {
             if let Some(hosted) = hosted {
                 self.file_id((table, id), hosted, now_ms)?;
                 bound.push((id.to_owned(), hosted.clone()));
+                let identity = self.txn.identity_key.read();
+                // docs/spec/storage/outbox.md, Kept
+                self.txn
+                    .driver
+                    .keys(&mut |keys| keys.item_paired(&identity, (table, hosted, id)))?;
             }
             let doc = self.doc(table, id)?;
             let later = self.later(doc, seq)?;

@@ -5,7 +5,6 @@ use super::Durability;
 use super::Handoff;
 use super::Outbox;
 use super::Probe;
-use super::Shelf;
 use super::base::UNNAMED;
 use super::file::Batched;
 use super::file::Lay;
@@ -20,7 +19,6 @@ use super::file::zero;
 use super::frame::Frame;
 use super::indeterminate;
 use super::io;
-use super::item::ItemRecord;
 use super::lost;
 use super::oversized;
 use super::probe;
@@ -29,9 +27,6 @@ use super::record::BATCH;
 use super::record::BOUND;
 use super::record::CODED;
 use super::record::CUT;
-use super::record::ITEM;
-use super::record::KEPT;
-use super::record::Kept;
 use super::record::Plain;
 use super::record::Record;
 use super::record::SETTLED;
@@ -120,15 +115,6 @@ impl Outbox {
         Ok(())
     }
 
-    /// docs/spec/storage/outbox.md, Records
-    pub(crate) fn pack_items(&mut self, items: ItemRecord) -> Result<Frame, StorageError> {
-        let mut packed = items.finish();
-        let length = u32::try_from(packed.len()).map_err(|_| oversized())?;
-        self.packer.pack_behind(&mut packed).map_err(io)?;
-        packed.extend_from_slice(&length.to_be_bytes());
-        Ok(Frame::Item(packed))
-    }
-
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn carry(&mut self, frames: Vec<Frame>) {
         self.carry = Carry::Carried(frames);
@@ -170,20 +156,23 @@ impl Outbox {
         apply: &mut dyn FnMut(u64, u64, &[u8]),
     ) -> Result<(), StorageError> {
         self.index.retire(*store, from);
-        if self.index.lost(store) {
-            return Err(lost());
-        }
+        let lost_here = self.index.lost(store);
         let Some(first) = self
             .index
             .batches
             .front()
             .filter(|_| self.index.store == Some(*store))
         else {
-            return self.settled();
+            return self.replayed(lost_here);
         };
         let (file, form) = self.here();
         let mut reader = Reader::new(file, form, first.spot.at, self.end);
-        while reader.at() < self.end {
+        // docs/spec/storage/end.md, Torn
+        let end = (self.index.passed.iter())
+            .map(|&(at, _)| at)
+            .find(|&at| at >= first.spot.at)
+            .unwrap_or(self.end);
+        while reader.at() < end {
             let Some(frame) = reader.frame()? else {
                 return Err(unreadable("a frame does not read back"));
             };
@@ -198,6 +187,14 @@ impl Outbox {
                     apply(sequence, synced, &unpacked(ops)?);
                 }
             }
+        }
+        self.replayed(lost_here)
+    }
+
+    /// docs/spec/storage/end.md, Torn
+    fn replayed(&mut self, lost_here: bool) -> Result<(), StorageError> {
+        if lost_here {
+            return Err(lost());
         }
         self.settled()
     }
@@ -220,14 +217,12 @@ impl Outbox {
         frames: &[Frame],
         batch: Option<Batched<'_>>,
     ) -> Result<u64, StorageError> {
-        let empty = frames.is_empty() && batch.is_none();
-        let naming = self.renaming(frames);
-        if empty && naming.is_none() {
+        if frames.is_empty() && batch.is_none() {
             return Ok(self.end);
         }
         if self.end == 0 {
             self.start()?;
-        } else if naming.is_none() {
+        } else {
             self.tidy()?;
         }
         if self.probe.unstaged() {
@@ -235,7 +230,6 @@ impl Outbox {
         }
         let stage = probe::Phase::enter("outbox stage");
         let mut staged = Self::staging(
-            naming.as_ref(),
             frames,
             std::mem::take(&mut self.pieces),
             std::mem::take(&mut self.records),
@@ -284,9 +278,6 @@ impl Outbox {
         self.compaction.credit(end - self.end);
         self.end = end;
         self.held = self.held.max(self.end);
-        if naming.is_some() {
-            self.named();
-        }
         self.pieces = spare(laid.pieces);
         self.records = spare(laid.records);
         self.due_fence();
@@ -306,19 +297,6 @@ impl Outbox {
     fn due_fence(&mut self) {
         if matches!(self.fencing, Handoff::Idle) && self.unkept() && self.compacting() {
             self.fencing = Handoff::Asked;
-        }
-    }
-
-    pub(super) fn named(&mut self) {
-        self.naming = None;
-        self.copied = self.copied.laid(&self.index.kept);
-        for shelf in &mut self.retire {
-            if *shelf == Shelf::Unnamed || !self.index.kept.any() {
-                *shelf = Shelf::Retired;
-            }
-        }
-        if self.index.kept.any() {
-            self.retire[self.index.kept.file] = Shelf::Live;
         }
     }
 
@@ -356,20 +334,11 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Coded
     fn staging<'a>(
-        kept: Option<&'a Kept>,
         frames: &'a [Frame],
         pieces: Vec<(usize, Piece<'a>)>,
         records: Vec<(usize, usize, Taken<'a>)>,
     ) -> Result<Staged<'a>, StorageError> {
-        let mut staged = Staged::new(
-            frames.len() + 2 + usize::from(kept.is_some()),
-            pieces,
-            records,
-        );
-        if let Some(kept) = kept {
-            staged.begin(KEPT, Taken::Kept(kept))?;
-            Plain::Kept(Cow::Borrowed(kept)).payload(&mut staged.text);
-        }
+        let mut staged = Staged::new(frames.len() + 2, pieces, records);
         let (mut at, mut call) = (0, 0);
         while let Some(frame) = frames.get(at) {
             at += 1;
@@ -403,10 +372,6 @@ impl Outbox {
                         staged.piece(Piece::Bytes(body));
                     }
                 }
-                Frame::Item(body) => {
-                    staged.begin(ITEM, Taken::Item(body))?;
-                    staged.piece(Piece::Bytes(body));
-                }
                 Frame::Settled(_) => {
                     let from = at - 1;
                     at = from + Frame::settled(&frames[from..]).count();
@@ -428,7 +393,6 @@ impl Outbox {
                     staged.begin(CUT, Taken::Cut(id))?;
                     Plain::Cut(Cow::Borrowed(id)).payload(&mut staged.text);
                 }
-                Frame::Cleared(_) => {}
             }
         }
         Ok(staged)

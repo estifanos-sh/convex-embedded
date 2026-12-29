@@ -36,9 +36,8 @@ Clear:
     state of each field a queued record writes, and the mappings of the minted ids the queue
     names), and its unsent writes stay in the outbox, hidden as a replayed write is
     (storage/outbox.md, Hidden), and land under their own principal
-    (patterns.yaml, Subject). Its local rows, `rejected` revisions and every other kept item of it leave the outbox too, in
-    its commit, which ends any restore the partition owes (storage/outbox.md, Kept, Restored), but
-    for its own room frame records and its queued pushes' frames, which that commit carries again. Its rooms' records go with it, but for each room's own last header, so the
+    (patterns.yaml, Subject). It deletes nothing the outbox keeps of the partition (storage/outbox.md, Kept) and leaves
+    it owing a restore, which the reconcile after it renders (storage/outbox.md, Restored). Its rooms' records go with it, but for each room's own last header, so the
     device's room chain continues when its logs seat it again (sync/peers.yaml, Room, Forked).
     Its count of landings goes on: the clear takes the next, and lets every one before it go
     (fields/base.yaml, Unwritten), so a declared write typed before the clear is refused: one that

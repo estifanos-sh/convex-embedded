@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lsm::counted::{Class, Counted, Counts, Tally};
 use lsm::{Next, Order, Wake};
+use sequence::room::{Author, FrameId, Header, Scope};
 use storage::outbox::AROUND;
+use storage::room::{Effect, Keep, Motion, Named, Pushed, Room, Taken};
 use storage::{
     EmbeddedStore, RunEffects, RunFinish, RunStart, RunWrite, StoreSchema, TableDef, TablePlacement,
 };
@@ -208,9 +210,7 @@ pub(super) fn opened(db: &str, opens: u32) -> Out<EmbeddedStore> {
     let store =
         EmbeddedStore::open(db, "", "identity", entropy, bench_trace::KEY, now).map_err(held)?;
     store.migration().prepare(&schema()).map_err(held)?;
-    let outbox = store.lifecycle().outbox();
-    outbox.carried().map_err(held)?;
-    outbox.restore_all().map_err(held)?;
+    store.lifecycle().outbox().restore_all().map_err(held)?;
     Ok(store)
 }
 
@@ -745,6 +745,12 @@ fn passed(keys: u32) -> Out<bool> {
 
 /// Answers whether every line held. `args` names one case, or none for every case.
 pub(super) fn run(args: &[String]) -> bool {
+    if args.first().map(String::as_str) == Some("cleared") {
+        return cleared().unwrap_or_else(|error| {
+            println!("cleared: RED failed: {error}");
+            false
+        });
+    }
     if args.first().map(String::as_str) == Some("pass") {
         return [SMALL, LARGE]
             .map(|keys| {
@@ -781,4 +787,408 @@ pub(super) fn run(args: &[String]) -> bool {
         green &= lines(rows, lives, &done);
     }
     green
+}
+
+fn both_tables() -> StoreSchema {
+    let table = |name: &str, placement| {
+        Arc::new(TableDef {
+            name: name.to_owned(),
+            placement,
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
+            scope: None,
+        })
+    };
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![
+            table(TABLE, TablePlacement::Device),
+            table("rows", TablePlacement::Replicated),
+            bench_trace::fixture::device::revisions(),
+        ],
+    }
+}
+
+/// When the job of the `cleared` row is due.
+const DUE: i64 = 2_000_000_000_000;
+
+/// The device's author in every room of the `cleared` row.
+const ME: Author = Author {
+    account: 1,
+    device: 1,
+};
+
+/// One replicated insert queued as `mutation`, scheduling a local job where `job`.
+fn pushed(store: &EmbeddedStore, mutation: &str, job: bool) -> Out<()> {
+    let run = store.writes().run();
+    run.start(storage::RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(storage::RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "rows:write".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: storage::Handed::Unnamed,
+            declared: Vec::new(),
+            parked: false,
+        }),
+    })
+    .map_err(held)?;
+    let write = RunWrite::Insert {
+        table: "rows".to_owned(),
+        id: crate::fixture::minted("rows", usize::from(job)),
+        root: true,
+    };
+    let value = Value::Object(Object::new()).encode();
+    run.write(&write, None, &value, &mut |_| Ok(()))
+        .map_err(held)?;
+    let mut effects = RunEffects::default();
+    if job {
+        effects.schedules.push(storage::ScheduledJob {
+            job_id: "job-1".to_owned(),
+            kind: storage::ScheduledFunctionKind::Mutation,
+            name: "local/rows:later".to_owned(),
+            args: Value::Object(Object::new()),
+            due_time: DUE,
+            state: storage::ScheduledState::Pending,
+            created_time: 1_700_000_000_000,
+            updated_time: 1_700_000_000_000,
+            error: None,
+            call: None,
+        });
+    }
+    run.finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects,
+        changes: false,
+    })
+    .map_err(held)?;
+    Ok(())
+}
+
+/// The reconcile the kernel runs after a clear (docs/spec/storage/outbox.md, Reconcile).
+fn reconciled(store: &EmbeddedStore) -> Out<()> {
+    let outbox = store.lifecycle().outbox();
+    let requeued = outbox.carry(&[], &[]).map_err(held)?;
+    for call in requeued.replays {
+        outbox
+            .replay(storage::Replayed {
+                id: call.id,
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                quotes: storage::Quotes::Coded,
+            })
+            .map_err(held)?;
+    }
+    outbox.restore_all().map_err(held)?;
+    Ok(())
+}
+
+fn seated(store: &EmbeddedStore) -> u64 {
+    store
+        .rooms()
+        .seat(Room::new(ME, Scope::Audience("row".to_owned())))
+}
+
+/// The frame `ME` composes next in the room seated as `handle`, writing `amount` to one cell, its
+/// record kept (docs/spec/sync/peers.yaml, Headed, Forked).
+fn composed(
+    store: &EmbeddedStore,
+    (handle, name): (u64, &str),
+    amount: u8,
+) -> Out<(Header, [u8; 64])> {
+    let named = [Named {
+        table: "rows".to_owned(),
+        row: crate::fixture::minted("rows", 0),
+        field: "count".to_owned(),
+        own: false,
+        effect: Effect::Sum(i64::from(amount)),
+        motion: Motion::Stay,
+        value: None,
+    }];
+    store
+        .rooms()
+        .event(|event| {
+            event.order((handle, name), |order| {
+                let facts = &order.facts;
+                let (writes, motions) = facts.keyed(&named)?;
+                let frame = order.room.compose(
+                    (writes, motions, vec![None]),
+                    ([amount; 32], true),
+                    ([0; 17], [0; 32], 0),
+                    Vec::new(),
+                    (
+                        &mut |header| {
+                            let mut bytes = value::Writer::new();
+                            header.encode(&mut bytes);
+                            (storage::room::digest(name, &bytes.finish()), [0; 64])
+                        },
+                        &mut &*facts,
+                    ),
+                );
+                let kept = order.kept(
+                    FrameId::new(frame.header.author, frame.header.turn),
+                    Vec::new(),
+                );
+                order.facts.keep(
+                    &Keep {
+                        frames: vec![kept],
+                        facts: Vec::new(),
+                    },
+                    ME,
+                );
+                Some((frame.header, frame.signature))
+            })
+        })
+        .map_err(held)?
+        .ok_or_else(|| "the frame's writes have no key".to_owned())
+}
+
+/// Seats `name` again from what the store keeps of it, as its next event does
+/// (docs/spec/storage/durability.md, Savepoint), and writes there: whether the frame follows the
+/// chain of `before`, and whether a member holding `before` convicts its author.
+fn written_again(store: &EmbeddedStore, name: &str, before: &[(Header, [u8; 64])]) -> Out<bool> {
+    let handle = seated(store);
+    store
+        .rooms()
+        .event(|event| {
+            let stored = event.stored(name)?;
+            event.order((handle, name), |order| {
+                order.restore(&stored, &mut |_| Ok(())).map(drop)
+            })?
+        })
+        .map_err(held)?;
+    let (header, signature) = composed(store, (handle, name), 9)?;
+    let mut member = Room::new(
+        Author {
+            account: 2,
+            device: 1,
+        },
+        Scope::Audience("row".to_owned()),
+    );
+    for (header, signature) in before {
+        member.take_header(header, *signature, false);
+    }
+    let convicted = member.take_header(&header, signature, false) == Taken::Convicted;
+    let follows = before
+        .last()
+        .is_some_and(|(last, _)| header.turn == last.turn + 1 && header.chain == last.chained());
+    let green = follows && !convicted;
+    println!(
+        "cleared: {} {name} seated again writes turn {} after turns to {}: the chain {}, a member holding the earlier frames {}",
+        if green { "green" } else { "RED" },
+        header.turn,
+        before.last().map_or(0, |(last, _)| last.turn),
+        if follows {
+            "follows"
+        } else {
+            "does not follow"
+        },
+        if convicted {
+            "convicts the device as forked"
+        } else {
+            "takes it"
+        },
+    );
+    Ok(green)
+}
+
+/// What the store holds of what a clear keeps: the local row, the `rejected` revisions, whether the
+/// job has finished, the job a lease at its due time would run, each room's own frame records, and
+/// the queued pushes' room frames.
+#[derive(PartialEq, Eq)]
+struct Standing {
+    local: bool,
+    rejected: usize,
+    finished: Option<bool>,
+    records: [usize; 3],
+    pushes: usize,
+}
+
+const ROOMS: [&str; 3] = ["r-open", "r-left", "r-push"];
+
+fn standing(store: &EmbeddedStore) -> Out<Standing> {
+    let run = store.writes().run();
+    run.start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })
+    .map_err(held)?;
+    let local = run
+        .read(TABLE, &crate::fixture::minted(TABLE, 0))
+        .map_err(held)?
+        .is_some();
+    run.finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })
+    .map_err(held)?;
+    let finished = store
+        .schedules()
+        .read("job-1")
+        .map_err(held)?
+        .map(|job| job.state.finished());
+    let (records, pushes) = store
+        .rooms()
+        .event(|event| {
+            let mut records = [0; 3];
+            for (records, name) in records.iter_mut().zip(ROOMS) {
+                *records = event.stored(name)?.frames.len();
+            }
+            Ok((records, event.pushes("r-push")?.len()))
+        })
+        .map_err(held)?;
+    Ok(Standing {
+        local,
+        rejected: store
+            .lifecycle()
+            .outbox()
+            .refused_all()
+            .map_err(held)?
+            .len(),
+        finished,
+        records,
+        pushes,
+    })
+}
+
+fn said(green: bool, what: &str) -> bool {
+    println!("cleared: {} {what}", if green { "green" } else { "RED" });
+    green
+}
+
+/// `twin kept cleared`: what one account's `clear()` and the reconcile after it keep
+/// (docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/storage/outbox.md, Kept).
+fn cleared() -> Out<bool> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let db = crate::fixture::fresh(&dir, &format!("twin-cleared-{}", std::process::id()));
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store = EmbeddedStore::open(&db, "", "x", [7; 32], bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&both_tables()).map_err(held)?;
+    store.identity().write("x", None, None).map_err(held)?;
+    reconciled(&store)?;
+    write(&store, 0, true, vec![0; FIELD])?;
+    pushed(&store, "m-queued", false)?;
+    pushed(&store, "m-job", true)?;
+    store
+        .schedules()
+        .cancel("job-1", 1_700_000_000_000, true)
+        .map_err(held)?;
+    // r-open stays seated, r-left and r-push are left; r-push's frame rides a queued push.
+    let mut chains = Vec::new();
+    for (name, turns) in ROOMS.into_iter().zip([2, 2, 1]) {
+        let handle = seated(&store);
+        let chain = (1..=turns)
+            .map(|amount| composed(&store, (handle, name), amount))
+            .collect::<Out<Vec<_>>>()?;
+        if name != "r-open" {
+            store.rooms().close(handle);
+        }
+        chains.push((name, chain));
+    }
+    let frames = chains
+        .iter()
+        .filter(|(name, _)| *name == "r-push")
+        .flat_map(|(name, chain)| {
+            chain.iter().map(|(header, signature)| {
+                let mut bytes = value::Writer::new();
+                header.encode(&mut bytes);
+                Pushed {
+                    room: (*name).to_owned(),
+                    header: bytes.finish(),
+                    signature: *signature,
+                    claims: Vec::new(),
+                }
+            })
+        })
+        .collect();
+    store
+        .rooms()
+        .event(|event| event.framed("m-queued", frames))
+        .map_err(held)?;
+    let mut args = Object::new();
+    args.insert("n", Value::Float64(1.0));
+    store
+        .lifecycle()
+        .outbox()
+        .refused(
+            &storage::Maker::Held("x".to_owned()),
+            ("m-refused", "rows:add", &Value::Object(args)),
+            ("EMBEDDED_REFUSED", &Value::Object(Object::new())),
+        )
+        .map_err(held)?;
+    let before = standing(&store)?;
+    store
+        .identity()
+        .clear(&[("r-open".to_owned(), ME)])
+        .map_err(held)?;
+    reconciled(&store)?;
+    let after = standing(&store)?;
+    let mut green = said(
+        before.local && after.local,
+        &format!("the local row stands: {}", after.local),
+    );
+    green &= said(
+        after.rejected == 1,
+        &format!(
+            "rejected revisions of x: {}, before the clear {}",
+            after.rejected, before.rejected
+        ),
+    );
+    green &= said(
+        after.finished == Some(true),
+        &format!(
+            "the job cancelled while its call is queued has finished: {:?}",
+            after.finished
+        ),
+    );
+    let (leased, _) = store.schedules().lease(DUE + 1, true).map_err(held)?;
+    green &= said(
+        leased.is_none(),
+        &format!(
+            "a lease at its due time runs {}",
+            leased.map_or_else(|| "nothing".to_owned(), |job| job.job_id)
+        ),
+    );
+    for (at, name) in ROOMS.into_iter().enumerate() {
+        green &= said(
+            after.records[at] == before.records[at],
+            &format!(
+                "own frame records of {name}: {}, before the clear {}",
+                after.records[at], before.records[at]
+            ),
+        );
+    }
+    green &= said(
+        after.pushes == 1,
+        &format!("queued pushes with room frames of r-push: {}", after.pushes),
+    );
+    for (name, chain) in &chains {
+        green &= written_again(&store, name, chain)?;
+    }
+    store.identity().write("y", None, None).map_err(held)?;
+    reconciled(&store)?;
+    let seen = store
+        .lifecycle()
+        .outbox()
+        .refused_all()
+        .map_err(held)?
+        .len();
+    green &= said(seen == 0, &format!("rejected revisions y reads: {seen}"));
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(&db).ok();
+    Ok(green)
 }

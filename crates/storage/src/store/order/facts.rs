@@ -366,23 +366,20 @@ impl Facts<'_, '_> {
             .keys(&mut |keys| keys.room_keep(&identity, self.room, keep));
         self.held(done);
         let me = me.packed();
-        let mut own = keep
-            .frames
-            .iter()
-            .filter(|kept| kept.author == me)
-            .peekable();
-        if own.peek().is_none() {
-            return;
-        }
-        let mut items = crate::outbox::ItemRecord::new(&identity);
-        for kept in own {
-            let key = (self.room, me, u64::from(kept.turn));
-            match crate::keyspace::rooms::frame_record(kept) {
-                Some(record) => items.framed(key, &record),
-                None => items.unframed(key),
+        let done = self.txn.driver.keys(&mut |keys| {
+            for kept in keep.frames.iter().filter(|kept| kept.author == me) {
+                let (table, id) = crate::outbox::framed_key((self.room, me, u64::from(kept.turn)));
+                let key = (table.as_str(), id.as_str());
+                let Some(record) = crate::keyspace::rooms::frame_record(kept) else {
+                    keys.item_delete(&identity, key)?;
+                    continue;
+                };
+                let mut item = crate::outbox::ItemRecord::new(&identity);
+                item.framed(key, &record);
+                keys.item_write(&identity, key, item.finish())?;
             }
-        }
-        let done = self.txn.driver.outbox_items(items);
+            Ok(())
+        });
         self.held(done);
     }
 

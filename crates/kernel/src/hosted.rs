@@ -568,7 +568,7 @@ impl Hosted {
         self.rejoining.contains_key(durable)
     }
 
-    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Damaged
+    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Rot
     pub(crate) fn unread(&mut self, partition: &str) -> Vec<CallId> {
         let mut unread = Vec::new();
         self.rejoining.retain(|_, asked| {

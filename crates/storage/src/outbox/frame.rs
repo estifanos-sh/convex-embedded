@@ -41,10 +41,6 @@ pub enum Frame {
         named: usize,
         body: Vec<u8>,
     },
-    /// docs/spec/storage/outbox.md, Kept
-    Item(Vec<u8>),
-    /// docs/spec/sync/auth/partitions.yaml, Clear
-    Cleared(String),
 }
 
 /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
@@ -131,24 +127,14 @@ impl Frame {
     pub(crate) const fn joined(&self) -> usize {
         match self {
             Self::Bound { pairs, .. } => pairs.len(),
-            Self::Settled(_)
-            | Self::Cut(_)
-            | Self::Call { .. }
-            | Self::Based { .. }
-            | Self::Item(_)
-            | Self::Cleared(_) => 0,
+            Self::Settled(_) | Self::Cut(_) | Self::Call { .. } | Self::Based { .. } => 0,
         }
     }
 
     pub(crate) fn unjoin(&mut self, joined: usize) {
         match self {
             Self::Bound { pairs, .. } => pairs.truncate(joined),
-            Self::Settled(_)
-            | Self::Cut(_)
-            | Self::Call { .. }
-            | Self::Based { .. }
-            | Self::Item(_)
-            | Self::Cleared(_) => {}
+            Self::Settled(_) | Self::Cut(_) | Self::Call { .. } | Self::Based { .. } => {}
         }
     }
 

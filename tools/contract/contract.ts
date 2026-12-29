@@ -177,7 +177,7 @@ const files = (
       `pub(crate) struct Files;\n\nimpl Files {\n` +
       `    /// The engine's pool: the path itself and \`POOL - 1\` files \`path-1\`, \`path-2\`, … beside it.\n` +
       `    pub(crate) const POOL: usize = ${grouped(declared.pool)};\n` +
-      "    /// The outbox's files, each `path-<suffix>`: the two of calls, then the two kept.\n" +
+      "    /// The outbox's files, each `path-<suffix>`: the two of calls, then the keep.\n" +
       `    pub(crate) const OUTBOX: [&str; ${declared.outbox.length}] = [${outbox}];\n}\n`,
   };
 };

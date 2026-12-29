@@ -378,7 +378,7 @@ Kept:
     never removed, a deleted row's are kept, and a `rejected` or `replaced` one of its device's
     own (Own) is kept in the outbox by the commit that writes it, as a `rejected` item of its own
     kind and never as a row of the store's revisions table, whose name and fields stay the store's layout, and
-    carried across every emptying (storage/outbox.md, Items, Kept).
+    carried across every emptying (storage/outbox.md, Kept).
   from: [principles.NoLoss]
 
 Called:
