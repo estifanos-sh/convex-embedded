@@ -16,12 +16,6 @@ impl Draft<'_> {
         if !self.connected(link) {
             return;
         }
-        let Some(account) = self.stream.links.get(&link).map(|peer| peer.author.account) else {
-            return;
-        };
-        if self.withholds(order.room, account) {
-            return;
-        }
         let Some(greeted) = self.greeted(link) else {
             return;
         };
@@ -79,9 +73,8 @@ impl Draft<'_> {
             return;
         }
         let stream = self.stream;
-        for (&link, peer) in &stream.links {
+        for &link in stream.links.keys() {
             if Some(link) != from
-                && !self.withholds(order.room, peer.author.account)
                 && self.connected(link)
                 && self.vector(link, author).is_some_and(|held| turn < held)
             {
@@ -123,8 +116,8 @@ impl Draft<'_> {
         self.placed_from(header.author, header.turn, link);
         let author = header.author.packed();
         let stream = self.stream;
-        for (&other, peer) in &stream.links {
-            if other == link || self.withholds(order.room, peer.author.account) {
+        for &other in stream.links.keys() {
+            if other == link {
                 continue;
             }
             if self.takes(other, header.author) {
@@ -280,12 +273,5 @@ impl Draft<'_> {
         self.members
             .key(header.author)
             .is_some_and(|key| !header.written(key))
-    }
-
-    /// docs/spec/sync/peers.yaml, Signed
-    pub(super) fn signed(&self, header: &Header, signature: &[u8; 64]) -> bool {
-        self.members
-            .key(header.author)
-            .is_some_and(|key| seal::roomed_by(key, &header.digest, signature))
     }
 }

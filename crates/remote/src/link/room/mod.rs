@@ -160,8 +160,6 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Projected
     rule: Rule,
     members: Members,
-    /// docs/spec/sync/peers.yaml, Room
-    withheld: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
     places: BTreeMap<Key, u32>,
     overlay: Overlay,
@@ -223,7 +221,6 @@ impl Stream {
             tables,
             rule,
             members: members.clone(),
-            withheld: BTreeSet::new(),
             places: seated_places(members).collect(),
             overlay: Overlay::new(ring, &seats(members)),
             links: BTreeMap::new(),
@@ -244,13 +241,7 @@ impl Stream {
         members: &Members,
         covers: Option<&dyn storage::room::Covers>,
     ) -> Result<Moved, StorageError> {
-        let withheld: BTreeSet<u32> = self
-            .withheld
-            .iter()
-            .copied()
-            .filter(|place| members.devices(*place).next().is_some())
-            .collect();
-        let mut draft = Draft::new(self, members, &withheld);
+        let mut draft = Draft::new(self, members);
         draft.covers = covers;
         let moved = self.store.rooms().event(|event| {
             Ok(draft
@@ -267,7 +258,6 @@ impl Stream {
         let delta = draft.finish();
         self.publish(delta);
         self.members = members.clone();
-        self.withheld = withheld;
         self.places.extend(seated_places(members));
         self.overlay.seat(&seats(members));
         let seated: BTreeSet<Author> = self.members.authors().copied().collect();

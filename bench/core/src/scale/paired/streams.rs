@@ -11,7 +11,7 @@ use binding::{CallKind, CoreEffect, CoreInput};
 use host::endpoint::{Addr, Config, Endpoint, Event, Key, Link, Protocol, Refusal, Unsent};
 use value::Value;
 
-use super::{Peer, URL, World, object, paginated, space};
+use super::{Peer, URL, World, framed, object, paginated, said, space, within};
 
 /// Each device's watch of its spaces.
 const LISTED: u32 = 20;
@@ -26,12 +26,28 @@ struct End {
     links: Vec<Link>,
     heard: usize,
     ended: Vec<&'static str>,
+    /// The room author heading the last frame its core sent.
+    author: Option<[u8; 8]>,
+    /// The audience each `hi` its core sent names.
+    named: Vec<String>,
 }
 
 /// Each device's endpoint, `None` until its core listens, and the clock they share.
 pub(super) struct Wire {
     now: Instant,
     ends: [Option<End>; 2],
+}
+
+/// The audience the record `bytes` names where it is a `hi` (docs/spec/sync/peers.yaml, Room).
+fn hi_named(bytes: &[u8]) -> Option<String> {
+    let mut record = value::Reader::new(bytes);
+    if record.u64().ok()? != 0 {
+        return None;
+    }
+    match remote::link::room::Scope::read(&mut record).ok()? {
+        remote::link::room::Scope::Audience(name) => Some(name),
+        remote::link::room::Scope::Account(_) => None,
+    }
 }
 
 fn address(at: usize) -> SocketAddr {
@@ -85,6 +101,8 @@ impl Wire {
                     links: Vec::new(),
                     heard: 0,
                     ended: Vec::new(),
+                    author: None,
+                    named: Vec::new(),
                 });
                 inputs.push(CoreInput::Endpoint {
                     open: true,
@@ -123,10 +141,15 @@ impl Wire {
                 });
             }
             CoreEffect::Transmit { link, bytes } => {
-                if let Some(end) = held
-                    && end.unsent.send(&mut end.endpoint, Link(link), bytes)
-                {
-                    inputs.push(CoreInput::Writable { link });
+                if let Some(end) = held {
+                    let sent = said(&bytes).and_then(framed);
+                    end.author = sent
+                        .and_then(|sent| sent.first_chunk().copied())
+                        .or(end.author);
+                    end.named.extend(hi_named(&bytes));
+                    if end.unsent.send(&mut end.endpoint, Link(link), bytes) {
+                        inputs.push(CoreInput::Writable { link });
+                    }
                 }
             }
             CoreEffect::Unlink { link, refusal } => {
@@ -200,6 +223,33 @@ impl Wire {
         hi.u32(1);
         hi.option(None::<&u32>, &mut |out, answers| out.u32(*answers));
         end.unsent.send(&mut end.endpoint, link, hi.finish());
+        Ok(())
+    }
+
+    /// A room message for audience `name` written by hand on device `at`'s stream: one frame of
+    /// `author`'s with no body, its signature no key's.
+    fn frame(&mut self, at: usize, name: &str, author: [u8; 8]) -> Result<(), String> {
+        let end = self.ends[at].as_mut().ok_or("no endpoint")?;
+        let link = *end.links.first().ok_or("no link")?;
+        let mut header = value::Writer::new();
+        header.raw(&author);
+        header.raw(&1000_u32.to_le_bytes());
+        // Anchor, log, era, body, writer, commit, counter and chain.
+        header.raw(&[0; 4 + 32 + 8 + 32 + 17 + 32 + 8 + 32]);
+        header.bool(false);
+        header.count(0);
+        let mut body = value::Writer::new();
+        body.u64(remote::link::room::FRAME);
+        body.bytes(&header.finish());
+        body.raw(&[0; 64]);
+        body.option(None::<&u32>, &mut |out, writes| out.u32(*writes));
+        let mut message = value::Writer::new();
+        message.bytes(&body.finish());
+        let mut record = value::Writer::new();
+        record.u64(1);
+        remote::link::room::Scope::Audience(name.to_owned()).encode(&mut record);
+        record.bytes(&message.finish());
+        end.unsent.send(&mut end.endpoint, link, record.finish());
         Ok(())
     }
 
@@ -430,6 +480,121 @@ fn stranger((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String),
     Ok((pass, found.join("; ")))
 }
 
+/// Device 0 says by hand a frame of an author no member holds, or else of its own author, its
+/// signature no key's; the first leaves the link standing for the page device 0 writes after.
+fn signer(
+    (pack, program, dir): (&str, &str, &Path),
+    unseated: bool,
+) -> Result<(bool, String), String> {
+    let (mut world, space, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
+    list(&mut world, 0)?;
+    list(&mut world, 1)?;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    let room = world
+        .peer(0)?
+        .seats()
+        .next()
+        .map(|room| room.audience.clone())
+        .ok_or("device 0 reports no room")?;
+    let wire = world.wire.as_mut().ok_or("no wire")?;
+    let ends = wire.end(0)?.ended.len();
+    let author = if unseated {
+        let mut author = [0; 8];
+        author[0] = 99;
+        author[4] = 1;
+        author
+    } else {
+        wire.end(0)?.author.ok_or("device 0 sent no frame")?
+    };
+    wire.frame(0, &room, author)?;
+    world.settle()?;
+    let shown = if unseated {
+        arrived(&mut world, 0, std::slice::from_ref(&space))?
+    } else {
+        0
+    };
+    let wire = world.wire.as_ref().ok_or("no wire")?;
+    let ended = wire.end(0)?.ended.get(ends..).unwrap_or_default().join(" ");
+    let link = if ended.is_empty() {
+        "open".to_owned()
+    } else {
+        format!("ended {ended}")
+    };
+    Ok(if unseated {
+        (
+            ended.is_empty() && shown == 1,
+            format!("unseated: link {link}, {shown} of 1"),
+        )
+    } else {
+        (ended == "identity", format!("forged: link {link}"))
+    })
+}
+
+/// Device 0, off the deployment over a standing link, removes device 1's user: its own run
+/// withholds them and no `Remove` is ordered, so the link opened again holds no session at device
+/// 0. The `Remove` its log orders once it is back ends the link.
+fn released((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), String> {
+    let (mut world, space, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
+    list(&mut world, 0)?;
+    list(&mut world, 1)?;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    let room = world
+        .peer(0)?
+        .seats()
+        .next()
+        .map(|room| room.audience.clone())
+        .ok_or("device 0 reports no room")?;
+    let member = within(
+        &mut world.socket,
+        "members",
+        "user",
+        &Value::String("bob".to_owned()),
+    )?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "members:remove",
+        &object(&[("id", member)]),
+    )?;
+    let wire = world.wire.as_mut().ok_or("no wire")?;
+    for end in wire.ends.iter_mut().flatten() {
+        end.named.clear();
+    }
+    cut(&mut world)?;
+    let shown = arrived(&mut world, 0, std::slice::from_ref(&space))?;
+    let wire = world.wire.as_ref().ok_or("no wire")?;
+    let hi = |at: usize| -> Result<usize, String> {
+        Ok(wire
+            .end(at)?
+            .named
+            .iter()
+            .filter(|name| **name == room)
+            .count())
+    };
+    let (withholder, withheld) = (hi(0)?, hi(1)?);
+    let ends = wire.end(1)?.ended.len();
+    let peer = world.peer_mut(0)?;
+    peer.online = true;
+    peer.driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    world.settle()?;
+    let wire = world.wire.as_ref().ok_or("no wire")?;
+    let ended = wire.end(1)?.ended.get(ends..).unwrap_or_default().join(" ");
+    let link = if ended.is_empty() {
+        "open".to_owned()
+    } else {
+        format!("ended {ended}")
+    };
+    Ok((
+        withholder == 0 && withheld > 0 && shown == 0 && ended == "identity",
+        format!(
+            "released: {withholder} hi from device 0, {withheld} from device 1; P1 shown at 1: {shown}; after the Remove: link {link}"
+        ),
+    ))
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let ([pack, program, dir] | [pack, program, dir, _]) = args else {
         eprintln!("usage: streams <notes pack> <deployment socket> <dir> [rooms]");
@@ -442,7 +607,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         .unwrap_or(101);
     let begun = Instant::now();
     for case in std::env::var("STREAMS_CASES")
-        .unwrap_or_else(|_| "shared,late,stranger".to_owned())
+        .unwrap_or_else(|_| "shared,late,stranger,released,unseated,forged".to_owned())
         .split(',')
     {
         let dir = Path::new(dir).join(format!("{case}{}", begun.elapsed().as_nanos()));
@@ -455,6 +620,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             .and_then(|()| match case {
                 "shared" => shared(at, rooms, false),
                 "late" => shared(at, rooms, true),
+                "released" => released(at),
+                "unseated" => signer(at, true),
+                "forged" => signer(at, false),
                 _ => stranger(at),
             });
         let (pass, found) = ran.unwrap_or_else(|error| (false, error));

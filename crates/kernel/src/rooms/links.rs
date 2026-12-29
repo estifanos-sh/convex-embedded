@@ -1,7 +1,7 @@
 //! docs/spec/sync/peers.yaml, Room, Dialed, Bounded
 
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 
 use binding::CoreEffect;
 use value::{Fault, Reader, Refusal as Unread, Writer};
@@ -177,7 +177,10 @@ impl Rooms {
             sessions: BTreeMap::new(),
             inbound: Inbound::Head(Vec::new()),
         };
-        for scope in scopes {
+        for scope in scopes
+            .iter()
+            .filter(|scope| self.held.get(scope).is_some_and(|room| room.holds(&key)))
+        {
             at.hold(link, scope, &mut self.outbound);
         }
         self.links.insert(link, at);
@@ -278,15 +281,24 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn seated(&mut self, seated: &BTreeSet<Scope>) {
+    pub(super) fn seated(&mut self, scope: &Scope) {
         for (&link, at) in &mut self.links {
-            let holding = self.devices.holding(&at.key);
-            for scope in seated {
-                if holding.is_some_and(|holding| holding.contains(scope)) {
-                    at.hold(link, scope, &mut self.outbound);
-                } else {
-                    at.leave(scope, &mut self.held);
-                }
+            if self.held.get(scope).is_some_and(|room| room.holds(&at.key)) {
+                at.hold(link, scope, &mut self.outbound);
+            } else {
+                at.leave(scope, &mut self.held);
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn unlink_unseated(&mut self) {
+        for (&link, at) in &self.links {
+            if !self.seats(&at.key) {
+                self.outbound.push(CoreEffect::Unlink {
+                    link,
+                    refusal: Some(Refusal::Identity.code().to_owned()),
+                });
             }
         }
     }

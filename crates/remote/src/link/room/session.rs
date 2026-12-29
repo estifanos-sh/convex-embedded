@@ -69,9 +69,6 @@ impl Draft<'_> {
         };
         self.superseded(author);
         self.greeted_as(link, Greeted::Awaited);
-        if self.withholds(order.room, author.account) {
-            return;
-        }
         let vector = order
             .room
             .vector()
@@ -99,7 +96,7 @@ impl Draft<'_> {
                 },
             );
         }
-        self.tell_in(order.room, link, false);
+        self.tell_in(link, false);
         if self.stream.custody.up() {
             self.send(link, Message::Lane { up: true });
         }
@@ -119,7 +116,7 @@ impl Draft<'_> {
             return;
         }
         self.greeted_as(link, Greeted::Held { log, first });
-        if !self.reaches(order.room, link) {
+        if !self.connected(link) {
             return;
         }
         let held: BTreeMap<Author, u32> = vector
@@ -155,10 +152,10 @@ impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Forked
     fn compare(&mut self, order: &mut Order<'_, '_>, link: u32, headers: Vec<(Header, [u8; 64])>) {
         for (header, signature) in headers {
-            if order.room.gone(header.author) {
+            let Some(key) = self.members.key(header.author) else {
                 continue;
-            }
-            if !self.signed(&header, &signature) {
+            };
+            if !seal::roomed_by(key, &header.digest, &signature) {
                 self.part(link);
                 return;
             }
@@ -169,12 +166,15 @@ impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Forked, Signed
     fn proof(&mut self, order: &mut Order<'_, '_>, link: u32, proof: Proof) {
         let (first, second) = (&proof.first, &proof.second);
-        if order.room.gone(first.0.author) {
+        let (Some(one), Some(other)) = (
+            self.members.key(first.0.author),
+            self.members.key(second.0.author),
+        ) else {
             return;
-        }
+        };
         if proof.cut().is_some()
-            && self.signed(&first.0, &first.1)
-            && self.signed(&second.0, &second.1)
+            && seal::roomed_by(one, &first.0.digest, &first.1)
+            && seal::roomed_by(other, &second.0.digest, &second.1)
         {
             order.room.prove(proof);
         } else {
@@ -184,7 +184,7 @@ impl Draft<'_> {
 
     /// docs/spec/sync/peers.yaml, Forked
     fn prove(&mut self, order: &Order<'_, '_>, link: u32, author: Author) {
-        if self.members.key(author).is_none() || !self.reaches(order.room, link) {
+        if self.members.key(author).is_none() || !self.connected(link) {
             return;
         }
         let Some(proof) = order.room.proof(author) else {

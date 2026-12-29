@@ -157,14 +157,14 @@ impl Draft<'_> {
                 writes,
             } = &message
             {
-                if order.room.gone(header.author) {
+                let Some(key) = self.members.key(header.author) else {
                     continue;
-                }
+                };
                 let bodied = writes
                     .as_ref()
                     .is_none_or(|writes| body(self.name(), writes) == header.body);
                 if !bodied
-                    || !self.signed(header, signature)
+                    || !seal::roomed_by(key, &header.digest, signature)
                     || writes.as_deref().is_some_and(|writes| !self.fits(writes))
                 {
                     return true;

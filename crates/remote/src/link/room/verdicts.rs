@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::room::{Keep, Order, Room};
+use storage::room::{Keep, Order};
 
 use super::draft::Draft;
 use super::message::Message;
@@ -79,7 +79,7 @@ impl Draft<'_> {
 
     /// docs/spec/sync/peers.yaml, Verdict
     pub(super) fn verdict(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
-        if self.told(&FrameId::new(author, turn)).is_none() || !self.reaches(order.room, link) {
+        if self.told(&FrameId::new(author, turn)).is_none() || !self.connected(link) {
             return;
         }
         for verdict in order.facts.verdicts(author, turn) {
@@ -136,12 +136,11 @@ impl Draft<'_> {
         let Some(digest) = self.received(order, link, id, &verdict.units) else {
             return;
         };
+        let Some(key) = self.members.key(id.author) else {
+            return;
+        };
         let said = statement(&digest, &verdict.units);
-        if !self
-            .members
-            .key(id.author)
-            .is_some_and(|key| seal::said_by(key, &said, &verdict.signature))
-        {
+        if !seal::said_by(key, &said, &verdict.signature) {
             self.part(link);
             return;
         }
@@ -300,7 +299,6 @@ impl Draft<'_> {
                 order.room.me(),
             );
             self.broadcast(
-                order.room,
                 from,
                 &Message::Rejected {
                     author: key.author,
@@ -315,10 +313,10 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Sent
-    pub(super) fn broadcast(&mut self, room: &Room, from: Option<u32>, message: &Message) {
+    pub(super) fn broadcast(&mut self, from: Option<u32>, message: &Message) {
         let stream = self.stream;
-        for (&link, peer) in &stream.links {
-            if Some(link) != from && !self.withholds(room, peer.author.account) {
+        for &link in stream.links.keys() {
+            if Some(link) != from {
                 self.send(link, message.clone());
             }
         }

@@ -1,7 +1,7 @@
 //! docs/spec/sync/peers.yaml, Room, Keyrings
 
 use storage::StorageError;
-use storage::room::{Order, Room};
+use storage::room::Order;
 
 use super::draft::Draft;
 use super::message::Message;
@@ -19,13 +19,13 @@ impl Stream {
         if tips == self.tips {
             return Ok(Moved::default());
         }
-        let (links, moved) = self.lend(|draft, order| {
+        let (links, moved) = self.lend(|draft, _| {
             draft
                 .stream
                 .links
                 .keys()
                 .copied()
-                .filter(|link| draft.reaches(order.room, *link))
+                .filter(|link| draft.connected(*link))
                 .collect::<Vec<_>>()
         })?;
         self.tips = tips;
@@ -41,9 +41,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Keyrings
     pub fn tell(&mut self, link: u32, reply: bool) -> Result<Moved, StorageError> {
-        Ok(self
-            .lend(|draft, order| draft.tell_in(order.room, link, reply))?
-            .1)
+        Ok(self.lend(|draft, _| draft.tell_in(link, reply))?.1)
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
@@ -63,7 +61,7 @@ impl Stream {
                     || !records.ranges.is_empty()
             })
             .collect();
-        if records.is_empty() || !self.lend(|draft, order| draft.reaches(order.room, link))?.0 {
+        if records.is_empty() || !self.lend(|draft, _| draft.connected(link))?.0 {
             return Ok(());
         }
         self.out.push(Out::send(link, Message::Keys { records }));
@@ -101,8 +99,8 @@ impl Stream {
 
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Keyrings
-    pub(super) fn tell_in(&mut self, room: &Room, link: u32, reply: bool) {
-        if (self.stream.tips.is_empty() && !reply) || !self.reaches(room, link) {
+    pub(super) fn tell_in(&mut self, link: u32, reply: bool) {
+        if (self.stream.tips.is_empty() && !reply) || !self.connected(link) {
             return;
         }
         let tips = self.stream.tips_to(link);

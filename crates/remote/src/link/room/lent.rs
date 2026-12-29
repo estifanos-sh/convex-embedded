@@ -15,7 +15,7 @@ use super::{Author, Carried, FrameId, Moved, Stream, Unit};
 impl Stream {
     #[must_use]
     pub fn reading(&self) -> Draft<'_> {
-        Draft::new(self, &self.members, &self.withheld)
+        Draft::new(self, &self.members)
     }
 
     pub(super) fn lend<T>(

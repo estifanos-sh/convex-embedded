@@ -698,8 +698,9 @@ Verdict:
     frame in the store, so a reopen decides the frame again: the units it withdraws, signed, under
     that same domain (Listed), by its author's own key, as the room's logs seat it; an end takes
     one only of a frame it holds, its body, its header alone or waiting, faulting the link that
-    brings a signature that does not verify, save that one of an author the logs removed is
-    acknowledged and dropped, its link kept (Room), and relays no frame a `rejected` names once
+    brings a signature that does not verify under the author's seated key, one of an author the logs
+    removed acknowledged and dropped (Room), one of an author they do not seat skipped (Signed),
+    and relays no frame a `rejected` names once
     each of its units is withdrawn or landed.
   from: [Released, Decided, sync/pages.Rejected]
 
@@ -933,9 +934,12 @@ Signed:
     frame and goes with it on every link, so a relayer forwards what the author signed, and an end
     verifies each frame as it arrives, strictly, against the key the directory gives the frame's
     author index, or on a room stream the key the room's verified logs give its room author, never
-    the directory's (Room), before it waits or places: one verification a frame received. A frame
-    whose signature is not that key's, or whose author neither names, closes its link
-    `EMBEDDED_PEER_REFUSED` with reason `identity`, placing nothing of it. Two different frames each
+    the directory's (Room), before it waits or places: one verification a frame received. A frame whose signature is not that key's,
+    or whose author the
+    directory does not name, closes its link `EMBEDDED_PEER_REFUSED` with reason `identity`, placing
+    nothing of it; on a room stream only a signature that fails under a key the logs seat does, and a
+    frame, chain header, proof or verdict whose signer they do not seat is skipped, its link kept
+    (`lean/Embedded/RoomRemove.lean`, `Held.signer_faults`). Two different frames each
     validly signed at one `(author, draw, counter)`, or at one turn of one room author, are a fork.
     A
     restored or copied store holds no device key and is a new device (sync/keys.yaml, Slot), and a
@@ -1421,22 +1425,30 @@ Room:
     account by its own keys alone: the log it holds orders the account's `Remove`, the deployment
     delivered it a delete of the account's membership row (sync/keys.yaml, Deleted), or its own run
     deleted that row (sync/keys.yaml, Removed); no peer's word makes an end withhold, a frame names
-    no delete and no message carries one. An end crosses no frame to an account it withholds, and a
-    relayer streams the log's entries before a frame anchored past what the far end holds and
+    no delete and no message carries one. A relayer streams the log's entries before a frame anchored
+    past what the far end holds and
     crosses none to an account its log removed, so a frame waits on its anchor's log alone and a
     frame written after its author's log ordered a removal never reaches the removed member
     (`lean/Embedded/RoomRemove.lean`, `reaches_only`, `no_wait`, `ordered_withheld`). Each room is its own
     session over the links of the
     device's endpoint: a link is one stream each way, and every record on it
-    names its scope (Scope). An end holds a scope with a link's key while it seats the scope and the
-    scope's members name the key, numbering each hold on each link, and a session is between two
-    holds: (1) coming to hold, as the link opens
-    or the room is seated or seated again, it says `hi` with its hold's number; (2) it answers each
+    names its scope (Scope). An end holds a scope with a link's key while it seats the
+    scope, the scope's members name the key and it does not withhold the key's account, so it sends a
+    withheld account nothing over a link, takes nothing from it and answers its `hi` nothing
+    (`lean/Embedded/RoomRemove.lean`, `Held.held_sound`, `Held.learns_no_more`); a session that stood
+    when the withhold came stays at the far end alone, which is told nothing of it and gets nothing
+    through it (`Held.half_open`, `Held.withheld_quiet`); it numbers each hold
+    on each link, and a session is between two holds: (1) coming to hold, as the link opens, the
+    room is seated or seated again, the end stops withholding the account, or its members come to
+    name a key they did not, which ends every link's hold of the room first (`Held.release_whole`,
+    `Held.hold_needed`), it says `hi` with its hold's number; (2) it answers each
     far hold once with a `hi` naming it, ending what it held of another, and joins the far hold
     whose `hi` names its own, under the one gate (Gated); (3) it says a room message only in a
     joined session, and drops unanswered any other record for a scope it does not hold or has not
     joined, held or not, so no exchange to find shared rooms is needed and a key no room names
-    learns nothing of one; (4) ceasing to hold, or the link's end, ends the session. A record whose
+    learns nothing of one; (4) ceasing to hold, or the link's end, ends the session. An end refuses `identity` a link whose
+    key none of its rooms seats, as the link opens or once its rooms stop seating it, whether or not
+    a session stands on it (`Held.removed_ends`). A record whose
     head is longer than the longest, a name of Convex's longest id, refuses the link `limit`; a
     link whose key a room's members name and no principal member holds is the rooms' alone, the
     principal session never taking it. An ordered `Remove` the logs hold names the removed
@@ -1481,8 +1493,7 @@ Room:
     tip of its audience, the root its room is seated from, after `hello` and as it moves, answered
     as a link's tips are (Keyrings) with that keyring's log entries and sender records, with the
     newest wrap, sealed to the recipient its account's verified log names now, only on a link
-    whose far device that log seats as a current device of its own account, and never to an
-    account a delete or `Remove` it holds removed. The wrap rides beside entries the far end lacks,
+    whose far device that log seats as a current device of its own account. The wrap rides beside entries the far end lacks,
     or where the two logs stand at one tip, on a tip the far end marked wrapless: its log names its
     account a member and it holds no wrap of the log's newest `Key`. The mark is outside the
     tip's comparison, so it never makes two tips differ, and crosses only a link whose far device
@@ -1498,8 +1509,7 @@ Room:
     over an answer that it held none, ending that read; so a `Remove` reaches every end a room stream reaches, and a member offline
     opens a co-member's sealed write by the sender record the room's stream brought, verified by
     the one verifier as the deployment's answer of the same read and never trusted by transport
-    (Sealed; sync/keys.yaml, Held, Sender). A link to an account a delete or `Remove` this end holds
-    removed is answered nothing at its `hello`: no frame, verdict, chain page or proof. A room
+    (Sealed; sync/keys.yaml, Held, Sender). A room
     opened again on its audience's successor root takes every stream its links already carry, so a
     succession keeps the room's live links. The book keeps an entry for each room key, DNS-SD resolving it as a wanted
     key, and its home relay as the directory answers it to a member (Homes): an address alone,

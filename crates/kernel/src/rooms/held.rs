@@ -19,6 +19,8 @@ pub(super) struct Room {
     pub(super) users: BTreeMap<Digest, String>,
     pub(super) stream: Stream,
     pub(super) carriers: BTreeMap<u32, u32>,
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) withheld: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Homes
     pub(super) asked: Option<Vec<[u8; 32]>>,
     pub(super) reported: Option<PeersPart>,
@@ -40,6 +42,7 @@ impl Room {
             users,
             stream,
             carriers: BTreeMap::new(),
+            withheld: BTreeSet::new(),
             asked: None,
             reported: None,
             places: 0,
@@ -53,6 +56,13 @@ impl Room {
 
     pub(super) fn holder(&self, key: &[u8; 32]) -> Option<&Digest> {
         self.members.root(self.members.author(key)?.account)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn holds(&self, key: &[u8; 32]) -> bool {
+        self.members
+            .author(key)
+            .is_some_and(|author| !self.withheld.contains(&author.account))
     }
 
     /// docs/spec/sync/peers.yaml, Observed

@@ -51,10 +51,4 @@ impl Room {
             self.unsettled.insert(id);
         }
     }
-
-    /// docs/spec/sync/peers.yaml, Room
-    #[must_use]
-    pub fn withholds(&self, account: u32) -> bool {
-        self.removed.contains(&Departed::Account(account))
-    }
 }

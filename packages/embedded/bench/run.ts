@@ -51,9 +51,11 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               unheld      a block split and moved before its split's push
                                           settles (bench-core scale unheld)
                               streams     a write in each of 101 rooms two members share,
-                                          over the two devices' own endpoints, and a room
-                                          named by a device not in it (bench-core scale
-                                          streams)
+                                          over the two devices' own endpoints, a room
+                                          named by a device not in it, a member removed by
+                                          a device off the deployment, and a frame of an
+                                          unseated author beside a forged one (bench-core
+                                          scale streams)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)

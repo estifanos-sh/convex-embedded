@@ -17,13 +17,18 @@ the deployment's order; no provisional generation), R8 and L12.
   So in every reachable network, over any relay path and in any order, a removed account
   receives no frame written after the log its author held ordered the removal, save its own.
 * **A withheld account is not held** (`Held.held_sound`, `release_whole`, `released_reaches`,
-  `now_sees`, `learns_no_more`, `hold_needed`, `signer_faults`; owner, 2026-12-29): an end holds a
-  room with a key only while its keys do not withhold the key's account. A withhold ends the
-  hold and a release is a new hold, as its logs coming to seat a key is, so the far end sees no
-  session where it saw one with no `hello`, and learns no more by it. A thing no seated key
-  signed is skipped, and only a signature failing under a seated key refuses a link. As built
-  (`Held.today_released_strands`, `today_released_silent`, `today_refuses`) a released withhold
-  left its link silent and an honest link was refused `identity`.
+  `half_open`, `withheld_quiet`, `now_sees`, `learns_no_more`, `hold_needed`, `signer_faults`;
+  owner, 2026-12-29): an end holds a room with a key only while its keys do not withhold the key's
+  account. A withhold ends this end's side of a session and tells the far end nothing, so a session
+  that stood stays half open: the far end keeps its side, nothing crosses in it either way, and
+  none opens while the withhold stands. A release is a new hold, as its logs coming to seat a key
+  is. A thing no seated key signed is skipped, and only a signature failing under a seated key
+  refuses a link. As built (`Held.today_released_strands`, `today_released_silent`,
+  `today_refuses`) a released withhold left its link silent and an honest link was refused
+  `identity`.
+* **A link of a key no room seats ends** (`Held.held_sound`, `removed_ends`, `end_needed`): where
+  an end's log orders the far account's `Remove`, the end ends the link, whether it holds a session
+  on it or none, and takes no link of that key again.
 * **The re-key** (`removed_excluded`, `newest_opens`): the deployment orders a `Remove` and its
   `Key`, wrapped to the remaining members and naming the generation it replaces as its one `prev`;
   no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
@@ -285,14 +290,16 @@ theorem untold_relays :
 
 One link between an end `b` and a device of account `x`. `b` writes a frame `F`; `x` brings a
 frame `G` signed by a device `m` that `b`'s logs may not seat yet. Each end says `hello` once a
-session and streams then what the far end lacks; after it, only what it newly takes.
+session and streams then what the far end lacks; after it, only what it newly takes. Each end has
+its own side of a session, and `b`'s log may order `x`'s `Remove`, after which no room of `b`'s
+seats `x`'s key.
 
 As built (`today`), a session stands while the link does. An end that withholds the far account
 says no `hello` and streams nothing, and when its keys stop withholding nothing says the `hello`
 or streams what it skipped; a frame whose signer the logs do not seat refuses the link `identity`.
 Now (`now`) an end holds a room with a key only while its keys do not withhold the key's account:
-a withhold ends the hold, and it holds anew when they stop or when its logs come to seat a key, so
-each is a new session. -/
+a withhold ends the end's own side, telling the far end nothing, and it holds anew when they stop or
+when its logs come to seat a key, so each is a new session on both sides. -/
 
 namespace Held
 
@@ -312,14 +319,18 @@ inductive Ev where
   /-- `b` writes `F`; `x` comes to hold `G`. -/
   | write
   | brought
+  /-- `b`'s log orders `x`'s `Remove`. -/
+  | removed
   deriving DecidableEq
 
 structure S where
   up : Bool := false
   withheld : Bool := false
+  removed : Bool := false
   seated : Bool := false
-  /-- A session stands; `b` said its `hello` in it. -/
-  session : Bool := false
+  /-- `b`'s side of a session stands; `x`'s does, and `b` said its `hello` in it. -/
+  held : Bool := false
+  joined : Bool := false
   greeted : Bool := false
   f : Bool := false
   xf : Bool := false
@@ -333,23 +344,28 @@ structure S where
 /-- A session opens under `now`: both say `hello` and each streams what the other lacks; `b` takes
 `G` where its logs seat the signer and skips it where they do not. -/
 def join (s : S) : S :=
-  { s with session := true, greeted := true, xf := s.xf || s.f, bg := s.bg || (s.g && s.seated),
-           leaked := s.leaked || (s.f && s.withheld) }
+  { s with held := true, joined := true, greeted := true, xf := s.xf || s.f,
+           bg := s.bg || (s.g && s.seated), leaked := s.leaked || (s.f && s.withheld) }
+
+/-- The link ends, and with it both sides. -/
+def ended (s : S) : S := { s with up := false, held := false, joined := false, greeted := false }
 
 def step (rule : Rule) (s : S) : Ev → S
   | .link =>
-    match rule with
-    | .now => if s.withheld then { s with up := true, session := false, greeted := false }
-              else join { s with up := true }
+    if s.removed then ended s
+    else match rule with
+    | .now =>
+      if s.withheld then { s with up := true, held := false, joined := false, greeted := false }
+      else join { s with up := true }
     | .today =>
-      if s.withheld then { s with up := true, session := true, greeted := false, refused := false }
-      else if s.g && !s.seated then
-        { s with up := false, session := false, greeted := false, refused := true }
-      else { s with up := true, session := true, greeted := true, refused := false,
+      if s.withheld then
+        { s with up := true, held := true, joined := true, greeted := false, refused := false }
+      else if s.g && !s.seated then { ended s with refused := true }
+      else { s with up := true, held := true, joined := true, greeted := true, refused := false,
                     xf := s.xf || s.f, bg := s.bg || s.g }
   | .withhold =>
     match rule with
-    | .now => { s with withheld := true, session := false, greeted := false }
+    | .now => { s with withheld := true, held := false }
     | .today => { s with withheld := true }
   | .release =>
     match rule with
@@ -357,23 +373,23 @@ def step (rule : Rule) (s : S) : Ev → S
     | .today => { s with withheld := false }
   | .entry =>
     match rule with
-    | .now => if s.session then join { s with seated := true } else { s with seated := true }
+    | .now => if s.held then join { s with seated := true } else { s with seated := true }
     | .today => { s with seated := true }
   | .write =>
     if s.f then s
     else match rule with
-      | .now => { s with f := true, xf := s.session }
-      | .today => { s with f := true, xf := s.session && !s.withheld }
+      | .now => { s with f := true, xf := s.held }
+      | .today => { s with f := true, xf := s.held && !s.withheld }
   | .brought =>
     if s.g then s
     else match rule with
-      | .now => { s with g := true, bg := s.session && s.seated }
+      | .now => { s with g := true, bg := s.held && s.seated }
       | .today =>
-        if s.session && s.greeted then
+        if s.held && s.greeted then
           if s.seated then { s with g := true, bg := true }
-          else { s with g := true, up := false, session := false, greeted := false,
-                        refused := true }
+          else { ended s with g := true, refused := true }
         else { s with g := true }
+  | .removed => { ended s with removed := true }
 
 def run (rule : Rule) (events : List Ev) : S := events.foldl (step rule) {}
 
@@ -382,13 +398,14 @@ opened, wrote, and stopped withholding. Until the link ends and opens again, `x`
 frame, whatever else happens. -/
 def skipped (s : S) : Bool := s.up && !s.withheld && s.f && !s.xf && !s.greeted
 
-theorem skipped_step_all : ∀ a b c d e f g h i j k : Bool,
-    skipped ⟨a, b, c, d, e, f, g, h, i, j, k⟩ = true →
+theorem skipped_step_all : ∀ a b c d e f g h i j k l m : Bool,
+    skipped ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ = true →
       ∀ ev ∈ [Ev.release, .entry, .write, .brought],
-        skipped (step .today ⟨a, b, c, d, e, f, g, h, i, j, k⟩ ev) = true := by
+        skipped (step .today ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ ev) = true := by
   decide
 
-theorem today_released_strands (es : List Ev) (hl : Ev.link ∉ es) (hw : Ev.withhold ∉ es) :
+theorem today_released_strands (es : List Ev) (hl : Ev.link ∉ es) (hw : Ev.withhold ∉ es)
+    (hr : Ev.removed ∉ es) :
     skipped (es.foldl (step .today) (run .today [.withhold, .link, .write, .release])) = true := by
   suffices ∀ s, skipped s = true → skipped (es.foldl (step .today) s) = true from this _ (by decide)
   induction es with
@@ -397,10 +414,11 @@ theorem today_released_strands (es : List Ev) (hl : Ev.link ∉ es) (hw : Ev.wit
     intro s hs
     have h1 : e ≠ .link := fun heq => hl (heq ▸ List.mem_cons_self)
     have h2 : e ≠ .withhold := fun heq => hw (heq ▸ List.mem_cons_self)
+    have h3 : e ≠ .removed := fun heq => hr (heq ▸ List.mem_cons_self)
     refine ih (fun hm => hl (List.mem_cons_of_mem _ hm)) (fun hm => hw (List.mem_cons_of_mem _ hm))
-      _ ?_
-    obtain ⟨a, b, c, d, e', f, g, h, i, j, k⟩ := s
-    exact skipped_step_all a b c d e' f g h i j k hs e (by cases e <;> simp_all)
+      (fun hm => hr (List.mem_cons_of_mem _ hm)) _ ?_
+    obtain ⟨a, b, c, d, e', f, g, h, i, j, k, l, m⟩ := s
+    exact skipped_step_all a b c d e' f g h i j k l m hs e (by cases e <;> simp_all)
 
 /-- **As built, the far end waits too**: `x` streams nothing before `b`'s `hello`, which a `b`
 that withheld it as the link opened never says. -/
@@ -411,51 +429,96 @@ theorem today_released_silent :
 /-- **F3, as built**: a frame whose signer the logs do not seat yet refuses an honest link. -/
 theorem today_refuses : (run .today [.link, .brought]).refused = true := by decide
 
-/-- What holds now in every state: a session stands exactly while the link does and `b` does not
-withhold `x`, and `b` said its `hello` in it; in it each end holds what the other does, save a frame whose signer is not seated;
-nothing crossed to a withheld account and no link was refused. -/
+/-- What holds now in every state. `b`'s side stands exactly while the link does and `b` does not
+withhold `x`; `x`'s side stands wherever `b`'s does, and past it only where `b` withholds; no link
+stands to a removed `x`; in `b`'s side each end holds what the other does, save a frame whose
+signer is not seated; `x` sees no side without a `hello`; nothing crossed to a withheld account and
+no link was refused for a signer. -/
 def sound (s : S) : Bool :=
-  !s.leaked && !s.refused && (s.session == (s.up && !s.withheld)) && (s.greeted == s.session)
-    && (!s.xf || s.f) && (!s.bg || (s.g && s.seated))
-    && (!s.session || ((!s.f || s.xf) && (!(s.g && s.seated) || s.bg)))
+  !s.leaked && !s.refused && (s.held == (s.up && !s.withheld)) && (!s.held || s.joined)
+    && (!s.joined || s.up) && (!s.joined || s.held || s.withheld) && (s.greeted == s.joined)
+    && !(s.removed && s.up) && (!s.xf || s.f) && (!s.bg || (s.g && s.seated))
+    && (!s.held || ((!s.f || s.xf) && (!(s.g && s.seated) || s.bg)))
 
-def events : List Ev := [.link, .withhold, .release, .entry, .write, .brought]
+/-- A step that leaves `b` withholding opens no side at `x` and crosses nothing either way. -/
+def quiet (s t : S) : Bool :=
+  !t.withheld || ((!t.joined || s.joined) && t.xf == s.xf && t.bg == s.bg)
+
+def events : List Ev := [.link, .withhold, .release, .entry, .write, .brought, .removed]
 
 theorem events_all (e : Ev) : e ∈ events := by cases e <;> simp [events]
 
-theorem sound_step_all : ∀ a b c d e f g h i j k : Bool,
-    sound ⟨a, b, c, d, e, f, g, h, i, j, k⟩ = true →
-      ∀ ev ∈ events, sound (step .now ⟨a, b, c, d, e, f, g, h, i, j, k⟩ ev) = true := by
+theorem sound_step_all : ∀ a b c d e f g h i j k l m : Bool,
+    sound ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ = true →
+      ∀ ev ∈ events,
+        sound (step .now ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ ev) = true ∧
+          (c = true → (step .now ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ ev).removed = true) ∧
+          quiet ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩
+            (step .now ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ ev) = true := by
   decide
+
+theorem step_sound (s : S) (h : sound s = true) (ev : Ev) :
+    sound (step .now s ev) = true ∧ (s.removed = true → (step .now s ev).removed = true) ∧
+      quiet s (step .now s ev) = true := by
+  obtain ⟨a, b, c, d, e, f, g, h', i, j, k, l, m⟩ := s
+  exact sound_step_all a b c d e f g h' i j k l m h ev (events_all ev)
 
 /-- **Every wait ends at its event**: after any events, in any order and number, wherever the
 link stands and `b` does not withhold `x`, `x` holds what `b` wrote and `b` holds what `x` brought
-once its logs seat the signer; nothing crossed while `b` withheld, and no link was refused. -/
+once its logs seat the signer; nothing crossed while `b` withheld, a session is half open only while
+it withholds, and no link stands to a removed `x`. -/
 theorem held_sound (es : List Ev) : sound (run .now es) = true := by
   suffices ∀ s, sound s = true → sound (es.foldl (step .now) s) = true from this _ (by decide)
   induction es with
   | nil => exact fun _ h => h
-  | cons e es ih =>
-    intro s h
-    obtain ⟨a, b, c, d, e', f, g, h', i, j, k⟩ := s
-    exact ih _ (sound_step_all a b c d e' f g h' i j k h e (events_all e))
+  | cons e es ih => exact fun s h => ih _ (step_sound s h e).1
 
-theorem release_all : ∀ a b c d e f g h i j k : Bool,
-    sound ⟨a, b, c, d, e, f, g, h, i, j, k⟩ = true →
-      let s := step .now ⟨a, b, c, d, e, f, g, h, i, j, k⟩ .release
-      (!s.up || (s.session && (!s.f || s.xf) && (!(s.g && s.seated) || s.bg))) = true := by
+theorem release_all : ∀ a b c d e f g h i j k l m : Bool,
+    sound ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ = true →
+      let s := step .now ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩ .release
+      (!s.up || (s.held && s.joined && (!s.f || s.xf) && (!(s.g && s.seated) || s.bg)))
+        = true := by
   decide
 
 /-- **A release ends the wait**: after any events, the moment `b`'s keys stop withholding `x` on
-a standing link a session stands, `x` holds what `b` wrote while it withheld, and `b` holds what
+a standing link both sides stand, `x` holds what `b` wrote while it withheld, and `b` holds what
 `x` brought where its logs seat the signer. -/
 theorem release_whole (es : List Ev) :
     let s := step .now (run .now es) .release
-    (!s.up || (s.session && (!s.f || s.xf) && (!(s.g && s.seated) || s.bg))) = true := by
+    (!s.up || (s.held && s.joined && (!s.f || s.xf) && (!(s.g && s.seated) || s.bg))) = true := by
   have h := held_sound es
   generalize run .now es = s at h ⊢
-  obtain ⟨a, b, c, d, e, f, g, h', i, j, k⟩ := s
-  exact release_all a b c d e f g h' i j k h
+  obtain ⟨a, b, c, d, e, f, g, h', i, j, k, l, m⟩ := s
+  exact release_all a b c d e f g h' i j k l m h
+
+/-- A withhold over a standing session leaves it half open: `b`'s side ends and `x`'s stands. -/
+theorem half_open :
+    let s := run .now [.link, .withhold]
+    s.up = true ∧ s.held = false ∧ s.joined = true := by decide
+
+/-- **Nothing is said in a half-open session**: from every reachable state, a step that leaves `b`
+withholding opens no side at `x`, gives `x` nothing `b` wrote and `b` nothing `x` brought. -/
+theorem withheld_quiet (es : List Ev) (e : Ev) :
+    quiet (run .now es) (step .now (run .now es) e) = true :=
+  (step_sound _ (held_sound es) e).2.2
+
+/-- **A removal ends the link for good**: whatever came before the `Remove` and whatever follows
+it, the link does not stand again. -/
+theorem removed_ends (es es' : List Ev) : (run .now (es ++ Ev.removed :: es')).up = false := by
+  have stays : ∀ (es' : List Ev) (s : S), sound s = true → s.removed = true →
+      (es'.foldl (step .now) s).up = false := by
+    intro es'
+    induction es' with
+    | nil =>
+      intro s h hr
+      obtain ⟨up, withheld, removed, seated, held, joined, greeted, f, xf, g, bg, leaked,
+        refused⟩ := s
+      revert h hr
+      cases up <;> cases removed <;> simp [sound]
+    | cons e es' ih =>
+      exact fun s h hr => ih _ (step_sound s h e).1 ((step_sound s h e).2.1 hr)
+  simp only [run, List.foldl_append, List.foldl_cons]
+  exact stays es' _ (step_sound _ (held_sound es) .removed).1 rfl
 
 /-- The two traces main strands (`today_released_strands`, `today_released_silent`), now. -/
 theorem released_ends :
@@ -471,21 +534,22 @@ inductive Seen where
   deriving DecidableEq
 
 def far (s : S) : Seen :=
-  if !s.session then .nothing else if s.greeted then .session else .silent
+  if !s.joined then .nothing else if s.greeted then .session else .silent
 
 /-- As built a withheld end sees a session with no `hello`, which nothing else shows it. -/
 theorem today_shows : far (run .today [.withhold, .link]) = .silent := by decide
 
-/-- **A withheld end sees no session**, after any events: what it sees is decided by whether
-the link stands and `b` holds the room with its key, and never a session without a `hello`. -/
+/-- **No silent session**, after any events: what the far end sees is its own side, never one
+without a `hello`. A withheld end's side is one that stood when the withhold came
+(`withheld_quiet`). -/
 theorem now_sees (es : List Ev) :
-    far (run .now es) =
-      if (run .now es).up && !(run .now es).withheld then .session else .nothing := by
+    far (run .now es) = if (run .now es).joined then .session else .nothing := by
   have h := held_sound es
   generalize run .now es = s at h ⊢
-  obtain ⟨a, b, c, d, e, f, g, h', i, j, k⟩ := s
+  obtain ⟨up, withheld, removed, seated, held, joined, greeted, f, xf, g, bg, leaked,
+    refused⟩ := s
   revert h
-  cases a <;> cases b <;> cases d <;> cases e <;> simp [sound, far]
+  cases joined <;> cases greeted <;> simp [sound, far]
 
 /-- What an end shows a key of a room: whether it seats the room with the key, and whether its
 keys withhold the key's account. -/
@@ -496,8 +560,8 @@ def shown (rule : Rule) (seats withheld : Bool) : Seen :=
   | .today, true, true => .silent
   | .now, true, true => .nothing
 
-/-- **A withheld end learns nothing it did not learn as built**: what it is shown now is a
-function of what it was shown then, and being withheld shows as not being seated does. -/
+/-- **A withheld end learns nothing it did not learn as built**: what a new link shows it now is a
+function of what it showed then, and being withheld shows as not being seated does. -/
 theorem learns_no_more (seats withheld : Bool) :
     shown .now seats withheld =
       (match shown .today seats withheld with | .silent => .nothing | seen => seen) ∧
@@ -512,7 +576,17 @@ def entryOnly (s : S) : Ev → S
 
 theorem hold_needed :
     let s := [Ev.link, .brought, .entry].foldl entryOnly {}
-    s.session = true ∧ s.seated = true ∧ s.g = true ∧ s.bg = false := by decide
+    s.held = true ∧ s.seated = true ∧ s.g = true ∧ s.bg = false := by decide
+
+/-- The ending is needed: where the `Remove` takes the sides alone, a link of a key no room seats
+stands, as it does when a withhold took the session first and left the removal nothing to end. -/
+def unended (s : S) : Ev → S
+  | .removed => { ended s with up := s.up, removed := true }
+  | e => step .now s e
+
+theorem end_needed :
+    let s := [Ev.link, .withhold, .removed].foldl unended {}
+    s.up = true ∧ s.removed = true ∧ s.held = false := by decide
 
 /-- What an end's logs say of a signer, and what it does with a thing the signer signed. -/
 inductive Signer where

@@ -73,9 +73,22 @@ impl Rooms {
             let Some(room) = self.held.lend(&seat.scope) else {
                 continue;
             };
+            let deleted = seat.deleted.iter();
+            room.withheld = seat
+                .withheld
+                .iter()
+                .copied()
+                .chain(deleted.filter_map(|(root, _)| seat.members.place(root)))
+                .collect();
+            room.users = std::mem::take(&mut seat.users);
+            // docs/spec/sync/peers.yaml, Room
+            self.seated(&seat.scope);
+            let Some(room) = self.held.lend(&seat.scope) else {
+                continue;
+            };
             if room.members != seat.members || room.stream.me() != Some(seat.me) {
                 // docs/spec/sync/peers.yaml, Dialed
-                self.redial |= seat
+                let keyed = seat
                     .members
                     .keys()
                     .any(|(key, _)| room.members.author(key).is_none());
@@ -84,8 +97,15 @@ impl Rooms {
                 room.release(&seat.scope, step, &mut self.outbound)?;
                 self.moved |= self.devices.seat(&seat.scope, &room.members, &seat.members);
                 room.members = std::mem::take(&mut seat.members);
+                if keyed {
+                    self.redial = true;
+                    self.part(&seat.scope);
+                }
             }
-            room.users = std::mem::take(&mut seat.users);
+            self.seated(&seat.scope);
+            let Some(room) = self.held.lend(&seat.scope) else {
+                continue;
+            };
             self.unshown.join(follow(room, &seat, covers)?);
             self.held.place(place, Some(&seat.scope));
             asked.insert(seat.scope);
@@ -94,9 +114,9 @@ impl Rooms {
             asked.remove(&scope);
             self.leave(step, &scope)?;
         }
+        self.unlink_unseated();
         self.ask(&asked);
         self.house(step, &asked, principal)?;
-        self.seated(&asked);
         if opened && covers.is_none() {
             let moved = self.down(step)?;
             self.unshown.join(moved);
@@ -297,14 +317,6 @@ fn follow(
             moved.join(removed);
         }
     }
-    let deleted = seat.deleted.iter();
-    let withheld: Vec<u32> = seat
-        .withheld
-        .iter()
-        .copied()
-        .chain(deleted.filter_map(|(root, _)| room.members.place(root)))
-        .collect();
-    room.stream.withhold(&withheld);
     moved.join(
         room.stream
             .order(covers, |order, _| order.answer(seat.read))?
