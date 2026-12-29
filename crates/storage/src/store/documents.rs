@@ -18,10 +18,13 @@ use crate::keyspace::documents::{Bodies, Documents, Found, Image, Layout, Path, 
 use crate::objects::Objects;
 use crate::outbox::ItemRecord;
 use crate::surface::{Keyed, Span};
-use crate::types::REVISIONS;
 use crate::types::{Changed, CommitKept, IdMap, IdMappingContent, Range, TablePlacement};
+use crate::types::{DEVICE_PARTITION, REVISIONS};
 use crate::walk::Walk;
 use std::collections::BTreeMap;
+
+static DEVICE: std::sync::LazyLock<std::sync::Arc<str>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::from(DEVICE_PARTITION));
 
 /// docs/spec/principles.yaml, `OnePath`
 pub(crate) struct Token(());
@@ -33,7 +36,8 @@ fn alone(rev_id: Option<&value::Value>) -> bool {
 
 /// docs/spec/storage/outbox.md, Kept
 pub(super) enum Carry<'b> {
-    Row(f64, &'b [u8]),
+    /// A local table's row, or its deletion.
+    Row(Option<(f64, &'b [u8])>),
     Gone,
     Rejected(f64, &'b [u8]),
     /// docs/spec/mutations/scheduler.yaml, Ended
@@ -348,9 +352,9 @@ pub(super) fn doc_scan_run(
     visit: &mut Bodies<'_>,
 ) -> Result<Found, StorageError> {
     scan.limit = limit;
-    let identity = txn.identity_key.read();
+    let partition = txn.partition(&runtime.def);
     txn.driver.keys(&mut |keys| {
-        keys.documents(&runtime.def.name, &identity, &runtime.layout)
+        keys.documents(&runtime.def.name, &partition, &runtime.layout)
             .scan(&scan, bodies, visit)
     })
 }
@@ -422,15 +426,23 @@ impl Txn<'_> {
         })
     }
 
+    /// The device's partition for a table placed on the device, else the stood account's
+    /// (docs/spec/sync/auth/partitions.yaml, Partition).
+    pub(super) fn partition(&self, table: &TableDef) -> std::sync::Arc<str> {
+        match table.placement {
+            TablePlacement::Device => std::sync::Arc::clone(&DEVICE),
+            TablePlacement::Replicated => self.identity_key.read(),
+        }
+    }
+
     pub(super) fn documents<T>(
         &self,
         table: &TableRuntime,
         work: impl FnOnce(&mut Documents<'_, '_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let identity = self.identity_key.read();
         let mut work = Some(work);
         let mut out = None;
-        self.documents_run(table, &identity, &mut |documents| {
+        self.documents_run(table, &mut |documents| {
             if let Some(work) = work.take() {
                 out = Some(work(documents)?);
             }
@@ -442,11 +454,11 @@ impl Txn<'_> {
     pub(super) fn documents_run(
         &self,
         table: &TableRuntime,
-        identity: &str,
         work: &mut dyn FnMut(&mut Documents<'_, '_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
+        let partition = self.partition(&table.def);
         self.driver
-            .keys(&mut |keys| work(&mut keys.documents(&table.def.name, identity, &table.layout)))
+            .keys(&mut |keys| work(&mut keys.documents(&table.def.name, &partition, &table.layout)))
     }
 
     pub(super) fn doc_has(&self, table: &str, id: &str) -> Result<bool, StorageError> {
@@ -848,7 +860,7 @@ impl Txn<'_> {
                 if self.store().def(&write.table)?.placement == TablePlacement::Device {
                     items.insert(
                         (&write.table, &write.id),
-                        Carry::Row(write.creation_time, &write.data),
+                        Carry::Row(Some((write.creation_time, &write.data))),
                     );
                 }
                 continue;
@@ -879,7 +891,7 @@ impl Txn<'_> {
                     items.insert(("", &delete.id), Carry::Gone);
                 }
             } else if self.store().def(&delete.table)?.placement == TablePlacement::Device {
-                items.insert((&delete.table, &delete.id), Carry::Gone);
+                items.insert((&delete.table, &delete.id), Carry::Row(None));
             }
         }
         self.items_lay(&items)
@@ -921,17 +933,22 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for (&key @ (table, id), carry) in items {
-                let mut record = ItemRecord::new(&identity);
+                // docs/spec/sync/auth/partitions.yaml, Partition
+                let partition = match carry {
+                    Carry::Row(_) => DEVICE_PARTITION,
+                    Carry::Rejected(..) | Carry::Job(_) | Carry::Gone => &identity,
+                };
+                let mut record = ItemRecord::new(partition);
                 match carry {
-                    Carry::Row(created, fields) => record.row(table, id, *created, fields),
+                    Carry::Row(Some((created, fields))) => record.row(table, id, *created, fields),
                     Carry::Rejected(created, fields) => record.rejected(id, *created, fields),
                     Carry::Job(fields) => record.job(id, fields),
-                    Carry::Gone => {
-                        keys.item_delete(&identity, key)?;
+                    Carry::Row(None) | Carry::Gone => {
+                        keys.item_delete(partition, key)?;
                         continue;
                     }
                 }
-                keys.item_write(&identity, key, record.finish())?;
+                keys.item_write(partition, key, record.finish())?;
             }
             Ok(())
         })

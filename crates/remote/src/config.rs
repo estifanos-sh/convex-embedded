@@ -7,7 +7,7 @@ use crate::push::RuntimeWireIdentity;
 use crate::{RemoteError, RemoteResult, sync::UdfPath};
 
 /// docs/spec/sync/link.yaml, Origin
-pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
+pub(crate) use storage::UNAUTHENTICATED_IDENTITY_KEY as EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
 
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {

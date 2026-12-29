@@ -464,7 +464,9 @@ tags sort above every scalar column tag, as those types sort above every scalar.
 
 A table's documents, per generation and identity, are three keyspaces under one prefix
 `[DOCUMENTS][generation][table][identity]`, the table and identity by the ordinals the store
-assigns them (Names):
+assigns them (Names), a local table's identity being the device's partition, `""`
+(patterns.yaml, Subject), which no account's key is: an empty one entering the store is
+`unauthenticated`:
 
 - rows, by id: `[ROWS][id]` → the creation time's `f64` bits, then, in a table a search or vector
   index reads, the row's number as a varint (the number its index keys name it by, taken at insert

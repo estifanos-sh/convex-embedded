@@ -22,8 +22,9 @@ Replicated:
 Local:
   rule: >-
     A local table is read and written by `local.*` functions (runtime/local.yaml, Device), never
-    reaches the deployment, and `reset()` deletes it; an `e.*` field in it is `EMBEDDED_DEFINITION`,
-    for it holds plain fields only.
+    reaches the deployment, and belongs to the device: its rows are the same under every identity,
+    outlive `clear()`, and are deleted by a call that deletes them or by `reset()`; an `e.*` field
+    in it is `EMBEDDED_DEFINITION`, for it holds plain fields only.
   from: [Defined, runtime/local.Device, errors/codes.Definition]
 
 Projected:

@@ -1,7 +1,8 @@
 //! `cleared <notes pack> <bench pack> <deployment socket> <dir>`: the `cleared` gate
 //! (docs/spec/sync/auth/partitions.yaml, Clear). A signed-in device of the notes demo watches its
 //! spaces, answered the deployment's copy, and a draft it alone holds, then clears; the control
-//! does not. One `gate` line.
+//! does not. The draft is a local row, which the clear keeps (docs/spec/patterns.yaml, Own). One
+//! `gate` line.
 //!
 //! The `keyed` gate (docs/spec/sync/sealer.yaml, Asked; docs/spec/storage/end.md, Failed): a
 //! sign-in whose first read over a keyring answer fails unlocks its keys as the control does. One
@@ -857,7 +858,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             [0, 1].map(|at| [unanswered[at].as_slice(), answered[at].as_slice()].concat());
         unanswered[0] == ["loading"]
             && spaces.last().is_some_and(|shown| shown == "page")
-            && draft == ["loading", ""]
+            && draft == ["loading", TYPED]
     }) && control.as_ref().is_ok_and(|shown| {
         shown
             .iter()
@@ -868,7 +869,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "cleared: a clear leaves no watch showing what it showed",
+            "gate": "cleared: a clear leaves no watch showing what it emptied, and a local row stands",
             "pass": pass,
             "cleared": format!("{cleared:?}"),
             "control": format!("{control:?}"),

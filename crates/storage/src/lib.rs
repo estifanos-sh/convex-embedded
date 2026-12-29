@@ -209,6 +209,7 @@ pub use store::stage::FileStage;
 pub use store::system::{Placed, Staged, System, function_path};
 pub use store::{Account, COUNT, Cost, METRICS, Metric, Tally};
 pub use types::Touched;
+pub use types::origin::UNAUTHENTICATED_IDENTITY_KEY;
 pub use types::{Admit, Replica, ReplicaName};
 pub mod walk;
 pub use store::{

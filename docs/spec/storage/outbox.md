@@ -600,7 +600,8 @@ stored on the device that is local (files/storage.yaml, Local), whose upload wai
 has named yet (fields/sealed.yaml, Attached).
 
 A kept row is one key of the store, `[Items][partition][table][row]` (storage/layout.md, Items),
-holding its item, written and deleted by the commit that writes or deletes the row; an own insert's
+a local table's row in the device's partition (sync/auth/partitions.yaml, Partition), holding its
+item, written and deleted by the commit that writes or deletes the row; an own insert's
 pair is one from its settlement. A commit that writes a local table's row writes the row's item, its
 values as the commit left them, one that writes a device's own `rejected` or `replaced` revision
 (mutations/revisions.yaml, Own) its item, one that deletes such a row or removes such a revision
@@ -719,7 +720,8 @@ holds those already items. An outbox of another format is emptied with the store
 (Frozen).
 
 Once the store stands in a partition it owes, after the calls it carries are queued again
-(Reconcile), the restore reads the partition's items by their keys, a step's worth a transaction.
+(Reconcile), the restore reads the device's partition's items, then that partition's, each where it
+owes, by their keys, a step's worth a transaction.
 Each row the store does not hold is written under its id, its values as its item holds them, and
 each live kept pair whose device id the store neither files a row under nor holds an entry of is
 filed as its lineage (storage/ids.md, Reset), in the transaction of the rows read beside it; a pair of

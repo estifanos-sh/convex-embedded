@@ -24,6 +24,7 @@ import Embedded.Unwritten
 import Embedded.Rebase
 import Embedded.Kept
 import Embedded.Keep
+import Embedded.Device
 import Embedded.Removing
 import Embedded.Partial
 import Embedded.RoomEmptied

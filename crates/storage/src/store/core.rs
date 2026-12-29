@@ -13,7 +13,7 @@ use crate::keyspace::bootstrap::{TOOK_KEY, Took};
 use crate::keyspace::marks::Mark;
 use crate::keyspace::table::Table;
 use crate::outbox::{Keep, KeepFile, KeptItem};
-use crate::types::IdentityState;
+use crate::types::{DEVICE_PARTITION, IdentityState, account_key};
 
 /// docs/spec/storage/end.md, Corrupt
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -148,7 +148,7 @@ impl EmbeddedStore {
                 printed: Guarded::new(super::printed::Printed::default()),
                 entropy: Guarded::new(entropy),
                 driver,
-                identity_key: Guarded::new(identity_key.into()),
+                identity_key: Guarded::new(account_key(identity_key).into()),
                 selector_key: selector_key.to_owned(),
                 commit_seq: Guarded::new(None),
                 path_key: path_key.clone(),
@@ -945,23 +945,21 @@ impl Txn<'_> {
         })
     }
 
-    fn creation_floor(&self, identity: &str) -> Result<Option<f64>, StorageError> {
+    /// docs/spec/mutations/commit/timestamps.yaml, Allocate
+    fn creation_floor(&self) -> Result<Option<f64>, StorageError> {
         Ok(self
             .driver
-            .keys(&mut |keys| keys.mark_read(Mark::CreationTimeFloor, identity))?
+            .keys(&mut |keys| keys.mark_read(Mark::CreationTimeFloor, DEVICE_PARTITION))?
             .map(f64::from_bits))
     }
 
     pub(super) fn creation_time_floor_raise(&self, value: f64) -> Result<(), StorageError> {
-        self.raise_floor(&self.identity_key.read(), value)
-    }
-
-    fn raise_floor(&self, identity: &str, value: f64) -> Result<(), StorageError> {
         if !value.is_finite() || value <= 0.0 {
             return Ok(());
         }
-        self.driver
-            .keys(&mut |keys| keys.mark_write(Mark::CreationTimeFloor, identity, value.to_bits()))
+        self.driver.keys(&mut |keys| {
+            keys.mark_write(Mark::CreationTimeFloor, DEVICE_PARTITION, value.to_bits())
+        })
     }
 
     pub(super) fn creation_time_note(&self, value: f64) {
@@ -977,15 +975,11 @@ impl Txn<'_> {
     }
 
     pub(super) fn creation_time_high(&self) -> Result<f64, StorageError> {
-        self.creation_high(&self.identity_key.read())
-    }
-
-    pub(super) fn creation_high(&self, identity: &str) -> Result<f64, StorageError> {
-        if let Some(floor) = self.creation_floor(identity)? {
+        if let Some(floor) = self.creation_floor()? {
             return Ok(floor);
         }
-        let scanned = self.max_creation_time(identity)?;
-        self.raise_floor(identity, scanned)?;
+        let scanned = self.max_creation_time()?;
+        self.creation_time_floor_raise(scanned)?;
         Ok(scanned)
     }
 
@@ -1062,13 +1056,14 @@ impl Txn<'_> {
         Ok(())
     }
 
-    fn max_creation_time(&self, identity: &str) -> Result<f64, StorageError> {
+    fn max_creation_time(&self) -> Result<f64, StorageError> {
         let tables: Vec<Arc<TableDef>> = self.store().tables.lock().defs().collect();
         let mut max = 0.0_f64;
         for table in tables {
+            let partition = self.partition(&table);
             let high = self
                 .driver
-                .keys(&mut |keys| keys.documents_watermark(&table.name, identity))?;
+                .keys(&mut |keys| keys.documents_watermark(&table.name, &partition))?;
             if let Some(high) = high {
                 max = max.max(high);
             }

@@ -12,9 +12,9 @@ use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
     StorageError, Txn, WriteBatch,
 };
-use crate::types::REVISIONS;
 use crate::types::write::Uncommitted;
 use crate::types::{CommitPush, Forwarded, OriginKind, TablePlacement, Under};
+use crate::types::{DEVICE_PARTITION, REVISIONS};
 use value::Value;
 
 scoped! {
@@ -119,7 +119,9 @@ pub struct Replayed {
 
 /// docs/spec/storage/outbox.md, Restored
 pub struct Opened {
-    identity: String,
+    /// The partitions that owe a restore, the device's first, and the one being read.
+    owed: Vec<String>,
+    at: usize,
     after: Vec<u8>,
     damaged: usize,
     written: usize,
@@ -133,7 +135,11 @@ impl Opened {
         self.damaged += batch.damaged;
         self.written += batch.written;
         self.untold.extend(batch.untold);
-        batch.end
+        if batch.end {
+            self.at += 1;
+            self.after.clear();
+        }
+        self.at >= self.owed.len()
     }
 }
 
@@ -260,10 +266,19 @@ impl Outbox<'_> {
         self.store.read(|txn| {
             // docs/spec/storage/outbox.md, Index
             txn.driver.outbox_read(&mut crate::outbox::Outbox::release);
-            let identity = txn.identity_key.read().as_ref().to_owned();
-            let owes = txn.driver.keys(&mut |keys| keys.restore_owes(&identity))?;
-            Ok(owes.then(|| Opened {
-                identity,
+            let identity = txn.identity_key.read();
+            let mut owed = Vec::new();
+            txn.driver.keys(&mut |keys| {
+                for partition in [DEVICE_PARTITION, &identity] {
+                    if keys.restore_owes(partition)? {
+                        owed.push(partition.to_owned());
+                    }
+                }
+                Ok(())
+            })?;
+            Ok((!owed.is_empty()).then(|| Opened {
+                owed,
+                at: 0,
                 after: Vec::new(),
                 damaged: 0,
                 written: 0,
@@ -274,8 +289,10 @@ impl Outbox<'_> {
 
     /// docs/spec/storage/outbox.md, Restored
     pub fn restore(&self, restoring: &Opened) -> Result<Batch, StorageError> {
-        self.store
-            .read(|txn| txn.restore_batch(&restoring.identity, restoring.after.clone()))
+        self.store.read(|txn| {
+            let partition = restoring.owed.get(restoring.at).ok_or_else(restored_all)?;
+            txn.restore_batch(partition, restoring.after.clone())
+        })
     }
 
     /// docs/spec/storage/outbox.md, Restored
@@ -287,8 +304,12 @@ impl Outbox<'_> {
                 for id in &restoring.untold {
                     cut.extend(txn.cut_frames_settle(id)?);
                 }
-                txn.driver
-                    .keys(&mut |keys| keys.restore_settle(&restoring.identity))?;
+                txn.driver.keys(&mut |keys| {
+                    for partition in &restoring.owed {
+                        keys.restore_settle(partition)?;
+                    }
+                    Ok(())
+                })?;
                 Ok(cut)
             })?;
             Ok(Restored {
@@ -645,6 +666,13 @@ impl Outbox<'_> {
             })
         })
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn restored_all() -> StorageError {
+    StorageError::Invariant("a restore was read past its last partition".to_owned())
 }
 
 /// docs/spec/storage/outbox.md, Claim, Reconcile

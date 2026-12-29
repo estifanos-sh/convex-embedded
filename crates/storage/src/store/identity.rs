@@ -4,8 +4,8 @@ use crate::keyspace::Keys;
 use crate::keyspace::bootstrap::{ACTIVE_GENERATION_KEY, Layout};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::receivers::{Identity, Stepped};
-use crate::store::{Clock, IDENTITY_STATE_META, StorageError, Txn};
-use crate::types::IdentityState;
+use crate::store::{IDENTITY_STATE_META, StorageError, Txn};
+use crate::types::{IdentityState, account_key};
 
 impl<At> Identity<'_, At> {
     #[must_use]
@@ -15,7 +15,7 @@ impl<At> Identity<'_, At> {
 
     #[must_use]
     pub fn named(&self, key: &str) -> bool {
-        self.store.identity_key.read().as_ref() == key
+        self.store.identity_key.read().as_ref() == account_key(key)
     }
 
     /// docs/spec/sync/hosted.yaml, Unwritten
@@ -56,6 +56,7 @@ impl Identity<'_, Stepped> {
         identity: Option<&value::Value>,
         user: Option<&str>,
     ) -> Result<(), StorageError> {
+        let identity_key = account_key(identity_key);
         let next = IdentityState {
             identity_key: identity_key.to_owned(),
             identity: identity.cloned(),
@@ -66,31 +67,23 @@ impl Identity<'_, Stepped> {
             let bootstrapped = txn.store().layout()? == Layout::Bootstrapped;
             let switched = *txn.identity_key.read() != *identity_key;
             let unopened = switched || txn.store().replica_id.lock().is_none();
-            let (replica, highs) = txn.atomic(|| {
+            let (replica, seq) = txn.atomic(|| {
                 txn.identity_keep(&next)?;
                 let replica = (bootstrapped && unopened)
                     .then(|| txn.open_replica_for_identity(identity_key))
                     .transpose()?;
-                let highs = switched
-                    .then(|| -> Result<_, StorageError> {
-                        Ok((
-                            txn.commit_high(identity_key)?,
-                            txn.creation_high(identity_key)?,
-                        ))
-                    })
+                let seq = switched
+                    .then(|| txn.commit_high(identity_key))
                     .transpose()?;
-                Ok((replica, highs))
+                Ok((replica, seq))
             })?;
-            let Some((seq, high)) = highs else {
+            let Some(seq) = seq else {
                 return Ok(());
             };
             txn.identity_key.write(identity_key.into());
             txn.store().replica_id.write(replica);
             txn.store().partition_forget();
             txn.store().reset_commit_seq_cache(seq);
-            let mut clock = txn.store().clock.lock();
-            *clock = Clock::new(clock.reading);
-            Txn::seed(&mut clock, high);
             Ok(())
         })
     }

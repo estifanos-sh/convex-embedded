@@ -182,7 +182,6 @@ impl Txn<'_> {
         fields: &[String],
     ) -> Result<Vec<Built>, StorageError> {
         let runtime = self.store().runtime(table)?;
-        let identity = self.identity_key.read();
         let data = &runtime.layout.data;
         let required = fields.iter().find(|field| {
             runtime
@@ -193,7 +192,7 @@ impl Txn<'_> {
         });
         let mut lacking = None;
         let mut out = Vec::with_capacity(rows.len());
-        self.documents_run(&runtime, &identity, &mut |documents| {
+        self.documents_run(&runtime, &mut |documents| {
             documents.found(rows, &mut |found, at, bytes| {
                 let id = found.id(&found.hits[at]);
                 let (mut picked, _) = data.pick(bytes, &[root])?;
@@ -224,11 +223,10 @@ impl Txn<'_> {
         rows: &[(String, f64)],
         out: &mut dyn Sink,
     ) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
         Self::page_rows(runtime, out, &mut |visit| {
             let mut found = crate::keyspace::documents::Found::default();
             if !rows.is_empty() {
-                self.documents_run(runtime, &identity, &mut |documents| {
+                self.documents_run(runtime, &mut |documents| {
                     found = documents.found(rows, visit)?;
                     Ok(())
                 })?;
