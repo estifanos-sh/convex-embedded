@@ -1432,15 +1432,15 @@ Room:
     (`lean/Embedded/RoomRemove.lean`, `reaches_only`, `no_wait`, `ordered_withheld`). Each room is its own
     session over the links of the
     device's endpoint: a link is one stream each way, and every record on it
-    names its scope (Scope). An end holds a scope with a link's key while it seats the
-    scope, the scope's members name the key and it does not withhold the key's account, so it sends a
+    names its scope (Scope). An end holds a scope with a link as Seated states, so it sends a
     withheld account nothing over a link, takes nothing from it and answers its `hi` nothing
     (`lean/Embedded/RoomRemove.lean`, `Held.held_sound`, `Held.learns_no_more`); a session that stood
     when the withhold came stays at the far end alone, which is told nothing of it and gets nothing
     through it (`Held.half_open`, `Held.withheld_quiet`); it numbers each hold
     on each link, and a session is between two holds: (1) coming to hold, as the link opens, the
     room is seated or seated again, the end stops withholding the account, or its members come to
-    name a key they did not, which ends every link's hold of the room first (`Held.release_whole`,
+    seat a key where they did not, which ends every link's hold of the room first
+    (`Held.release_whole`,
     `Held.hold_needed`), it says `hi` with its hold's number; (2) it answers each
     far hold once with a `hi` naming it, ending what it held of another, and joins the far hold
     whose `hi` names its own, under the one gate (Gated); (3) it says a room message only in a
@@ -1492,12 +1492,12 @@ Room:
     its own vector, chains, heads and tree (Link, Forked, Fingers, Tree) and carries the keyring
     tip of its audience, the root its room is seated from, after `hello` and as it moves, answered
     as a link's tips are (Keyrings) with that keyring's log entries and sender records, with the
-    newest wrap, sealed to the recipient its account's verified log names now, only on a link
-    whose far device that log seats as a current device of its own account. The wrap rides beside entries the far end lacks,
+    newest wrap, sealed to the recipient its account's verified log names now, only on a link whose
+    far end is named its own account (Seated). The wrap rides beside entries the far end lacks,
     or where the two logs stand at one tip, on a tip the far end marked wrapless: its log names its
     account a member and it holds no wrap of the log's newest `Key`. The mark is outside the
-    tip's comparison, so it never makes two tips differ, and crosses only a link whose far device
-    the end's account log seats, cleared on every other and ignored arriving on one; an offer that
+    tip's comparison, so it never makes two tips differ, and crosses only such a link, cleared on
+    every other and ignored arriving on one; an offer that
     does not open is offered again only once the tips change, an account log's landing among them
     (`lean/Embedded/RoomWrap.lean`, `foreign_unmarked`, `removed_unmarked`, `mark_same`,
     `delivered`, `unopened_untold`, `landed_opens`, `drain_linear`). A device takes a brought wrap of its own account only as held
@@ -1570,13 +1570,34 @@ Scope:
     this device's own writes, and only that unseat ends a wait on them.
   from: [sync/keys.Keyring, principles.OnePath, principles.Reach, principles.NoLoss]
 
+Seated:
+  rule: >-
+    A seat is asked for by account root and key, never by key alone: an account's log seats any
+    device key, so a key two accounts list is two seats. A device reads its own seat under its own
+    account's root, and the account scope files its devices under that root. A link is named once:
+    each end's first record on it states its account's root, over the key TLS proved, and a second
+    refuses the link `limit`, as an undecodable record does. An end holds a room with a link exactly
+    while the link is named, its own verified logs seat the link's key under the named root and it
+    does not withhold that account; on a link not yet named it says nothing, and naming a root its
+    logs do not seat the key under holds no room and ends nothing. So a link is its own account's
+    only where
+    its own log seats the far key. A ring node is an account's root and a key, so removing an
+    account takes its own nodes alone. The keys ask whether a key signs for a named account.
+  from: [Room, principles.OnePath, principles.Reach, principles.Typed]
+  lean:
+    - Embedded.RoomSeat.sides_agree
+    - Embedded.RoomSeat.seat_local
+    - Embedded.RoomSeat.own_is_own
+    - Embedded.RoomSeat.held_named
+    - Embedded.RoomSeat.ring_remove_insert
+
 Homes:
   rule: >-
     A member reaches a room's co-members of other principals by their home relays, which only the
     directory names: while its endpoint is open, a device asks the deployment, through
     `embedded:pull` kind `homes`, for each room it holds with another account in it, naming the
-    audience's keyring root and the keys of the devices the room's verified logs name of its other
-    accounts, and the subscription's every answer rewrites that room's entries in the book whole. Its
+    audience's keyring root and the keys the room's verified logs seat under its other accounts, and
+    the subscription's every answer rewrites that room's entries in the book whole. Its
     own account's devices are its own principal's rows (Members), so its account gaining a device
     asks no room again, and a room of its account alone asks nothing. The component answers a caller the
     audience's log names a member (refusing any other as it refuses a log read), and of the keys
@@ -2212,7 +2233,7 @@ Fingers:
     entry)` under the domain `sync/room-ring`, a place in the hash space of 2^256 read big-endian,
     its devices adjacent in key order, and each end links, Chord's way, to its ring successor and,
     for each bit i, to the first device of the first account at or past its place plus 2^i, never
-    its own account's; a link is in the set while either end fingers the other. The successor links
+    its own; a link is in the set while either end fingers the other. The successor links
     alone are a cycle through every device, each account's devices one run of it, so removing any
     one account leaves the rest a path: no single account, however much it withholds, cuts two
     honest ends apart (`lean/Embedded/Room.lean`, `successor_cycle`, where eight accounts at hash

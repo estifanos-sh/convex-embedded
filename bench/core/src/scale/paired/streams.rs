@@ -11,7 +11,8 @@ use binding::{CallKind, CoreEffect, CoreInput};
 use host::endpoint::{Addr, Config, Endpoint, Event, Key, Link, Protocol, Refusal, Unsent};
 use value::Value;
 
-use super::{Peer, URL, World, framed, object, paginated, said, space, within};
+use super::super::device::Driven;
+use super::{Peer, Socket, URL, World, framed, object, paginated, said, space, within};
 
 /// Each device's watch of its spaces.
 const LISTED: u32 = 20;
@@ -595,6 +596,94 @@ fn released((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String),
     ))
 }
 
+/// A device of `user`'s booted on `world`, its index.
+fn device(
+    world: &mut World,
+    (pack, dir): (&str, &Path),
+    (user, session): (&'static str, u32),
+) -> Result<usize, String> {
+    let driven = Driven::apart(pack, &dir.join(format!("{user}-{session}")))?;
+    let mut peer = Peer::new(user, session, driven.late());
+    peer.token = super::token(user);
+    peer.boot()?;
+    world.peers.push(peer);
+    world.settle()?;
+    Ok(world.peers.len() - 1)
+}
+
+fn state(world: &mut World, at: usize, field: &str) -> Result<String, String> {
+    world
+        .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("device {at}'s keys show no {field}"))
+}
+
+fn unlock(world: &mut World, at: usize, value: String) -> Result<(), String> {
+    world
+        .call(
+            at,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", Value::String(value))]),
+        )
+        .map(drop)
+}
+
+/// Two devices of one account: a row of a table naming no audience, written on one while the
+/// deployment is out of reach, shows on the other over their account's own link.
+fn account((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), String> {
+    let mut world = World::on(Socket::serving(program, "notes", 1)?);
+    world.wire = Some(Wire::new());
+    device(&mut world, (pack, dir), ("alice", 1))?;
+    device(&mut world, (pack, dir), ("alice", 3))?;
+    let request = state(&mut world, 1, "request")?;
+    unlock(&mut world, 0, request)?;
+    world.settle()?;
+    let space = world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("private".to_owned())),
+            ("name", Value::String("Room".to_owned())),
+        ]),
+    )?;
+    let invites = |world: &mut World, at: usize| -> Result<usize, String> {
+        let found = world.loaded(
+            at,
+            CallKind::Query,
+            "invites:list",
+            &paginated(&[("space", space.clone())]),
+        )?;
+        Ok(found
+            .as_ref()
+            .and_then(|page| page.get("page"))
+            .and_then(Value::as_array)
+            .map_or(0, <[Value]>::len))
+    };
+    list(&mut world, 0)?;
+    list(&mut world, 1)?;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "invites:create",
+        &object(&[
+            ("space", space.clone()),
+            ("token", Value::String("0".repeat(32))),
+            ("role", Value::String("viewer".to_owned())),
+        ]),
+    )?;
+    let shown = invites(&mut world, 1)?;
+    Ok((
+        shown == 1,
+        format!("invites at the other device: {shown} of 1"),
+    ))
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let ([pack, program, dir] | [pack, program, dir, _]) = args else {
         eprintln!("usage: streams <notes pack> <deployment socket> <dir> [rooms]");
@@ -607,7 +696,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         .unwrap_or(101);
     let begun = Instant::now();
     for case in std::env::var("STREAMS_CASES")
-        .unwrap_or_else(|_| "shared,late,stranger,released,unseated,forged".to_owned())
+        .unwrap_or_else(|_| "shared,late,stranger,released,unseated,forged,account".to_owned())
         .split(',')
     {
         let dir = Path::new(dir).join(format!("{case}{}", begun.elapsed().as_nanos()));
@@ -623,6 +712,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 "released" => released(at),
                 "unseated" => signer(at, true),
                 "forged" => signer(at, false),
+                "account" => account(at),
                 _ => stranger(at),
             });
         let (pass, found) = ran.unwrap_or_else(|error| (false, error));

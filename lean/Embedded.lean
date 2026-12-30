@@ -60,6 +60,7 @@ import Embedded.RoomPin
 import Embedded.RoomHome
 import Embedded.RoomJoin
 import Embedded.RoomRemove
+import Embedded.RoomSeat
 import Embedded.RoomWrap
 import Embedded.Reappend
 import Embedded.RoomStore
