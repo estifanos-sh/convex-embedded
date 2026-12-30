@@ -724,10 +724,10 @@ impl Audience {
                 }
             }
             Op::Invited { invite, proof } => {
-                self.reach(Row::Invite(*invite));
-                let invited = self.invites.get(invite);
-                let live = invited.map_or(Ok(false), |held| self.live(held))?;
-                let invited = invited
+                let live = self.invite_live(invite)?;
+                let invited = self
+                    .invites
+                    .get(invite)
                     .filter(|_| live)
                     .ok_or_else(|| SealError::unadmitted("a join of no live invite"))?;
                 if !proves(&invited.key, proof, invite, &anchor.account) {
@@ -1120,7 +1120,20 @@ impl Audience {
 
     /// docs/spec/sync/keys.yaml, Invited
     fn live(&self, invite: &Invite) -> Result<bool, Refusal> {
-        Ok(invite.spent.is_none() && self.unremoved(invite.at) && self.alive(invite.rests)?)
+        Ok(self.unended(invite) && self.alive(invite.rests)?)
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited
+    fn unended(&self, invite: &Invite) -> bool {
+        invite.spent.is_none() && self.unremoved(invite.at)
+    }
+
+    /// docs/spec/sync/keys.yaml, Invited, Anchored
+    pub(crate) fn invite_live(&self, invite: &Digest) -> Result<bool, Refusal> {
+        self.reach(Row::Invite(*invite));
+        self.invites
+            .get(invite)
+            .map_or(Ok(false), |held| self.live(held))
     }
 
     /// docs/spec/sync/keys.yaml, Invited, Trusted
@@ -1758,7 +1771,6 @@ impl Audience {
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
     pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
-        self.reach(Row::Invite(*invite));
         self.invites
             .get(invite)
             .map(|held| (u64::from(held.at), self.live(held).unwrap_or_default()))
@@ -1776,6 +1788,14 @@ impl Audience {
         self.issued(invite)
             .filter(|(_, issued)| issued.entry == *invite)
             .map(|(_, issued)| (&issued.by, &issued.signer))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored, Invited
+    pub fn unended_invites(&self) -> impl Iterator<Item = &Digest> + '_ {
+        self.invites
+            .iter()
+            .filter(|(_, invite)| self.unended(invite))
+            .map(|(digest, _)| digest)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited

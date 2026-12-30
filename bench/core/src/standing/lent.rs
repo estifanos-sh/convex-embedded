@@ -477,18 +477,15 @@ fn state(room: &Room, store: &mut Store, plain: bool) -> Result<Value, Failed> {
     Ok(Value::Array(state))
 }
 
-/// Every invite the module holds is live where the whole fold says so. The nodes are settled in a
-/// copy, so the entries after are judged on the marks the trace itself left.
+/// Every invite the module holds is live where the whole fold says so: an answer is asked before
+/// anything settles the invite's node, and an unsettled one is claimed and asked again. The claims
+/// are made in a copy, so the entries after are judged on the marks the trace itself left.
 fn invites(whole: &Audience, mut store: Store) -> Result<(), Failed> {
-    let nodes: Vec<u32> = store.nodes.keys().copied().collect();
-    for node in nodes {
-        store.settle(node)?;
-    }
     let kept: Vec<Digest> = store.invites.keys().copied().collect();
     for invite in kept {
         let head = store.head.clone().ok_or("a head")?;
         let live = whole.invite_at(&invite).is_some_and(|(_, live)| live);
-        let answer = store.call(&Call::Live { head, invite })?;
+        let answer = store.answered(&Call::Live { head, invite })?;
         if !matches!(answer, Answer::Live(said) if said == live) {
             return Err("an invite the module holds live otherwise".into());
         }
@@ -538,8 +535,8 @@ pub(super) fn fold(
                 }
                 verdicts.push(json!("admitted"));
                 if counts.is_none() {
-                    states.push(state(&room, &mut store, plain)?);
                     invites(room.audience.as_ref().ok_or("a fold")?, store.clone())?;
+                    states.push(state(&room, &mut store, plain)?);
                 }
             }
             Some(Refused::Unstaged) => return Err("a key its claims did not complete".into()),

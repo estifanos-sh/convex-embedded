@@ -546,7 +546,8 @@ impl Keys {
                 } else {
                     log.place(&own)
                 };
-                let owed = log.rooted(named, &own).is_ok()
+                let member = log.rooted(named, &own).is_ok();
+                let owed = member
                     && (at > 0 && u64::from(at) < dismissal
                         || self
                             .moves(&audience.ring, log, &own)
@@ -555,7 +556,8 @@ impl Keys {
                 if owed {
                     return Some((name.clone(), Some(keyed)));
                 }
-                let open = log.escrows(&*self.holdings).map(|(invite, _)| invite);
+                // docs/spec/sync/keys.yaml, Anchored
+                let open = member.then(|| log.unended_invites()).into_iter().flatten();
                 (!log.claimed([&own], open, log.killed()).is_empty()).then(|| (name.clone(), None))
             })
             .collect();

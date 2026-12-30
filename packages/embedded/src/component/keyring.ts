@@ -745,7 +745,8 @@ export class Keyrings {
     if (head === null) throw refused(`no keyring of invite ${join.token}`);
     if (!(await this.#owns(principal, join.account)))
       throw refused(`a join for account ${join.account}, which is not the caller's`);
-    if (invite.state === "joined" || !(await new Audience(ctx, head).live(invite.invite)))
+    // docs/spec/sync/keys.yaml, Invited
+    if (invite.state === "joined" || (await new Audience(ctx, head).live(invite.invite)) === false)
       throw refused(`invite ${join.token} is spent or voided`);
     if (invite.state !== "open") {
       if (invite.account !== join.account)
@@ -872,8 +873,10 @@ export class Keyrings {
       invite.state === "joined" &&
       invite.user === principal &&
       (await this.#joined(principal, head));
-    if (!joined && !(await Keyrings.#live(principal, invite, new Audience(this.ctx, head))))
-      throw refused(`invite ${token} is spent, voided or holds another account's join`);
+    const live = joined || (await Keyrings.#live(principal, invite, new Audience(this.ctx, head)));
+    // docs/spec/sync/keys.yaml, Invited
+    if (live === undefined) return null;
+    if (!live) throw refused(`invite ${token} is spent, voided or holds another account's join`);
     const admitted = invite.state === "admitted";
     return {
       root: head.root,
@@ -966,7 +969,7 @@ export class Keyrings {
     Keyrings.decoded(escrow.bytes, readWrap, "an escrow");
     const invite = await this.#minted(head, escrow.invite);
     if (invite === null) throw refused(`an escrow of no invite ${escrow.invite} of ${head.root}`);
-    if (invite.state === "joined" || !(await fold.live(escrow.invite))) return;
+    if (invite.state === "joined" || (await fold.live(escrow.invite)) === false) return;
     await ctx.db.patch("invites", invite._id, {
       escrow: { key: escrow.key, bytes: escrow.bytes },
     });
@@ -1451,7 +1454,7 @@ export class Keyrings {
     return (
       invite !== null &&
       invite.keyring === head._id &&
-      (await Keyrings.#live(principal, invite, new Audience(this.ctx, head)))
+      (await Keyrings.#live(principal, invite, new Audience(this.ctx, head))) === true
     );
   }
 
@@ -1461,7 +1464,7 @@ export class Keyrings {
     principal: string,
     invite: Doc<"invites">,
     fold: Audience,
-  ): Promise<boolean> {
+  ): Promise<boolean | undefined> {
     if (invite.state === "joined" || (invite.state !== "open" && invite.user !== principal))
       return false;
     return await fold.live(invite.invite);

@@ -291,7 +291,9 @@ Anchored:
     `Key` after its own or a drop (Generation; `any_entry_pays`). A device holding a dropped
     account's row, not pending delete, asks the directory for that user, owing it any row's `Add`
     (Added, Unverified; `door_opens`, `named_opens_nothing`, `added_once`); a `Remove` makes it gone
-    (`chosen_stays`). A device signs only what its fold admits, a run ending at the first refused,
+    (`chosen_stays`). A member's device claims the node of every invite no `Remove` and no `Invited`
+    has ended, a dead one too, so each token's read is answered (Invited). A device signs only what
+    its fold admits, a run ending at the first refused,
     at an `Anchor` that kills and at its own account's `Remove` (`exploreRuns`).
   from: [Keyring, Generation, principles.Reach, principles.Deterministic]
 
@@ -660,7 +662,10 @@ Invited:
     admits it already; any other spent or voided invite, or one holding another account's join, is
     refused; a token no `Invite` registers yet answers `null`, and the order of its `Invite`, which
     registers the token in the same commit, answers that held read again, so a join of a link opened
-    before its `Invite` is ordered waits on that event; a caller naming the token while the invite
+    before its `Invite` is ordered waits on that event; so does a token whose invite's node is
+    unsettled (Anchored; `lean/Embedded/RoomNode.lean`, `liveP`), until a claim settles it, and
+    meanwhile the component takes a join of it and an escrow of its `Key`, refusing only an invite
+    it knows dead, and serves no log by it; a caller naming the token while the invite
     is open, or holds that caller's join and its `Invited` is not ordered, reads the audience's
     entries, its members' account logs through it, which no other non-member reads, so a joiner no
     member yet verifies the log it files into, and a read naming any other token is answered as one

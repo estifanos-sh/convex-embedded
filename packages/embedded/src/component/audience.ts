@@ -218,11 +218,7 @@ export class Audience {
       out.raw(account);
     });
     if (tag === REFUSED) throw Audience.#refusal(answer);
-    if (tag === UNSETTLED) {
-      answer.u32();
-      this.#until = answer.u32();
-      return undefined;
-    }
+    if (tag === UNSETTLED) return this.#cut(answer);
     const now = NOW[answer.tag(4)];
     const sealer = answer.bool();
     answer.u32();
@@ -232,16 +228,17 @@ export class Audience {
   }
 
   /** docs/spec/sync/keys.yaml, Invited */
-  async live(invite: string): Promise<boolean> {
+  async live(invite: string): Promise<boolean | undefined> {
     const head = this.#head;
     const entry = Hex.decode(invite);
     if (head === undefined || entry?.length !== 32) return false;
-    const answer = await this.#answered((out) => {
+    const [tag, answer] = await this.#call((out) => {
       out.byte(CALL.live);
       out.raw(new Uint8Array(head));
       out.raw(entry);
     });
-    return answer.bool();
+    if (tag === REFUSED) throw Audience.#refusal(answer);
+    return tag === UNSETTLED ? this.#cut(answer) : answer.bool();
   }
 
   /** {@link Anchored} */
@@ -320,6 +317,12 @@ export class Audience {
       const asks = answer.list(() => this.#ask(answer));
       lent = await Promise.all(asks.map(async (read) => await read()));
     }
+  }
+
+  /** {@link Anchored} */
+  #cut(answer: Reader): undefined {
+    answer.u32();
+    this.#until = answer.u32();
   }
 
   async #answered(write: (out: Bytes) => void): Promise<Reader> {

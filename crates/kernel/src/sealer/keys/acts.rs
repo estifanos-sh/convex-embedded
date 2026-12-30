@@ -1090,10 +1090,7 @@ impl Keys {
                     Op::Invited { invite, .. } => Some(invite),
                     _ => None,
                 });
-                let open = log
-                    .escrows(&*self.holdings)
-                    .map(|(invite, _)| invite)
-                    .filter(|_| signed.is_empty());
+                let open = log.unended_invites().filter(|_| signed.is_empty());
                 log.claimed(
                     std::iter::once(&own.root).chain(added),
                     joined.chain(open),
