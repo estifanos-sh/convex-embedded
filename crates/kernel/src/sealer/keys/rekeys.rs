@@ -551,7 +551,7 @@ impl Keys {
                         || self
                             .moves(&audience.ring, log, &own)
                             .iter()
-                            .any(|(each, cuts)| *cuts && each.account != own));
+                            .any(|(each, kills)| *kills && each.account != own));
                 if owed {
                     return Some((name.clone(), Some(keyed)));
                 }

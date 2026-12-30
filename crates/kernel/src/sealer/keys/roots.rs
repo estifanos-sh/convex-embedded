@@ -221,14 +221,14 @@ impl Keys {
                 if place == 0 || newest.length <= place || log.kind(root) != Some(Kind::Account) {
                     return None;
                 }
-                let cuts = if root == own {
+                let kills = if root == own {
                     u64::from(place) < account.dismissal()
                 } else {
-                    log.cuts(&*self.holdings, root, newest.length)
+                    log.kills(&*self.holdings, root, newest.length)
                 };
                 let rotated = log.member(root)
                     && log.latest_recipient(root) != account.key().map(|(_, named)| named);
-                (cuts || rotated).then_some((newest, cuts))
+                (kills || rotated).then_some((newest, kills))
             })
             .collect();
         moves.sort_by_key(|(each, _)| each.account == *own);

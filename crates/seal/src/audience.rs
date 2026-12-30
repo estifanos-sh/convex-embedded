@@ -1529,15 +1529,6 @@ impl Audience {
             .is_empty()
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored
-    #[must_use]
-    pub fn cuts(&self, held: &dyn Held, account: &Digest, to: u32) -> bool {
-        self.falls(held, std::iter::once((*account, to)))
-            .1
-            .iter()
-            .any(|at| self.fell(*at).is_none())
-    }
-
     /// docs/spec/sync/keys.yaml, Anchored, Succeeded
     pub fn claimed<'a>(
         &'a self,

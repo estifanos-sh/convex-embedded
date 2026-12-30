@@ -52,6 +52,9 @@ names no member and no length but its anchor.
   `late_row_lost`, `one_op_cannot_tell`, `fold_tells`, `honest_guest_returns`): a dropped account
   is owed an `Add` by any device that holds its row and a pin; a removed one is owed nothing.
 * **The owed entry** (`owes_until_past`, `any_entry_pays`).
+* **The owed `Anchor`** (`only_an_anchor_kills`, `owed_signable`, `anchor_only_drops`,
+  `owed_shrinks`, `owed_empties`, `replaced_phone_rejoins`): a member names another's log whose
+  move would kill, a dead chain too; it admits nobody and the owed set empties.
 * **Succession** (`inherits`, `tail_remove_lost`, `tail_remove_owed`, `drop_crosses`): a successor's
   fold is the fold of the prefix it names, continued.
 * One key under two accounts is `RoomSeat.lean`'s: a seat is asked for by root and key.
@@ -3052,6 +3055,154 @@ theorem guest_states_it :
     lets world [e, addG, root] ⟨0, 0, 4, .anchor (some (1, 1))⟩ = true ∧
     lets world [e, addG, root] ⟨0, 0, 4, .remove 1⟩ = true ∧
     lets world [e, addG, root] ⟨0, 0, 4, .add 1 1⟩ = true := by decide
+
+/-! ## The owed `Anchor`
+
+Which other account's log a member names, unasked: each whose move would kill (`died`), whether or
+not a chain through its nodes still lives. Asked only for a live chain, a dropped account whose
+devices were all replaced past its place could sign its `Invited` nowhere: at its place its new
+device holds no seat, past it the entry kills, and no member named the log
+(`replaced_phone_rejoins`). -/
+
+/-- **Owed `Anchor`**: account `a`'s log, held to `to`, would kill if named there. -/
+def owedAnchor (logs : Nat → List AOp) (es : List Entry) (a to : Nat) : Bool :=
+  hasNode es a && closes (logs a) (place es a) to
+
+theorem closes_of_le {log : List AOp} {lo hi : Nat} (h : hi ≤ lo) : closes log lo hi = false := by
+  simp only [closes, List.any_eq_false, List.mem_range, Bool.and_eq_true, decide_eq_true_eq,
+    not_and]
+  intro i hi' hle
+  omega
+
+theorem closes_from {log : List AOp} {lo lo' hi : Nat} (hlo : lo ≤ lo')
+    (h : closes log lo' hi = true) : closes log lo hi = true := by
+  simp only [closes, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+  obtain ⟨i, hi', hle, hd⟩ := h
+  exact ⟨i, hi', Nat.le_trans hlo hle, hd⟩
+
+/-- **No other entry states it**: an entry that is not an `Anchor` is let in only where it kills
+nothing, so while a log is owed none names it past its dismissal. -/
+theorem only_an_anchor_kills {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    (h : lets logs es e = true) (ha : ∀ seen, e.op ≠ .anchor seen) : died logs es e = false := by
+  simp only [lets, Bool.and_eq_true] at h
+  obtain ⟨_, hop⟩ := h
+  split at hop
+  · rename_i hr
+    have : es = [] := by simpa using hop
+    subst this
+    simp [died, hasNode]
+  · rename_i seen hs
+    exact absurd hs (ha seen)
+  · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hop
+    exact hop.1.1.1
+  · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hop
+    exact hop.1.1
+  · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hop
+    exact hop.1
+  · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hop
+    exact hop.1.1
+  · rename_i hk
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hop
+    have : closes (logs e.account) (place es e.account) e.len = false := closes_of_le hop.2
+    simp [died, Entry.lengths, hk, this]
+
+/-- **Nobody stands by it**: an `Anchor` makes no word and only moves places forward, so who did
+not stand before it does not after, at any depth of anyone's guests. -/
+theorem anchor_only_drops {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    {seen : Option (Nat × Nat)} (he : e.op = .anchor seen) {a : Nat}
+    (h : stood logs (e :: es) a = true) : stood logs es a = true := by
+  have hs : stand (e :: es) = stand es := by simp [stand, he]
+  simp only [stood, Stand.now, hs] at h ⊢
+  cases hof : (stand es).of a with
+  | none => simp [hof] at h
+  | some v =>
+    simp only [hof, Option.map_some] at h ⊢
+    cases hd : v.2.dead logs es with
+    | true => simp [dead_mono e hd] at h
+    | false =>
+      cases hd' : v.2.dead logs (e :: es) with
+      | true => simp [hd'] at h
+      | false => simpa [hd'] using h
+
+/-- Named to `to`, a log is owed there no more. -/
+theorem owed_paid (logs : Nat → List AOp) (es : List Entry) (s d len a to : Nat) :
+    owedAnchor logs (⟨s, d, len, .anchor (some (a, to))⟩ :: es) a to = false := by
+  have h : to ≤ place (⟨s, d, len, .anchor (some (a, to))⟩ :: es) a := by
+    simp only [place, spans, maxOf_append]
+    refine Nat.le_trans ?_ (Nat.le_max_left _ _)
+    exact le_maxOf (p := (a, to)) (by simp [Entry.lengths]) rfl
+  simp [owedAnchor, closes_of_le h]
+
+/-- **And an `Anchor` owes nothing new**: no log it leaves owed was not owed before it. -/
+theorem owed_shrinks {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    {seen : Option (Nat × Nat)} (he : e.op = .anchor seen) {b to : Nat}
+    (h : owedAnchor logs (e :: es) b to = true) : owedAnchor logs es b to = true := by
+  have hn : hasNode (e :: es) b = hasNode es b := by simp [hasNode, Entry.signsNode, he]
+  simp only [owedAnchor, hn, Bool.and_eq_true] at h ⊢
+  exact ⟨h.1, closes_from (place_mono e es b) h.2⟩
+
+theorem filter_shrinks {p q : Nat → Bool} (h : ∀ x, q x = true → p x = true) :
+    ∀ l : List Nat, (l.filter q).length ≤ (l.filter p).length
+  | [] => Nat.le_refl _
+  | x :: rest => by
+    have ih := filter_shrinks h rest
+    cases hq : q x with
+    | true => simp [hq, h x hq, ih]
+    | false =>
+      cases hp : p x with
+      | true => simp [hq, hp]; omega
+      | false => simp [hq, hp, ih]
+
+/-- **The owed set empties**: among any accounts, each `Anchor` that names an owed one at the
+length held leaves strictly fewer owed. -/
+theorem owed_empties {logs : Nat → List AOp} {es : List Entry} {s d len a : Nat}
+    {held : Nat → Nat} (ha : owedAnchor logs es a (held a) = true) :
+    ∀ l : List Nat, a ∈ l →
+      (l.filter fun b =>
+          owedAnchor logs (⟨s, d, len, .anchor (some (a, held a))⟩ :: es) b (held b)).length <
+        (l.filter fun b => owedAnchor logs es b (held b)).length
+  | [], h => by simp at h
+  | x :: rest, h => by
+    have mono : ∀ b, owedAnchor logs (⟨s, d, len, .anchor (some (a, held a))⟩ :: es) b (held b)
+        = true → owedAnchor logs es b (held b) = true := fun _ => owed_shrinks rfl
+    by_cases hx : x = a
+    · subst hx
+      have := filter_shrinks mono rest
+      simp [owed_paid, ha]
+      omega
+    · have ih := owed_empties (s := s) (d := d) (len := len) ha rest
+        (by simpa [Ne.symm hx] using h)
+      cases hq : owedAnchor logs (⟨s, d, len, .anchor (some (a, held a))⟩ :: es) x (held x) with
+      | true => simp [hq, mono x hq]; exact ih
+      | false =>
+        cases hp : owedAnchor logs es x (held x) with
+        | true => simp [hq, hp]; omega
+        | false => simp [hq, hp]; exact ih
+
+/-- **Any member that stands states it**: the `Anchor` is let in, the named account standing,
+dropped or gone alike. -/
+theorem owed_signable {logs : Nat → List AOp} {es : List Entry} {s d len a to : Nat}
+    (hs : stood logs es s = true) (hd : seated (logs s) len d = true)
+    (hl : place es s ≤ len) (hne : a ≠ s) (hw : ((stand es).of a).isSome = true)
+    (hp : place es a ≤ to) : lets logs es ⟨s, d, len, .anchor (some (a, to))⟩ = true := by
+  simp [lets, Entry.once, Entry.lengths, hs, hd, hl, hne, hw, hp]
+
+/-- **A dropped account that replaced its phone** (`cz_dropped_replaced_redeems`): D2 adds G, G
+adds H, Ann's own device invites and states D2's dismissal, and G dismisses the device it had.
+G's new device signs the `Invited` nowhere until a member states G's log, though no chain of G's
+lives. Stated, G joins; H, whom G added, and D2 stay out. -/
+theorem replaced_phone_rejoins :
+    let logs : Nat → List AOp := fun a =>
+      if a = 1 then [.seat 0, .seat 1, .dismiss 0] else world a
+    let es := [past, ⟨0, 0, 2, .invite⟩, ⟨1, 0, 1, .add 2 1⟩, addG, root]
+    let joins : Entry := ⟨1, 1, 3, .invited 3⟩
+    let states : Entry := ⟨0, 0, 4, .anchor (some (1, 3))⟩
+    stood logs es 1 = false ∧ stood logs es 2 = false ∧
+    lets logs es joins = false ∧ lets logs es ⟨1, 1, 1, .invited 3⟩ = false ∧
+    owedAnchor logs es 1 3 = true ∧ lets logs es states = true ∧
+    owedAnchor logs (states :: es) 1 3 = false ∧ lets logs (states :: es) joins = true ∧
+    stood logs (joins :: states :: es) 1 = true ∧ stood logs (joins :: states :: es) 2 = false ∧
+    lets logs (joins :: states :: es) ⟨0, 1, 2, .add 2 1⟩ = false := by decide
 
 /-! ## Explored, not proved
 
