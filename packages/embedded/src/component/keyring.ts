@@ -869,14 +869,16 @@ export class Keyrings {
     if (invite === null) return null;
     const head = await this.ctx.db.get("keyrings", invite.keyring);
     if (head === null) throw refused(`no keyring of invite ${token}`);
+    const fold = new Audience(this.ctx, head);
     const joined =
       invite.state === "joined" &&
       invite.user === principal &&
-      (await this.#joined(principal, head));
-    const live = joined || (await Keyrings.#live(principal, invite, new Audience(this.ctx, head)));
+      (await this.#seat(principal, head, fold)) === "member";
+    const live = joined || (await Keyrings.#live(principal, invite, fold));
     // docs/spec/sync/keys.yaml, Invited
     if (live === undefined) return null;
-    if (!live) throw refused(`invite ${token} is spent, voided or holds another account's join`);
+    if (!live && fold.bounded(head) === undefined)
+      throw refused(`invite ${token} is spent, voided or holds another account's join`);
     const admitted = invite.state === "admitted";
     return {
       root: head.root,

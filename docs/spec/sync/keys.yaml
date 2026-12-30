@@ -663,7 +663,9 @@ Invited:
     audience row alone, so the joiner reads and admits the log before it files, and an invite whose
     `Invited` is ordered answers its joiner, while an account of theirs is a member, that the join
     was admitted, with no escrow, so another device of theirs opening the link is told the audience
-    admits it already; any other spent or voided invite, or one holding another account's join, is
+    admits it already; while that account's standing is unsettled
+    (Anchored) it answers the audience alone, and the device, reading the log, tells that by its own
+    fold; any other spent or voided invite, or one holding another account's join, is
     refused; a token no `Invite` registers yet answers `null`, and the order of its `Invite`, which
     registers the token in the same commit, answers that held read again, so a join of a link opened
     before its `Invite` is ordered waits on that event; so does a token whose invite's node is
