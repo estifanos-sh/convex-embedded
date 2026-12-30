@@ -1975,6 +1975,11 @@ const entries = {
       "placement": "remote",
       "visibility": "internal"
     },
+    "seen": {
+      "kind": "query",
+      "placement": "remote",
+      "visibility": "public"
+    },
     "spent": {
       "kind": "mutation",
       "placement": "remote",
@@ -2001,6 +2006,11 @@ const entries = {
       "visibility": "internal"
     },
     "vaulted": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
+    },
+    "who": {
       "kind": "mutation",
       "placement": "remote",
       "visibility": "public"
@@ -3817,7 +3827,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "a75ecdc327030d74a385fa148cd44e4a1e06ec567af1a11c6f9c9a0a80ff31ec";
+export const moduleGraphHash = "02ec32e29cf859a179f17e91ebf96611d602da21bee40ac1d175dd2e29834d42";
 
 export const schemaHash = "5b136477afa8d2df986eee204fdd3f8d0370e5a4501a8b63f6c281f4d1c4f404";
 
