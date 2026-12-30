@@ -49,11 +49,14 @@ impl Open {
             self.calls.changes(),
             &mut |withheld| left.push(withheld),
         );
+        let mut unsent = None;
         for withheld in left {
             match withheld {
-                Withheld::Publish { watch, .. } => self
-                    .watches
-                    .unlocked(watch, (turn.out, &mut turn.budget.broken, &mut self.sealer)),
+                Withheld::Publish { watch, .. } => {
+                    let unsent = *unsent.get_or_insert_with(|| self.watches.unsent());
+                    let sinks = (&mut *turn.out, &mut turn.budget.broken, &mut self.sealer);
+                    self.watches.unlocked(watch, unsent, sinks);
+                }
                 Withheld::Settle { call, answer } => turn.out.delivered(call, answer),
             }
         }

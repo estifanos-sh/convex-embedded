@@ -743,7 +743,7 @@ impl Watches {
     }
 
     /// docs/spec/queries.yaml, Shown
-    fn unsent(&self) -> Unsent {
+    pub(crate) fn unsent(&self) -> Unsent {
         crate::broken::stepped(&self.store, |step| step.writes().unsent()).unwrap_or(Unsent {
             first: Some(CommitSeq::MIN),
             through: CommitSeq::MAX,
@@ -856,7 +856,7 @@ impl Watches {
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/queries.yaml, Shown
-    pub(crate) fn unlocked(&mut self, watch: Watch, sinks: Sinks<'_>) {
+    pub(crate) fn unlocked(&mut self, watch: Watch, unsent: Unsent, sinks: Sinks<'_>) {
         let held = self
             .watched
             .get(&watch)
@@ -871,7 +871,7 @@ impl Watches {
         if let Some(answer) = held {
             self.publish(watch, Some(answer), sinks);
         }
-        self.unshown(watch, self.unsent());
+        self.unshown(watch, unsent);
     }
 
     /// docs/spec/fields/sealed.yaml, Served; docs/spec/runtime/kernel.yaml, Watched
