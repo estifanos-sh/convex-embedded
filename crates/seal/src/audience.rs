@@ -80,7 +80,7 @@ struct Signer {
 const ROOT: u32 = 0;
 
 /// docs/spec/sync/keys.yaml, Paged
-const CALL: usize = 13;
+const CALL: usize = 16;
 /// docs/spec/sync/keys.yaml, Paged; docs/spec/sync/auth/partitions.yaml, Principal
 const SESSION: usize = 9;
 /// docs/spec/sync/keys.yaml, Paged
@@ -1218,12 +1218,17 @@ fn ranges(
     read: &mut Read,
 ) -> usize {
     match sent {
-        Item::Entry(Op::Add { member, .. }) => match prior {
-            Some(old) => ADD + 2 + mark(Some(old), &member.key, read),
-            None => ADD + mark(fold, &member.key, read),
-        },
+        Item::Entry(Op::Add { member, .. }) => {
+            if let Some(old) = prior {
+                ADD + 2 + mark(Some(old), &member.key, read)
+            } else {
+                let spoken = fold.is_some_and(|fold| fold.word(&member.key).is_some());
+                ADD + usize::from(spoken) + mark(fold, &member.key, read)
+            }
+        }
         Item::Entry(Op::Anchor { seen }) => 1 + seen.as_ref().map_or_default(|_| ADD + 1),
         Item::Entry(Op::Key { .. }) => 6,
+        Item::Entry(Op::Remove { .. }) => 3,
         Item::Entry(_) => 2,
         Item::Claim(Claim::Left(_) | Claim::Node(_)) => 4,
         Item::Claim(Claim::Wrap(account, _) | Claim::Mark(account)) => {
