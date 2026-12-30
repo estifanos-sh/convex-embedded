@@ -143,7 +143,7 @@ impl Keys {
             .zip(log.recipient(id, own))
             .and_then(|(account, public)| account.keyed(public));
         keyed.is_some_and(|at| at <= length)
-            && log.signs_for(&*self.holdings, &self.device.key()) == Some(*own)
+            && log.signs_as(&*self.holdings, own, &self.device.key())
     }
 
     /// docs/spec/sync/keys.yaml, Anchored

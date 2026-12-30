@@ -1484,10 +1484,31 @@ impl Log {
         if let Some(account) = self.signed.get(&(*signer, at)) {
             return Some(*account);
         }
-        held.holders(signer).into_iter().rev().find(|account| {
-            self.wrap(at, account)
-                .and_then(|recipient| wrapped_at(held, account, recipient))
-                .is_some_and(|(log, keyed)| log.signs(keyed, signer))
+        held.holders(signer)
+            .into_iter()
+            .rev()
+            .find(|account| self.wrapped_signs(held, at, account, signer))
+    }
+
+    /// docs/spec/sync/seal.yaml, Spans
+    fn wrapped_signs(
+        &self,
+        held: &dyn Held,
+        at: usize,
+        account: &Digest,
+        signer: &[u8; 32],
+    ) -> bool {
+        self.wrap(at, account)
+            .and_then(|recipient| wrapped_at(held, account, recipient))
+            .is_some_and(|(log, keyed)| log.signs(keyed, signer))
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/peers.yaml, Seated
+    #[must_use]
+    pub fn signs_as(&self, held: &dyn Held, account: &Digest, signer: &[u8; 32]) -> bool {
+        self.generations.len().checked_sub(1).is_some_and(|at| {
+            self.signed.get(&(*signer, at)) == Some(account)
+                || self.wrapped_signs(held, at, account, signer)
         })
     }
 
