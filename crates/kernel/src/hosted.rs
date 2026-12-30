@@ -167,13 +167,13 @@ impl Asked {
     ) -> bool {
         let leaves = matches!(self.maker.hand(identity, speaks), Hand::Left);
         if leaves {
-            left.push((self.call, self.sent()));
+            left.push((self.call, self.sent() && self.forward.is_none()));
         }
         !leaves
     }
 
     /// docs/spec/patterns.yaml, Subject
-    fn goes(&self, speaks: Option<&Maker>) -> bool {
+    pub(crate) fn goes(&self, speaks: Option<&Maker>) -> bool {
         speaks == Some(&self.maker)
     }
 
@@ -834,6 +834,8 @@ impl Hosted {
             return;
         }
         unsent.append(&mut self.mutations);
+        // docs/spec/patterns.yaml, Subject
+        unsent.sort_by_key(|asked| asked.call);
         self.mutations = unsent;
         self.stirred = true;
     }
@@ -894,8 +896,12 @@ impl Hosted {
 
     /// docs/spec/patterns.yaml, Subject
     pub(crate) fn returned(&mut self, actions: Vec<Asked>) {
+        if actions.is_empty() {
+            return;
+        }
         self.sessions
             .extend(actions.into_iter().map(|asked| (asked.call, asked)));
+        self.stirred = true;
     }
 
     pub(crate) fn abandon(&mut self, call: CallId) -> bool {

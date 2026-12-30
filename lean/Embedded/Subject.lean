@@ -17,6 +17,7 @@ inductive Kind
 
 inductive At
   | kernel
+  | queue
   | driver
   | wire
   deriving DecidableEq, Repr
@@ -35,6 +36,12 @@ inductive Wire
 inductive Answer | value | left | offline | lost | indeterminate | closed | failed
   deriving DecidableEq, Repr
 
+inductive Input
+  | token (a : Acct) (ok : Bool)
+  | source
+  | call
+  deriving DecidableEq, Repr
+
 structure Call where
   kind : Kind
   maker : Maker
@@ -45,25 +52,36 @@ structure Call where
 structure State where
   stands : Acct
   apart : Bool := false
+  closes : Bool := true
   source : Nat := 0
   names : Option Acct
+  stirred : Bool := false
+  queue : List Input := []
   token : Option Acct
+  good : Bool := true
   wire : Wire := .down
+  serves : Option Acct := none
   alone : Bool := false
   accepted : Bool := false
   call : Option Call := none
-  watch : Option Acct := none
   deriving DecidableEq, Repr
 
-inductive Shape | main | held | told
+inductive Shape
+  | main
+  | built
+  | carried
+  | single
+  | told
   deriving DecidableEq, Repr
 
 inductive Event
   | made (k : Kind) (own : Bool)
   | set
   | read (a : Acct)
-  | given (a : Acct)
+  | given (a : Acct) (ok : Bool)
+  | token (a : Acct) (ok : Bool)
   | failed
+  | lapse
   | opened
   | dropped
   | identified
@@ -71,14 +89,14 @@ inductive Event
   | lone
   | rejoined
   | answered
-  | watched
-  | result
   | closed
+  | look
+  | drive
   deriving DecidableEq, Repr
 
 structure Out where
   wire : Option (Acct × Acct) := none
-  shown : Option (Acct × Acct) := none
+  ran : Option (Acct × Acct) := none
   told : Option Answer := none
   deriving DecidableEq, Repr
 
@@ -89,60 +107,48 @@ def tell (st : State) (a : Answer) : State × Out := ({ st with call := none }, 
 
 def write (st : State) (c : Call) (m a : Acct) : State × Out :=
   ({ st with call := some { c with maker := .as m, place := .wire, sent := true } },
-   { wire := some (m, a) })
+   { wire := some (m, a), ran := match st.serves with | some s => some (m, s) | none => none })
 
 def unsent (c : Call) : Answer := if c.sent then .indeterminate else .left
 
-def lane (st : State) (c : Call) : State × Out :=
-  match speaks st with
-  | some a =>
-      if st.accepted ∧ c.maker = .as st.stands ∧ c.place ≠ .wire then write st c st.stands a
-      else (st, {})
-  | none => (st, {})
+def rest (st : State) (c : Call) (m : Acct) : State × Out :=
+  ({ st with call := some { c with maker := .as m } }, {})
+
+def hand (st : State) (c : Call) (m : Acct) : State × Out :=
+  ({ st with call := some { c with maker := .as m, place := .queue }, queue := st.queue ++ [.call] }, {})
+
+def giveBack (st : State) (c : Call) : State × Out :=
+  ({ st with call := some { c with place := .kernel }, stirred := true }, {})
 
 def partition (c : Call) : Acct := match c.maker with | .as a => a | .under _ => none
 
-def handMain (st : State) (c : Call) : State × Out :=
-  match speaks st with
-  | some a => write st c (partition c) a
-  | none =>
-      if c.kind = .action ∧ st.wire = .down ∧ st.alone = false then tell st .offline
-      else ({ st with call := some { c with place := .driver } }, {})
+def Shape.compares : Shape → Bool
+  | .carried | .told => true
+  | _ => false
 
-def handHeld (st : State) (c : Call) : State × Out :=
-  match speaks st with
-  | some a => if st.accepted then write st c (partition c) a else (st, {})
-  | none => (st, {})
+def sees (st : State) : Option Acct := if Input.source ∈ st.queue then none else speaks st
 
-def go (st : State) (c : Call) (m : Acct) : State × Out :=
-  match speaks st with
-  | some a => if a = m then write st c m a else tell st (unsent c)
-  | none => ({ st with call := some { c with maker := .as m } }, {})
+def goBuilt (st : State) (c : Call) (m : Acct) : State × Out :=
+  match sees st with
+  | some a => if a = m then hand st c m else tell st (unsent c)
+  | none => rest st c m
 
-def judge (st : State) (c : Call) : State × Out :=
-  match c.maker with
-  | .under s =>
-      if s = st.source then (match st.names with | some m => go st c m | none => (st, {}))
-      else tell st .left
-  | .as m => go st c m
+def goTold (st : State) (c : Call) (m : Acct) : State × Out :=
+  let offer := if speaks st = some m then hand st c m else rest st c m
+  match st.names with
+  | some x => if x = m then offer else tell st (unsent c)
+  | none => offer
 
-def hand (sh : Shape) (st : State) (c : Call) : State × Out :=
-  match c.kind with
-  | .lane => lane st c
-  | _ =>
-      match c.place with
-      | .kernel => (match sh with | .main => handMain st c | .held => handHeld st c | .told => judge st c)
-      | .driver =>
-
-          (match speaks st with | some a => write st c (partition c) a | none => (st, {}))
-      | .wire => (st, {})
-
-def maker (sh : Shape) (st : State) (k : Kind) (own : Bool) : Maker :=
+def judge (sh : Shape) (st : State) (c : Call) : State × Out :=
   match sh with
-  | .told =>
-      if own ∨ k = .forward ∨ k = .lane ∨ st.source = 0 then .as st.stands
-      else (match st.names with | some a => .as a | none => .under st.source)
-  | _ => .as st.stands
+  | .main => hand st c (partition c)
+  | _ =>
+      let go := fun m => match sh with | .told => goTold st c m | _ => goBuilt st c m
+      match c.maker with
+      | .under s =>
+          if s = st.source then (match st.names with | some m => go m | none => (st, {}))
+          else tell st .left
+      | .as m => go m
 
 def back (sh : Shape) (st : State) : State × Out :=
   match st.call with
@@ -152,18 +158,64 @@ def back (sh : Shape) (st : State) : State × Out :=
       | .wire =>
           if c.kind = .action then tell st .lost
           else if sh = .main ∧ c.kind ≠ .lane then ({ st with call := some { c with place := .driver } }, {})
-          else ({ st with call := some { c with place := .kernel } }, {})
+          else ({ st with call := some { c with place := .kernel }, stirred := true }, {})
       | _ => (st, {})
+
+def admit (st : State) (a : Acct) (ok : Bool) : Option Acct :=
+  if ok then some a else if st.closes then none else st.serves
+
+def authenticate (sh : Shape) (st : State) (a : Acct) (ok : Bool) : State × Out :=
+  let st := { st with token := some a, good := ok, accepted := false }
+  match st.wire with
+  | .down => (st, {})
+  | .owed => ({ st with wire := .told a, serves := admit st a ok }, {})
+  | .told b =>
+      if sh = .single ∧ b ≠ a then back sh { st with wire := .down, serves := none }
+      else ({ st with wire := .told a, serves := admit st a ok }, {})
+
+def take (sh : Shape) (st : State) (c : Call) : State × Out :=
+  if sh.compares then
+
+    match c.maker with
+    | .as m => if speaks st = some m then write st c m m else giveBack st c
+    | .under _ => giveBack st c
+  else
+    match speaks st with
+    | some a => write st c (partition c) a
+    | none =>
+        if sh = .main ∧ c.kind = .action ∧ st.wire = .down ∧ st.alone = false then tell st .offline
+        else if sh ≠ .main ∧ st.wire = .down then giveBack st c
+        else ({ st with call := some { c with place := .driver } }, {})
+
+def pop (sh : Shape) (st : State) : State × Out :=
+  match st.queue with
+  | [] => (st, {})
+  | i :: later =>
+      let st := { st with queue := later }
+      match i with
+      | .source =>
+          if sh = .single then ({ st with token := none, accepted := false }, {})
+          else ({ st with token := none, accepted := false,
+                          wire := match st.wire with | .down => .down | _ => .owed }, {})
+      | .token a ok => authenticate sh st a ok
+      | .call =>
+          match st.call with
+          | some c => if c.place = .queue then take sh st c else (st, {})
+          | none => (st, {})
+
+def maker (sh : Shape) (st : State) (k : Kind) (own : Bool) : Maker :=
+  match sh with
+  | .main => .as st.stands
+  | _ =>
+      if own ∨ k = .forward ∨ k = .lane ∨ st.source = 0 then .as st.stands
+      else (match st.names with | some a => .as a | none => .under st.source)
 
 def moved (sh : Shape) (st : State) : State × Out :=
   match st.call with
   | none => (st, {})
   | some c =>
-      if c.kind = .lane ∨ c.maker = .as st.stands then (st, {})
-      else match sh with
-        | .main => if c.kind = .forward ∨ c.sent = false then tell st .left else (st, {})
-        | .held => tell st (unsent c)
-        | .told => (match c.maker with | .as _ => tell st (unsent c) | .under _ => (st, {}))
+      if sh = .main ∧ c.kind ≠ .lane ∧ c.maker ≠ .as st.stands ∧ (c.kind = .forward ∨ c.sent = false)
+      then tell st .left else (st, {})
 
 def env (sh : Shape) (st : State) : Event → State × Out
   | .made k own =>
@@ -171,26 +223,28 @@ def env (sh : Shape) (st : State) : Event → State × Out
       | some _ => (st, {})
       | none =>
           if own ∧ st.names ≠ some st.stands then (st, {})
-          else ({ st with call := some ⟨k, maker sh st k own, .kernel, false⟩ }, {})
-  | .set =>
-      ({ st with source := st.source + 1, names := none, token := none, accepted := false,
-                 wire := match st.wire with | .down => .down | _ => .owed }, {})
+          else ({ st with call := some ⟨k, maker sh st k own, .kernel, false⟩, stirred := true }, {})
+  | .set => ({ st with source := st.source + 1, names := none, queue := st.queue ++ [.source] }, {})
   | .read a => ({ st with names := some a }, {})
-  | .given a =>
-      ({ st with token := some a, accepted := false,
-                 wire := match st.wire with | .down => .down | _ => .told a }, {})
+  | .given a ok => ({ st with queue := st.queue ++ [.token a ok] }, {})
+  | .token a ok => ({ st with names := some a, queue := st.queue ++ [.token a ok] }, {})
   | .failed =>
-      let st := { st with wire := .down, accepted := false }
+      let st := { st with wire := .down, serves := none, accepted := false }
       match st.call with
       | some c =>
 
           if sh = .main ∧ c.kind = .action ∧ c.place = .driver then tell st .failed else back sh st
       | none => (st, {})
+  | .lapse => ({ st with good := false }, {})
   | .opened =>
       match st.wire with
-      | .down => ({ st with wire := match st.token with | some a => .told a | none => .owed }, {})
+      | .down =>
+          (match st.token with
+            | some a => ({ st with wire := .told a,
+                                   serves := if st.good then some a else if st.closes then none else some none }, {})
+            | none => ({ st with wire := .owed, serves := some none }, {}))
       | _ => (st, {})
-  | .dropped => back sh { st with wire := .down, accepted := false }
+  | .dropped => back sh { st with wire := .down, serves := none, accepted := false }
   | .identified =>
       match st.wire with
       | .told a =>
@@ -198,69 +252,75 @@ def env (sh : Shape) (st : State) : Event → State × Out
           else if a = st.stands then ({ st with accepted := true }, {})
           else
 
-            let next := back sh { st with stands := a, wire := .down, accepted := false, watch := none }
+            let next := back sh { st with stands := a, wire := .down, serves := none, accepted := false }
             if next.2.told.isSome then next else moved sh next.1
       | _ => (st, {})
   | .unread => ({ st with accepted := false }, {})
-  | .lone => back sh { st with alone := true, wire := .down, accepted := false }
+  | .lone => back sh { st with alone := true, wire := .down, serves := none, accepted := false }
   | .rejoined => ({ st with alone := false }, {})
   | .answered =>
       match st.call with
       | some c => if c.place = .wire then tell st .value else (st, {})
       | none => (st, {})
-  | .watched => ({ st with watch := match st.watch with | some m => some m | none => some st.stands }, {})
-  | .result =>
-      match st.watch, st.wire with
-      | some m, .told a =>
-          (match sh with
-            | .main => (st, { shown := some (m, a) })
-            | .held => if st.accepted then (st, { shown := some (m, a) }) else (st, {})
-            | .told => if a = m ∧ st.alone = false then (st, { shown := some (m, a) }) else (st, {}))
-      | _, _ => (st, {})
   | .closed =>
       match st.call with
       | some c => tell st (if c.sent then .indeterminate else .closed)
       | none => (st, {})
+  | .look =>
+      if st.stirred then
+        let st := { st with stirred := false }
+        match st.call with
+        | some c => if c.kind ≠ .lane ∧ c.place = .kernel then judge sh st c else (st, {})
+        | none => (st, {})
+      else (st, {})
+  | .drive => pop sh st
 
-def stirs (sh : Shape) (before after : State) : Event → Bool
-  | .made _ _ => true
-  | e =>
-      match sh with
-      | .main => true
-      | .held => e = .opened ∨ (e = .identified ∧ before.accepted ≠ after.accepted)
-      | .told =>
-          speaks before ≠ speaks after ∨ before.names ≠ after.names ∨ before.source ≠ after.source
+def mark (before st : State) : State :=
+  if speaks st ≠ speaks before ∨ st.names ≠ before.names ∨ st.source ≠ before.source
+  then { st with stirred := true } else st
 
-def turn (sh : Shape) (before st : State) (e : Event) : State × Out :=
+def lane (st : State) (c : Call) : State × Out :=
+  match speaks st with
+  | some a =>
+      if st.accepted ∧ c.maker = .as st.stands ∧ c.place ≠ .wire then write st c st.stands a
+      else (st, {})
+  | none => (st, {})
+
+def settle (st : State) : State × Out :=
   match st.call with
   | none => (st, {})
   | some c =>
-      if c.kind = .lane ∨ c.place = .driver ∨ stirs sh before st e then hand sh st c else (st, {})
+      if c.kind = .lane then lane st c
+      else if c.place = .driver then
+        (match speaks st with | some a => write st c (partition c) a | none => (st, {}))
+      else (st, {})
 
 def step (sh : Shape) (st : State) (e : Event) : State × Out :=
   let next := env sh st e
-  let after := turn sh st next.1 e
-  (after.1, { wire := after.2.wire, shown := next.2.shown,
+  let after := settle (mark st next.1)
+  (after.1, { wire := match next.2.wire with | some w => some w | none => after.2.wire,
+              ran := match next.2.ran with | some r => some r | none => after.2.ran,
               told := match next.2.told with | some a => some a | none => after.2.told })
 
 def run (sh : Shape) (st : State) : List Event → State × List Out
   | [] => (st, [])
   | e :: es =>
       let next := step sh st e
-      let rest := run sh next.1 es
-      (rest.1, next.2 :: rest.2)
+      let later := run sh next.1 es
+      (later.1, next.2 :: later.2)
 
 def fresh : State :=
-  { stands := none, names := some none, token := some none, wire := .told none, accepted := true }
+  { stands := none, names := some none, token := some none, wire := .told none,
+    serves := some none, accepted := true }
 def live : State :=
   { stands := some 1, source := 1, names := some (some 1), token := some (some 1),
-    wire := .told (some 1), accepted := true }
-def off : State := { live with wire := .down, accepted := false }
+    wire := .told (some 1), serves := some (some 1), accepted := true }
+def off : State := { live with wire := .down, serves := none, accepted := false }
 
 def wires (sh : Shape) (st : State) (es : List Event) : List (Acct × Acct) :=
   (run sh st es).2.filterMap (·.wire)
-def showns (sh : Shape) (st : State) (es : List Event) : List (Acct × Acct) :=
-  (run sh st es).2.filterMap (·.shown)
+def rans (sh : Shape) (st : State) (es : List Event) : List (Acct × Acct) :=
+  (run sh st es).2.filterMap (·.ran)
 def tolds (sh : Shape) (st : State) (es : List Event) : List Answer :=
   (run sh st es).2.filterMap (·.told)
 def held (sh : Shape) (st : State) (es : List Event) : Option Call := (run sh st es).1.call
@@ -270,146 +330,148 @@ structure Pre (st : State) : Prop where
   bound : ∀ c, st.call = some c → ∀ s, c.maker = .under s →
     c.kind ≠ .lane ∧ c.sent = false ∧ c.place = .kernel
   accepted : st.accepted = true → st.wire = .told st.stands
+  serves : st.closes = true → ∀ s, st.serves = some s → ∀ a, st.wire = .told a → a = s
+  queued : ∀ c, st.call = some c → c.place = .queue → Input.call ∈ st.queue
 
-structure Inv (st : State) : Prop where
-  pre : Pre st
-  unread : ∀ c, st.call = some c → ∀ s, c.maker = .under s → s = st.source ∧ st.names = none
-  rests : ∀ c, st.call = some c → c.kind ≠ .lane → c.place = .kernel →
-    ∀ m, c.maker = .as m → speaks st = none
-
-theorem pre_none (st : State) (h : Pre st) (hc : st.call = none) : Inv st := by
-  refine ⟨h, ?_, ?_⟩ <;> intro c hc' <;> rw [hc] at hc' <;> cases hc'
-
-theorem hand_inv (st : State) (c : Call) (h : Pre st) (hc : st.call = some c) :
-    Inv (hand .told st c).1 := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  obtain ⟨h1, h2, h3⟩ := h
-  simp only at hc
-  subst hc
-  obtain ⟨kind, maker, place, sent⟩ := c
-  have h1' := h1 _ rfl
-  have h2' := h2 _ rfl
-  simp only at h1' h2' h3
-  clear h1 h2
-  cases kind <;> cases place <;> cases maker <;>
-    simp [hand, judge, go, lane, write, tell, unsent, speaks] at h1' h2' ⊢ <;>
-    (repeat' split) <;> refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩ <;>
-    simp_all [speaks]
+macro "finish" : tactic => `(tactic| (
+  (try simp_all [speaks]) <;> (try subst_vars) <;> (try (repeat' split)) <;>
+    (try simp_all [speaks]) <;> (try grind)))
 
 set_option hygiene false in
-macro "opened" : tactic => `(tactic| (
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  obtain ⟨⟨h1, h2, h3⟩, h4, h5⟩ := h
+macro "opened_up" : tactic => `(tactic| (
+  obtain ⟨stands, apart, closes, source, names, stirred, queue, token, good, wire, serves, alone,
+    accepted, call⟩ := st
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
   rcases call with _ | ⟨kind, mk, place, sent⟩))
 
 set_option hygiene false in
 macro "of_call" : tactic => `(tactic| (
   have h1' := h1 _ rfl
   have h2' := h2 _ rfl
-  have h4' := h4 _ rfl
   have h5' := h5 _ rfl
-  clear h1 h2 h4 h5
-  simp only at h1' h2' h3 h4' h5'))
+  clear h1 h2 h5
+  simp only at h1' h2' h3 h4 h5'))
 
-macro "finish" : tactic => `(tactic| (
-  (try simp_all [speaks]) <;> (try subst_vars) <;> (try (repeat' split)) <;>
-    (try simp_all [speaks]) <;> (try grind)))
+theorem env_closes (sh : Shape) (st : State) (e : Event) : (env sh st e).1.closes = st.closes := by
+  obtain ⟨stands, apart, closes, source, names, stirred, queue, token, good, wire, serves, alone,
+    accepted, call⟩ := st
+  cases e <;>
+    simp [env, pop, take, authenticate, judge, goTold, goBuilt, hand, rest, giveBack, back, moved,
+      write, tell] <;>
+    (repeat' split) <;> rfl
 
-theorem env_pre (st : State) (e : Event) (h : Inv st) : Pre (env .told st e).1 := by
-  opened
-  · clear h1 h2 h4 h5
-    cases e <;> simp [env, back, moved, maker, tell, unsent] <;> (repeat' split) <;>
-      refine ⟨?_, ?_, ?_⟩ <;> finish
+set_option maxHeartbeats 2000000 in
+theorem env_pre (st : State) (e : Event) (h : Pre st) : Pre (env .told st e).1 := by
+  opened_up
+  · clear h1 h2 h5
+    simp only at h3 h4
+    cases e <;>
+      simp [env, pop, take, authenticate, admit, judge, goTold, hand, rest, giveBack, back, moved,
+        maker, write, tell, unsent, Shape.compares] <;>
+      (repeat' split) <;> refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> finish
   · of_call
     cases e <;> cases place <;> cases mk <;>
-      simp [env, back, moved, maker, tell, unsent] at h1' h2' ⊢ <;>
-      (repeat' split) <;> refine ⟨?_, ?_, ?_⟩ <;> finish
+      simp [env, pop, take, authenticate, admit, judge, goTold, hand, rest, giveBack, back, moved,
+        maker, write, tell, unsent, Shape.compares] at h1' h2' h5' ⊢ <;>
+      (repeat' split) <;> refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> finish
 
-theorem unstirred (st next : State) (e : Event) (hs : stirs .told st next e = false) :
-    speaks next = speaks st ∧ next.names = st.names ∧ next.source = st.source := by
-  cases e <;> simp [stirs] at hs <;> exact ⟨hs.1.symm, hs.2.1.symm, hs.2.2.symm⟩
-
-theorem env_rest (st : State) (e : Event) (h : Inv st)
-    (hs : stirs .told st (env .told st e).1 e = false) : Inv (env .told st e).1 := by
-  cases e with
-  | made k own => simp [stirs] at hs
-  | _ =>
-    obtain ⟨hs1, hs2, hs3⟩ := unstirred _ _ _ hs
-    clear hs
-    refine ⟨env_pre st _ h, ?_, ?_⟩
-    · rw [hs2, hs3]
-      clear hs1 hs2 hs3
-      opened
-      · clear h1 h2 h4 h5
-        simp [env, back, moved, tell, unsent] <;> (repeat' split) <;> finish
-      · of_call
-        cases place <;> cases mk <;>
-          simp [env, back, moved, tell, unsent] at h1' h2' h4' ⊢ <;>
-          (repeat' split) <;> finish
-    · clear hs2 hs3
-      opened
-      · clear h1 h2 h4 h5
-        simp [env, back, moved, tell, unsent] <;> (repeat' split) <;> finish
-      · of_call
-        cases place <;> cases mk <;> cases wire <;> cases alone <;>
-          simp [env, back, moved, tell, unsent, speaks] at h1' h2' h4' h5' hs1 ⊢ <;>
-          (repeat' split) <;> finish
-
-theorem turn_inv (st : State) (e : Event) (h : Inv st) :
-    Inv (turn .told st (env .told st e).1 e).1 := by
-  unfold turn
+theorem mark_pre (before st : State) (h : Pre st) : Pre (mark before st) := by
+  unfold mark
   split
-  · next hc => exact pre_none _ (env_pre st e h) hc
-  · next c hc =>
-      split
-      · exact hand_inv _ c (env_pre st e h) hc
-      · next hn =>
-          apply env_rest st e h
-          simp only [not_or] at hn
-          simpa using hn.2.2
+  · exact ⟨h.one, h.bound, h.accepted, h.serves, h.queued⟩
+  · exact h
 
-theorem inv_step (st : State) (e : Event) (h : Inv st) : Inv (step .told st e).1 :=
-  turn_inv st e h
+theorem settle_pre (st : State) (h : Pre st) : Pre (settle st).1 := by
+  opened_up
+  · exact ⟨h1, h2, h3, h4, h5⟩
+  · of_call
+    cases kind <;> cases place <;> cases mk <;>
+      simp [settle, lane, write, partition] at h1' h2' h5' ⊢ <;>
+      (repeat' split) <;> refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> finish
 
-theorem inv_run (es : List Event) : ∀ st, Inv st → Inv (run .told st es).1 := by
-  induction es with
-  | nil => intro st h; exact h
-  | cons e es ih => intro st h; exact ih _ (inv_step st e h)
+theorem pre_step (st : State) (e : Event) (h : Pre st) : Pre (step .told st e).1 :=
+  settle_pre _ (mark_pre st _ (env_pre st e h))
 
-theorem hand_as_maker (st : State) (c : Call) (m a : Acct) (h : Pre st) (hc : st.call = some c)
-    (hw : (hand .told st c).2.wire = some (m, a)) : m = a := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  obtain ⟨h1, h2, h3⟩ := h
-  simp only at hc
-  subst hc
-  obtain ⟨kind, mk, place, sent⟩ := c
-  have h1' := h1 _ rfl
-  simp only at h1' h3
-  clear h1 h2
-  cases kind <;> cases place <;> cases mk <;> cases wire <;> cases alone <;>
-    simp [hand, judge, go, lane, write, tell, unsent, speaks] at h1' hw ⊢ <;>
+theorem env_as_maker (st : State) (e : Event) (m a : Acct)
+    (hw : (env .told st e).2.wire = some (m, a)) : m = a := by
+  obtain ⟨stands, apart, closes, source, names, stirred, queue, token, good, wire, serves, alone,
+    accepted, call⟩ := st
+  cases e <;>
+    simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+      tell, Shape.compares] at hw <;>
     (repeat' split at hw) <;> finish
 
-theorem as_maker (st : State) (e : Event) (m a : Acct) (h : Inv st)
+theorem settle_as_maker (st : State) (m a : Acct) (h : Pre st)
+    (hw : (settle st).2.wire = some (m, a)) : m = a := by
+  opened_up
+  · simp [settle] at hw
+  · of_call
+    cases kind <;> cases place <;> cases mk <;>
+      simp [settle, lane, write, partition] at h1' h2' hw <;>
+      (repeat' split at hw) <;> finish
+
+theorem as_maker (st : State) (e : Event) (m a : Acct) (h : Pre st)
     (hw : (step .told st e).2.wire = some (m, a)) : m = a := by
-  simp only [step, turn] at hw
-  split at hw
-  · simp at hw
-  · next c hc =>
-      split at hw
-      · exact hand_as_maker _ c m a (env_pre st e h) hc hw
-      · simp at hw
-
-theorem shown_as_maker (st : State) (e : Event) (m a : Acct)
-    (hw : (step .told st e).2.shown = some (m, a)) : m = a := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
   simp only [step] at hw
-  cases e <;> cases watch <;> cases wire <;> simp [env, back, moved, tell] at hw <;>
-    (repeat' split at hw) <;> finish
+  split at hw
+  · next w hw' => cases hw; exact env_as_maker st e m a hw'
+  · exact settle_as_maker _ m a (mark_pre st _ (env_pre st e h)) hw
+
+set_option hygiene false in
+macro "fields" : tactic => `(tactic|
+  obtain ⟨stands, apart, closes, source, names, stirred, queue, token, good, wire, serves, alone,
+    accepted, call⟩ := st)
+
+theorem mark_closes (before st : State) : (mark before st).closes = st.closes := by
+  unfold mark; split <;> rfl
+
+theorem settle_closes (st : State) : (settle st).1.closes = st.closes := by
+  fields
+  rcases call with _ | ⟨kind, mk, place, sent⟩ <;> simp [settle, lane, write] <;> (repeat' split) <;> rfl
+
+theorem step_closes (st : State) (e : Event) : (step .told st e).1.closes = st.closes := by
+  simp only [step]
+  rw [settle_closes, mark_closes, env_closes]
+
+theorem env_ran (st : State) (e : Event) (m s : Acct) (h : Pre st) (hc : st.closes = true)
+    (hr : (env .told st e).2.ran = some (m, s)) : m = s := by
+  opened_up
+  · simp only at hc
+    cases e <;>
+      simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+        tell, Shape.compares] at hr <;>
+      (repeat' split at hr) <;> finish
+  · of_call
+    simp only at hc
+    subst hc
+    cases e <;> cases place <;> cases mk <;> cases wire <;> cases alone <;>
+      simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+        tell, Shape.compares, speaks] at h4 hr <;>
+      (repeat' split at hr) <;> finish
+
+theorem settle_ran (st : State) (m s : Acct) (h : Pre st) (hc : st.closes = true)
+    (hr : (settle st).2.ran = some (m, s)) : m = s := by
+  opened_up
+  · simp [settle] at hr
+  · of_call
+    simp only at hc
+    subst hc
+    cases kind <;> cases place <;> cases mk <;> cases wire <;> cases alone <;>
+      simp [settle, lane, write, partition, speaks] at h1' h2' h3 h4 hr <;>
+      (repeat' split at hr) <;> finish
+
+theorem ran_as_maker (st : State) (e : Event) (m s : Acct) (h : Pre st) (hc : st.closes = true)
+    (hr : (step .told st e).2.ran = some (m, s)) : m = s := by
+  simp only [step] at hr
+  split at hr
+  · next r hr' => cases hr; exact env_ran st e m s h hc hr'
+  · exact settle_ran _ m s (mark_pre st _ (env_pre st e h))
+      (by rw [mark_closes, env_closes]; exact hc) hr
 
 theorem run_as_maker (es : List Event) :
-    ∀ st, Inv st → ∀ o ∈ (run .told st es).2,
-      (∀ m a, o.wire = some (m, a) → m = a) ∧ (∀ m a, o.shown = some (m, a) → m = a) := by
+    ∀ st, Pre st → ∀ o ∈ (run .told st es).2,
+      (∀ m a, o.wire = some (m, a) → m = a) ∧
+      (st.closes = true → ∀ m s, o.ran = some (m, s) → m = s) := by
   induction es with
   | nil => intro st _ o ho; simp [run] at ho
   | cons e es ih =>
@@ -417,175 +479,92 @@ theorem run_as_maker (es : List Event) :
       simp [run] at ho
       rcases ho with ho | ho
       · subst ho
-        exact ⟨fun m a hw => as_maker st e m a h hw, fun m a hw => shown_as_maker st e m a hw⟩
-      · exact ih _ (inv_step st e h) o ho
+        exact ⟨fun m a hw => as_maker st e m a h hw, fun hc m s hr => ran_as_maker st e m s h hc hr⟩
+      · have := ih _ (pre_step st e h) o ho
+        exact ⟨this.1, fun hc => this.2 (by rw [step_closes]; exact hc)⟩
 
-set_option hygiene false in
-macro "stepped" : tactic => `(tactic| (
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  obtain ⟨⟨h1, h2, h3⟩, h4, h5⟩ := h
+theorem settle_told (st : State) : (settle st).2.told = none := by
+  fields
+  rcases call with _ | ⟨kind, mk, place, sent⟩ <;> simp [settle, lane, write] <;> (repeat' split) <;> rfl
+
+theorem mark_call (before st : State) : (mark before st).call = st.call := by
+  unfold mark; split <;> rfl
+
+theorem settle_some (st : State) (c : Call) (hc : st.call = some c) :
+    ∃ c', (settle st).1.call = some c' ∧ c'.kind = c.kind ∧
+      (∀ m, c.maker = .as m → c.place ≠ .driver → c'.maker = .as m) ∧
+      (c.kind ≠ .lane → c.place ≠ .driver → c' = c) := by
+  fields
   simp only at hc
   subst hc
   obtain ⟨kind, mk, place, sent⟩ := c
-  of_call))
+  cases kind <;> cases place <;> cases mk <;> simp [settle, lane, write, partition] <;>
+    (repeat' split) <;> finish
 
-theorem env_keeps (st : State) (e : Event) (c next : Call) (hc : st.call = some c)
-    (hn : (env .told st e).1.call = some next) :
-    next.kind = c.kind ∧ next.maker = c.maker ∧ next.sent = c.sent := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
+theorem settle_none (st : State) (hc : st.call = none) : (settle st).1.call = none := by
+  fields
   simp only at hc
   subst hc
-  obtain ⟨kind, mk, place, sent⟩ := c
-  cases e <;> cases place <;> cases kind <;> cases mk <;>
-    simp [env, back, moved, tell, unsent] at hn ⊢ <;>
-    (repeat' split at hn) <;> finish
+  simp [settle]
 
 theorem env_told (st : State) (e : Event) (a : Answer) (ht : (env .told st e).2.told = some a) :
-    (env .told st e).1.call = none ∧ ∃ c, st.call = some c ∧ (a = .left → c.sent = false) := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
+    (env .told st e).1.call = none := by
+  fields
   rcases call with _ | ⟨kind, mk, place, sent⟩
-  · cases e <;> simp [env, back, moved, tell, unsent] at ht ⊢ <;> (repeat' split at ht) <;> finish
-  · cases e <;> cases place <;> simp [env, back, moved, tell, unsent] at ht ⊢ <;>
+  · cases e <;>
+      simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+        tell, unsent, Shape.compares] at ht ⊢ <;>
+      (repeat' split at ht) <;> finish
+  · cases e <;> cases place <;> cases mk <;>
+      simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+        tell, unsent, Shape.compares] at ht ⊢ <;>
       (repeat' split at ht) <;> finish
 
 theorem env_none (st : State) (e : Event) (c : Call) (hc : st.call = some c)
     (hn : (env .told st e).1.call = none) : (env .told st e).2.told ≠ none := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
+  fields
   simp only at hc
   subst hc
   obtain ⟨kind, mk, place, sent⟩ := c
-  cases e <;> cases place <;> simp [env, back, moved, tell, unsent] at hn ⊢ <;>
+  cases e <;> cases place <;> cases mk <;>
+    simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+      tell, unsent, Shape.compares] at hn ⊢ <;>
     (repeat' split at hn) <;> finish
 
-theorem env_read (st : State) (e : Event) (m : Acct) (h0 : st.names = none)
-    (hm : (env .told st e).1.names = some m) (hs : (env .told st e).1.source = st.source) :
-    e = .read m := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  simp only at h0
-  subst h0
-  cases e <;> simp [env, back, moved, tell, unsent] at hm hs ⊢ <;>
-    (repeat' split at hm) <;> finish
+theorem env_left (st : State) (e : Event) (c : Call) (h : Pre st) (hc : st.call = some c)
+    (ht : (env .told st e).2.told = some .left) :
+    e = .look ∧ c.sent = false ∧
+      ((∃ s, c.maker = .under s ∧ s ≠ st.source) ∨
+       (∃ m x, c.maker = .as m ∧ st.names = some x ∧ x ≠ m)) := by
+  opened_up
+  · simp at hc
+  · of_call
+    simp only [Option.some.injEq] at hc
+    subst hc
+    cases e <;> cases place <;> cases mk <;>
+      simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+        tell, unsent, Shape.compares] at h1' h2' ht ⊢ <;>
+      (repeat' split at ht) <;> finish
 
-theorem hand_keeps (st : State) (c next : Call) (hc : st.call = some c) (hp : c.place ≠ .driver)
-    (hn : (hand .told st c).1.call = some next) :
-    (∀ m, c.maker = .as m → next.maker = .as m) ∧
-    (∀ s m, c.maker = .under s → next.maker = .as m → st.source = s ∧ st.names = some m) := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  simp only at hc
-  subst hc
-  obtain ⟨kind, mk, place, sent⟩ := c
-  cases kind <;> cases place <;> cases mk <;> cases wire <;> cases alone <;>
-    simp [hand, judge, go, lane, write, tell, unsent, speaks] at hp hn ⊢ <;>
-    (repeat' split at hn) <;> finish
-
-theorem hand_told (st : State) (c : Call) (a : Answer) (ht : (hand .told st c).2.told = some a) :
-    (hand .told st c).1.call = none ∧ (a = .left → (∀ s, c.maker = .under s → c.sent = false) → c.sent = false) := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  obtain ⟨kind, mk, place, sent⟩ := c
-  cases kind <;> cases place <;> cases mk <;> cases wire <;> cases alone <;>
-    simp [hand, judge, go, lane, write, tell, unsent, speaks] at ht ⊢ <;>
-    (repeat' split at ht) <;> finish
-
-theorem hand_none (st : State) (c : Call) (hc : st.call = some c)
-    (hn : (hand .told st c).1.call = none) : (hand .told st c).2.told ≠ none := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  simp only at hc
-  subst hc
-  obtain ⟨kind, mk, place, sent⟩ := c
-  cases kind <;> cases place <;> cases mk <;> cases wire <;> cases alone <;>
-    simp [hand, judge, go, lane, write, tell, unsent, speaks] at hn ⊢ <;>
-    (repeat' split at hn) <;> finish
-
-theorem hand_same (st : State) (c : Call) :
-    (hand .told st c).1.source = st.source ∧ (hand .told st c).1.names = st.names := by
-  obtain ⟨stands, apart, source, names, token, wire, alone, accepted, call, watch⟩ := st
-  obtain ⟨kind, mk, place, sent⟩ := c
-  cases kind <;> cases place <;> cases mk <;>
-    simp [hand, judge, go, lane, write, tell, unsent] <;> (repeat' split) <;> finish
-
-theorem turn_cases (st next : State) (e : Event) :
-    (next.call = none ∧ turn .told st next e = (next, {})) ∨
-    (∃ c, next.call = some c ∧ turn .told st next e = hand .told next c) ∨
-    (∃ c, next.call = some c ∧ turn .told st next e = (next, {})) := by
-  unfold turn
-  split
-  · next hc => exact Or.inl ⟨hc, rfl⟩
-  · next c hc =>
-      split
-      · exact Or.inr (Or.inl ⟨c, hc, rfl⟩)
-      · exact Or.inr (Or.inr ⟨c, hc, rfl⟩)
-
-theorem bound_kept (st : State) (e : Event) (c next : Call) (m : Acct) (h : Inv st)
-    (hc : st.call = some c) (hm : c.maker = .as m) (hn : (step .told st e).1.call = some next) :
-    next.maker = .as m := by
-  simp only [step] at hn
-  rcases turn_cases st (env .told st e).1 e with ⟨h0, ht⟩ | ⟨c', h0, ht⟩ | ⟨c', h0, ht⟩
-  · rw [ht] at hn; simp [h0] at hn
-  · rw [ht] at hn
-    have hk := env_keeps st e c c' hc h0
-    exact (hand_keeps _ c' next h0 ((env_pre st e h).one c' h0) hn).1 m (hk.2.1.trans hm)
-  · rw [ht] at hn
-    simp only at hn
-    rw [h0] at hn
-    have hk := (env_keeps st e c c' hc h0).2.1
-    cases hn
-    exact hk.trans hm
-
-theorem own_set (st : State) (e : Event) (c next : Call) (s : Nat) (m : Acct) (h : Inv st)
-    (hc : st.call = some c) (hu : c.maker = .under s) (hn : (step .told st e).1.call = some next)
-    (hm : next.maker = .as m) :
-    e = .read m ∧ (step .told st e).1.source = s ∧ (step .told st e).1.names = some m := by
-  obtain ⟨hs0, hn0⟩ := h.unread c hc s hu
-  simp only [step] at hn ⊢
-  rcases turn_cases st (env .told st e).1 e with ⟨h0, ht⟩ | ⟨c', h0, ht⟩ | ⟨c', h0, ht⟩
-  · rw [ht] at hn; simp [h0] at hn
-  · rw [ht] at hn ⊢
-    have hk := env_keeps st e c c' hc h0
-    obtain ⟨hs, hnm⟩ := (hand_keeps _ c' next h0 ((env_pre st e h).one c' h0) hn).2 s m (hk.2.1.trans hu) hm
-    obtain ⟨h1, h2⟩ := hand_same (env .told st e).1 c'
-    exact ⟨env_read st e m hn0 hnm (hs.trans hs0), h1.trans hs, h2.trans hnm⟩
-  · rw [ht] at hn
-    simp only at hn
-    rw [h0] at hn
-    have hk := (env_keeps st e c c' hc h0).2.1
-    cases hn
-    rw [hu, hm] at hk
-    cases hk
-
-theorem left_unsent (st : State) (e : Event) (c : Call) (h : Inv st) (hc : st.call = some c)
-    (ht : (step .told st e).2.told = some .left) : c.sent = false := by
+theorem left_true (st : State) (e : Event) (c : Call) (h : Pre st) (hc : st.call = some c)
+    (ht : (step .told st e).2.told = some .left) :
+    e = .look ∧ c.sent = false ∧
+      ((∃ s, c.maker = .under s ∧ s ≠ st.source) ∨
+       (∃ m x, c.maker = .as m ∧ st.names = some x ∧ x ≠ m)) := by
   simp only [step] at ht
   split at ht
-  · next a ha =>
-      cases ht
-      obtain ⟨_, c0, hc0, hl⟩ := env_told st e .left ha
-      rw [hc] at hc0
-      cases hc0
-      exact hl rfl
-  · rcases turn_cases st (env .told st e).1 e with ⟨h0, hq⟩ | ⟨c', h0, hq⟩ | ⟨c', h0, hq⟩
-    · rw [hq] at ht; cases ht
-    · rw [hq] at ht
-      have hk := env_keeps st e c c' hc h0
-      have hp := env_pre st e h
-      rw [← hk.2.2]
-      exact (hand_told _ c' .left ht).2 rfl (fun s hs => (hp.bound c' h0 s hs).2.1)
-    · rw [hq] at ht; cases ht
+  · next a ha => cases ht; exact env_left st e c h hc ha
+  · rw [settle_told] at ht; cases ht
 
 theorem told_ends (st : State) (e : Event) (a : Answer)
     (ht : (step .told st e).2.told = some a) : (step .told st e).1.call = none := by
   simp only [step] at ht ⊢
   split at ht
   · next b hb =>
-      have h0 := (env_told st e b hb).1
-      rcases turn_cases st (env .told st e).1 e with ⟨_, hq⟩ | ⟨c', h1, _⟩ | ⟨c', h1, _⟩
-      · rw [hq]; exact h0
-      · rw [h0] at h1; cases h1
-      · rw [h0] at h1; cases h1
-  · rcases turn_cases st (env .told st e).1 e with ⟨h0, hq⟩ | ⟨c', h0, hq⟩ | ⟨c', h0, hq⟩
-    · rw [hq] at ht; cases ht
-    · rw [hq] at ht ⊢
-      exact (hand_told _ c' a ht).1
-    · rw [hq] at ht; cases ht
+      apply settle_none
+      rw [mark_call]
+      exact env_told st e b hb
+  · rw [settle_told] at ht; cases ht
 
 theorem never_vanishes (st : State) (e : Event) (c : Call) (hc : st.call = some c)
     (hn : (step .told st e).1.call = none) : (step .told st e).2.told ≠ none := by
@@ -593,122 +572,353 @@ theorem never_vanishes (st : State) (e : Event) (c : Call) (hc : st.call = some 
   split
   · simp
   · next hnone =>
-      rcases turn_cases st (env .told st e).1 e with ⟨h0, hq⟩ | ⟨c', h0, hq⟩ | ⟨c', h0, hq⟩
-      · exact absurd hnone (env_none st e c hc h0)
-      · rw [hq] at hn ⊢
-        exact hand_none _ c' h0 hn
-      · rw [hq] at hn
-        simp only at hn
-        rw [h0] at hn
+      rcases hcall : (env .told st e).1.call with _ | c1
+      · exact absurd hnone (env_none st e c hc hcall)
+      · obtain ⟨c', hc', _⟩ := settle_some (mark st (env .told st e).1) c1 (by rw [mark_call]; exact hcall)
+        rw [hc'] at hn
         cases hn
 
-theorem told_goes (st : State) (c : Call) (m : Acct) (h : Inv st) (hc : st.call = some c)
-    (hk : c.kind ≠ .lane) (hp : c.place = .kernel) (hm : c.maker = .as m) (hw : st.wire = .down)
-    (ha : st.alone = false) (ht : st.token = some m) :
-    (step .told st .opened).2.wire = some (m, m) := by
-  stepped
-  simp only at hk hp hm hw ha ht
-  subst hp hm hw ha ht
-  cases kind <;> simp [step, turn, stirs, env, hand, judge, go, write, speaks] at hk ⊢
+set_option maxHeartbeats 4000000 in
+theorem env_keeps (st : State) (e : Event) (c next : Call) (h : Pre st) (hc : st.call = some c)
+    (hn : (env .told st e).1.call = some next) :
+    next.kind = c.kind ∧ (∀ m, c.maker = .as m → next.maker = .as m) ∧
+    (∀ s m, c.maker = .under s → next.maker = .as m →
+      e = .look ∧ s = st.source ∧ st.names = some m) := by
+  opened_up
+  · simp at hc
+  · of_call
+    simp only [Option.some.injEq] at hc
+    subst hc
+    cases e <;> cases place <;> cases mk <;> cases kind <;>
+      simp [env, pop, take, authenticate, judge, goTold, hand, rest, giveBack, back, moved, write,
+        tell, unsent, Shape.compares] at h1' h2' hn ⊢ <;>
+      (repeat' split at hn) <;> finish
 
-theorem read_goes (st : State) (c : Call) (s : Nat) (a : Acct) (h : Inv st) (hc : st.call = some c)
-    (hu : c.maker = .under s) (hw : st.wire = .told a) (ha : st.alone = false) :
-    (step .told st (.read a)).2.wire = some (a, a) := by
-  stepped
-  simp only at hu hw ha
-  subst hu hw ha
-  obtain ⟨hk, hs, hp⟩ := h2' s rfl
-  obtain ⟨hsrc, hnm⟩ := h4' s rfl
-  subst hs hp hsrc hnm
-  cases kind <;> simp [step, turn, stirs, env, hand, judge, go, write, speaks] at hk ⊢
+theorem bound_kept (st : State) (e : Event) (c next : Call) (m : Acct) (h : Pre st)
+    (hc : st.call = some c) (hm : c.maker = .as m) (hn : (step .told st e).1.call = some next) :
+    next.maker = .as m := by
+  simp only [step] at hn
+  rcases hcall : (env .told st e).1.call with _ | c1
+  · rw [settle_none _ (by rw [mark_call]; exact hcall)] at hn; cases hn
+  · have hk := env_keeps st e c c1 h hc hcall
+    have hp := (env_pre st e h).one c1 hcall
+    obtain ⟨c', hc', _, hmk, _⟩ := settle_some (mark st (env .told st e).1) c1 (by rw [mark_call]; exact hcall)
+    rw [hc'] at hn
+    cases hn
+    exact hmk m (hk.2.1 m hm) hp
+
+theorem own_set (st : State) (e : Event) (c next : Call) (s : Nat) (m : Acct) (h : Pre st)
+    (hc : st.call = some c) (hu : c.maker = .under s) (hn : (step .told st e).1.call = some next)
+    (hm : next.maker = .as m) : e = .look ∧ s = st.source ∧ st.names = some m := by
+  simp only [step] at hn
+  rcases hcall : (env .told st e).1.call with _ | c1
+  · rw [settle_none _ (by rw [mark_call]; exact hcall)] at hn; cases hn
+  · have hk := env_keeps st e c c1 h hc hcall
+    have hpre := env_pre st e h
+    have hp := hpre.one c1 hcall
+    obtain ⟨c', hc', _, _, hsame⟩ := settle_some (mark st (env .told st e).1) c1 (by rw [mark_call]; exact hcall)
+    rw [hc'] at hn
+    cases hn
+    have hkind : c1.kind ≠ .lane := by
+      rw [hk.1]; exact (h.bound c hc s hu).1
+    rw [hsame hkind hp] at hm
+    exact hk.2.2 s m hu hm
+
+structure Waits (st : State) : Prop where
+  unread : ∀ c, st.call = some c → ∀ s, c.maker = .under s → s = st.source ∧ st.names = none
+  rests : ∀ c, st.call = some c → c.kind ≠ .lane → c.place = .kernel → ∀ m, c.maker = .as m →
+    speaks st ≠ some m ∧ ∀ x, st.names = some x → x = m
+
+structure Inv (st : State) : Prop where
+  pre : Pre st
+  waits : st.stirred = false → Waits st
+
+theorem inv_idle (st : State) (h : Pre st) (hc : st.call = none) : Inv st := by
+  refine ⟨h, fun _ => ⟨?_, ?_⟩⟩ <;> intro c hc' <;> rw [hc] at hc' <;> cases hc'
+
+set_option maxHeartbeats 4000000 in
+theorem look_waits (st : State) (h : Inv st) (hq : (env .told st .look).1.stirred = false) :
+    Waits (env .told st .look).1 := by
+  obtain ⟨h, hw⟩ := h
+  opened_up
+  · refine ⟨?_, ?_⟩ <;> simp [env] <;> (repeat' split) <;> simp
+  · of_call
+    cases stirred
+    · obtain ⟨w1, w2⟩ := hw rfl
+      have w1' := w1 _ rfl
+      have w2' := w2 _ rfl
+      clear w1 w2 hw
+      simp only at w1' w2'
+      refine ⟨?_, ?_⟩ <;> simp [env] <;> finish
+    · clear hw
+      cases place <;> cases mk <;> cases kind <;> cases wire <;> cases alone <;>
+        simp [env, judge, goTold, hand, rest, tell, unsent, speaks] at h1' h2' hq ⊢ <;>
+        (repeat' split) <;> refine ⟨?_, ?_⟩ <;> finish
+
+theorem env_quiet (st : State) (e : Event) (hl : e ≠ .look)
+    (hq : (env .told st e).1.stirred = false) :
+    st.stirred = false ∧
+    ∀ c, (env .told st e).1.call = some c → c.place = .kernel → st.call = some c := by
+  fields
+  rcases call with _ | ⟨kind, mk, place, sent⟩
+  · cases e <;>
+      simp [env, pop, take, authenticate, hand, rest, giveBack, back, moved, write, tell, unsent,
+        Shape.compares] at hl hq ⊢ <;>
+      (repeat' split at hq) <;> finish
+  · cases e <;> cases place <;>
+      simp [env, pop, take, authenticate, hand, rest, giveBack, back, moved, write, tell, unsent,
+        Shape.compares] at hl hq ⊢ <;>
+      (repeat' split at hq) <;> finish
+
+theorem unmarked (before st : State) (hq : (mark before st).stirred = false) :
+    mark before st = st ∧ speaks st = speaks before ∧ st.names = before.names ∧
+      st.source = before.source := by
+  unfold mark at hq ⊢
+  split
+  · next hc => simp [hc] at hq
+  · next hc =>
+      simp only [not_or, Decidable.not_not] at hc
+      exact ⟨rfl, hc.1, hc.2.1, hc.2.2⟩
+
+theorem settle_stirred (st : State) : (settle st).1.stirred = st.stirred := by
+  fields
+  rcases call with _ | ⟨kind, mk, place, sent⟩ <;> simp [settle, lane, write] <;> (repeat' split) <;> rfl
+
+theorem settle_same (st : State) (c : Call) (hc : st.call = some c) (hk : c.kind ≠ .lane)
+    (hp : c.place ≠ .driver) : settle st = (st, {}) := by
+  simp [settle, hc, hk, hp]
+
+theorem settle_waits (st : State) (h : Pre st) (hw : Waits st) : Waits (settle st).1 := by
+  rcases hcall : st.call with _ | c
+  · have hs : settle st = (st, {}) := by simp [settle, hcall]
+    rw [hs]; exact hw
+  · by_cases hk : c.kind = .lane
+    · obtain ⟨c', hc', hkind, hmk, _⟩ := settle_some st c hcall
+      refine ⟨?_, ?_⟩
+      · intro d hd s hu
+        rw [hc'] at hd
+        cases hd
+        rcases hmaker : c.maker with s' | m
+        · exact absurd hk (h.bound c hcall s' hmaker).1
+        · rw [hmk m hmaker (h.one c hcall)] at hu; cases hu
+      · intro d hd hkd
+        rw [hc'] at hd
+        cases hd
+        rw [hkind] at hkd
+        exact absurd hk hkd
+    · rw [settle_same st c hcall hk (h.one c hcall)]; exact hw
+
+theorem inv_step (st : State) (e : Event) (h : Inv st) : Inv (step .told st e).1 := by
+  refine ⟨pre_step st e h.pre, ?_⟩
+  intro hq
+  simp only [step] at hq ⊢
+  rw [settle_stirred] at hq
+  have hpre := env_pre st e h.pre
+  obtain ⟨hm, hs1, hs2, hs3⟩ := unmarked st _ hq
+  rw [hm] at hq ⊢
+  apply settle_waits _ hpre
+  by_cases hl : e = .look
+  · subst hl
+    exact look_waits st h hq
+  · obtain ⟨hq0, hk⟩ := env_quiet st e hl hq
+    obtain ⟨w1, w2⟩ := h.waits hq0
+    refine ⟨?_, ?_⟩
+    · intro c hc s hu
+      rw [hs2, hs3]
+      exact w1 c (hk c hc (hpre.bound c hc s hu).2.2) s hu
+    · intro c hc hkind hp m hmk
+      rw [hs1, hs2]
+      exact w2 c (hk c hc hp) hkind hp m hmk
+
+theorem inv_run (es : List Event) : ∀ st, Inv st → Inv (run .told st es).1 := by
+  induction es with
+  | nil => intro st h; exact h
+  | cons e es ih => intro st h; exact ih _ (inv_step st e h)
+
+theorem change_stirs (st : State) (e : Event)
+    (hc : speaks (env .told st e).1 ≠ speaks st ∨ (env .told st e).1.names ≠ st.names ∨
+      (env .told st e).1.source ≠ st.source) : (step .told st e).1.stirred = true := by
+  simp only [step]
+  rw [settle_stirred]
+  unfold mark
+  simp [hc]
+
+theorem spoken_goes (st : State) (c : Call) (m : Acct) (hc : st.call = some c)
+    (hk : c.kind ≠ .lane) (hp : c.place = .kernel) (hm : c.maker = .as m) (hs : st.stirred = true)
+    (hw : speaks st = some m) (hn : ∀ x, st.names = some x → x = m) :
+    (step .told st .look).1.call = some { c with place := .queue } ∧
+    (step .told st .look).1.queue = st.queue ++ [.call] := by
+  fields
+  simp only at hc hs hw hn
+  subst hc hs
+  obtain ⟨kind, mk, place, sent⟩ := c
+  simp only at hk hp hm
+  subst hp hm
+  cases kind <;> cases names <;> cases wire <;> cases alone <;>
+    simp [step, env, judge, goTold, hand, mark, settle, speaks] at hk hw hn ⊢ <;> finish
+
+theorem popped_goes (st : State) (c : Call) (m : Acct) (later : List Input)
+    (hq : st.queue = .call :: later) (hc : st.call = some c) (hp : c.place = .queue)
+    (hm : c.maker = .as m) (hw : speaks st = some m) :
+    (step .told st .drive).2.wire = some (m, m) := by
+  fields
+  simp only at hq hc hw
+  subst hq hc
+  obtain ⟨kind, mk, place, sent⟩ := c
+  simp only at hp hm
+  subst hp hm
+  cases wire <;> cases alone <;> simp [speaks] at hw
+  subst hw
+  simp [step, env, pop, take, write, Shape.compares, speaks]
+
+theorem marked (before st : State) (hs : st.stirred = true) : mark before st = st := by
+  unfold mark
+  split
+  · cases st; simp only at hs; subst hs; rfl
+  · rfl
+
+theorem popped_back (st : State) (c : Call) (m : Acct) (later : List Input)
+    (hq : st.queue = .call :: later) (hc : st.call = some c) (hp : c.place = .queue)
+    (hk : c.kind ≠ .lane) (hm : c.maker = .as m) (hw : speaks st ≠ some m) :
+    (step .told st .drive).2.wire = none ∧
+    (step .told st .drive).1.call = some { c with place := .kernel } ∧
+    (step .told st .drive).1.stirred = true := by
+  have henv : env .told st .drive = giveBack { st with queue := later } c := by
+    fields
+    simp only at hq hc hw
+    subst hq hc
+    obtain ⟨kind, mk, place, sent⟩ := c
+    simp only at hp hm
+    subst hp hm
+    cases wire <;> cases alone <;> simp [env, pop, take, Shape.compares, speaks] at hw ⊢
+    exact fun h => absurd h hw
+  have hs : settle (giveBack { st with queue := later } c).1 =
+      ((giveBack { st with queue := later } c).1, {}) :=
+    settle_same _ { c with place := .kernel } rfl hk (by simp)
+  simp only [step, henv]
+  rw [marked st _ rfl, hs]
+  exact ⟨rfl, rfl, rfl⟩
+
+def turn (inputs : List Event) : List Event := inputs ++ [.look, .drive, .drive, .drive]
+
+def hole : List Event :=
+  turn [.made .mutation false] ++ [.opened] ++ turn [.token (some 2) true] ++ turn []
+
+example : wires .built off hole = [(some 1, some 2)] ∧ tolds .built off hole = [] := by decide
+example : wires .carried off hole = [] ∧ tolds .carried off hole = [.left] := by decide
+example : wires .single off hole = [] ∧ tolds .single off (hole ++ [.opened] ++ turn []) = [.left] := by
+  decide
+example : wires .told off hole = [] ∧ tolds .told off hole = [.left] := by decide
+example : wires .built live (turn [.token (some 2) true, .made .forward false]) = [(some 1, some 2)] ∧
+    wires .told live (turn [.token (some 2) true, .made .forward false]) = [] := by decide
+
+def early : List Event :=
+  turn [.token (some 2) true, .made .mutation false] ++ turn [] ++ [.answered]
+
+example : ∀ sh ∈ [Shape.built, .carried, .single], tolds sh live early = [.left] ∧ wires sh live early = [] := by
+  decide
+example : wires .told live early = [(some 2, some 2)] ∧ tolds .told live early = [.value] := by decide
+
+def refused : List Event :=
+  turn [.set] ++ turn [.made .mutation false, .token (some 2) false] ++ turn []
+
+example : wires .told live refused = [(some 2, some 2)] ∧ rans .told live refused = [] := by decide
+example : rans .told { live with closes := false } refused = [(some 2, some 1)] := by decide
+def lapsed : List Event := turn [.made .mutation false] ++ [.lapse, .opened] ++ turn []
+
+example : rans .told off lapsed = [] ∧ rans .told { off with closes := false } lapsed = [(some 1, none)] := by
+  decide
+
+def givenUp : List Event := turn [.made .mutation false] ++ turn [.given none true] ++ [.opened] ++ turn []
+
+example : tolds .told off givenUp = [] ∧ wires .told off givenUp = [] ∧
+    tolds .told off (givenUp ++ turn [.read none]) = [.left] := by decide
 
 def apartDevice : State := { fresh with apart := true, accepted := false }
-def plain : List Event := [.identified, .made .mutation false, .answered]
-
-example : wires .main apartDevice plain = [(none, none)] ∧ tolds .main apartDevice plain = [.value] := by
-  decide
-example : wires .held apartDevice plain = [] ∧ tolds .held apartDevice plain = [] := by decide
-example : wires .told apartDevice plain = [(none, none)] ∧ tolds .told apartDevice plain = [.value] := by
-  decide
+example : wires .told apartDevice ([.identified] ++ turn [.made .mutation false] ++ [.answered]) =
+    [(none, none)] := by decide
 
 def first : List Event :=
-  [.set, .made .mutation false, .read (some 1), .given (some 1), .identified, .opened, .answered]
+  turn [.set, .made .mutation false] ++ turn [.token (some 1) true] ++ turn [] ++ [.identified] ++
+    turn [] ++ [.opened] ++ turn [] ++ [.answered]
 
-example : wires .held fresh first = [] ∧ tolds .held fresh first = [.left] := by decide
 example : wires .told fresh first = [(some 1, some 1), (some 1, some 1)] ∧
     tolds .told fresh first = [.value] := by decide
-example : wires .told fresh
-    [.set, .made .mutation false, .given (some 1), .read (some 1), .identified, .opened, .answered] =
-    [(some 1, some 1), (some 1, some 1)] := by decide
-example : wires .main fresh first = [(none, some 1), (none, some 1)] := by decide
 
-def nobody : List Event := [.set, .made .action false, .read none, .given none, .identified]
-
-example : wires .held live nobody = [] ∧ tolds .held live nobody = [.left] := by decide
-example : wires .told live nobody = [(none, none)] := by decide
+example : wires .told live (turn [.set, .made .action false] ++ turn [.token none true] ++ turn []) =
+    [(none, none)] := by decide
 
 def failed : List Event :=
-  [.set, .made .action false, .failed, .read (some 1), .given (some 1), .opened, .answered]
+  turn [.set, .made .action false] ++ [.failed] ++ turn [.token (some 1) true] ++ [.opened] ++
+    turn [] ++ [.answered]
 
-example : wires .main live failed = [] ∧ tolds .main live failed = [.failed] := by decide
 example : wires .told live failed = [(some 1, some 1)] ∧ tolds .told live failed = [.value] := by
   decide
 
-def loneResend : List Event := [.lone, .opened, .made .mutation false, .rejoined, .answered]
+def loneResend : List Event :=
+  [.lone, .opened] ++ turn [.made .mutation false] ++ [.rejoined] ++ turn [] ++ [.answered]
 
-example : wires .held live loneResend = [] ∧ (held .held live loneResend).isSome = true := by decide
 example : wires .told live loneResend = [(some 1, some 1)] ∧ tolds .told live loneResend = [.value] := by
   decide
 
-def unreadable : List Event := [.unread, .made .mutation false, .unread, .answered]
-
-example : wires .held { live with accepted := false } unreadable = [] := by decide
-example : wires .told { live with accepted := false } unreadable = [(some 1, some 1)] ∧
-    tolds .told { live with accepted := false } unreadable = [.value] := by decide
+example : wires .told { live with accepted := false }
+    ([.unread] ++ turn [.made .mutation false] ++ [.unread, .answered]) = [(some 1, some 1)] := by
+  decide
 
 def offline (k : Kind) : List Event :=
-  [.made k false, .set, .read (some 2), .given (some 2), .opened, .identified]
+  turn [.made k false] ++ turn [.set] ++ turn [.token (some 2) true] ++ [.opened] ++ turn [] ++
+    [.identified] ++ turn []
 
-def hosted : List Kind := [.mutation, .action, .forward]
-
-example : wires .main off (offline .mutation) = [(some 1, some 2)] ∧
-    wires .main off (offline .forward) = [(some 1, some 2)] := by decide
-example : ∀ k ∈ hosted, wires .told off (offline k) = [] ∧ tolds .told off (offline k) = [.left] := by
-  decide
-example : wires .main { off with apart := true } (offline .mutation) = [(some 1, some 2)] := by decide
-example : ∀ k ∈ hosted, wires .told { off with apart := true } (offline k) = [] ∧
+example : wires .main off (offline .mutation) = [(some 1, some 2)] := by decide
+example : ∀ k ∈ [Kind.mutation, .action, .forward],
+    wires .told off (offline k) = [] ∧ tolds .told off (offline k) = [.left] ∧
+    wires .told { off with apart := true } (offline k) = [] ∧
     tolds .told { off with apart := true } (offline k) = [.left] := by decide
-example : wires .told off [.made .mutation false, .read (some 2), .given (some 2), .opened] = [] ∧
-    tolds .told off [.made .mutation false, .read (some 2), .given (some 2), .opened] = [.left] := by
-  decide
 
 def resent : List Event :=
-  [.made .mutation false, .dropped, .set, .read (some 2), .given (some 2), .opened]
+  turn [.made .mutation false] ++ [.dropped] ++ turn [.set] ++ turn [.token (some 2) true] ++
+    [.opened] ++ turn []
 
 example : wires .main live resent = [(some 1, some 1), (some 1, some 2)] := by decide
 example : wires .told live resent = [(some 1, some 1)] ∧ tolds .told live resent = [.indeterminate] := by
   decide
 
-example : wires .told off [.made .mutation false, .set, .read (some 1), .given (some 1), .opened] =
+example : wires .told off
+    (turn [.made .mutation false] ++ turn [.set] ++ turn [.token (some 1) true] ++ [.opened] ++ turn []) =
     [(some 1, some 1)] := by decide
-example : wires .told live [.made .mutation false, .given (some 1), .made .action false, .answered] =
-    [(some 1, some 1)] ∧
-    tolds .told live [.made .mutation false, .given (some 1), .made .action false, .answered] =
-    [.value] := by decide
-example : tolds .told fresh [.set, .made .mutation false, .set, .read (some 2), .given (some 2)] =
+example : wires .told live (turn [.token (some 1) true, .made .mutation false] ++ turn []) =
+    [(some 1, some 1)] := by decide
+
+example : wires .told off (turn [.made .mutation false] ++ turn [.token (some 3) true] ++ [.opened] ++ turn []) = [] ∧
+    tolds .told off (turn [.made .mutation false] ++ turn [.token (some 3) true] ++ [.opened] ++ turn []) =
+    [.left] := by decide
+
+example : tolds .told fresh (turn [.set, .made .mutation false] ++ turn [.set] ++ turn [.token (some 2) true]) =
     [.left] ∧
-    wires .told fresh [.set, .made .mutation false, .set, .read (some 2), .given (some 2)] = [] := by
+    wires .told fresh (turn [.set, .made .mutation false] ++ turn [.set] ++ turn [.token (some 2) true]) = [] := by
   decide
-example : tolds .told off [.made .mutation false, .closed] = [.closed] ∧
-    tolds .told live [.made .mutation false, .closed] = [.indeterminate] := by decide
 
-example : wires .told live [.made .mutation false, .dropped, .opened, .answered] =
+example : tolds .told off (turn [.made .mutation false] ++ [.closed]) = [.closed] ∧
+    tolds .told live (turn [.made .mutation false] ++ [.closed]) = [.indeterminate] := by decide
+example : wires .told live (turn [.made .mutation false] ++ [.dropped, .opened] ++ turn [] ++ [.answered]) =
     [(some 1, some 1), (some 1, some 1)] ∧
-    tolds .told live [.made .action false, .dropped, .opened] = [.lost] := by decide
-
-example : showns .main live [.watched, .set, .given (some 2), .result] = [(some 1, some 2)] := by
+    tolds .told live (turn [.made .action false] ++ [.dropped, .opened] ++ turn []) = [.lost] := by
   decide
-example : showns .told live [.watched, .set, .given (some 2), .result] = [] ∧
-    showns .told live [.watched, .result] = [(some 1, some 1)] := by decide
+
+def started : State := { stands := some 1, names := none, token := none }
+def start (a : Nat) : List Event :=
+  turn [.made .forward false] ++ turn [.set] ++ turn [.token (some a) true] ++ [.opened] ++ turn [] ++
+    [.answered]
+
+example : tolds .told started (turn [.made .forward false]) = [] := by decide
+example : wires .told started (start 1) = [(some 1, some 1)] ∧ tolds .told started (start 1) = [.value] := by
+  decide
+example : wires .told started (start 2) = [] ∧ tolds .told started (start 2) = [.left] := by decide
+
+def inFlight : List Event :=
+  turn [.made .action false] ++ turn [.set] ++ turn [.token (some 2) true] ++ [.answered]
+
+example : tolds .told { live with apart := true } inFlight = [.value] ∧
+    tolds .single { live with apart := true } inFlight = [.lost] := by decide
 
 end Embedded.Subject

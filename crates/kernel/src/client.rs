@@ -513,6 +513,11 @@ impl Client {
         if self.state != State::Live || !self.authenticates.is_empty() {
             return None;
         }
+        self.spoken()
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    fn spoken(&self) -> Option<Maker> {
         self.driver.speaks().map(|token| {
             Maker::As(match token {
                 AuthenticationToken::User(token) => Subject::of(token),
@@ -952,6 +957,36 @@ impl Client {
         } = &input
         {
             self.provider = self.authenticates.pop_front().flatten();
+        }
+        // docs/spec/patterns.yaml, Subject
+        if let Input::Call {
+            call,
+            command: Command::Mutation { .. } | Command::Action { .. },
+        } = input
+            && let Some(Caller::Host(host)) = Caller::decode(call)
+            && let Some(asked) = self
+                .mutations
+                .get(&host)
+                .or_else(|| self.actions.get(&host))
+            && !asked.goes(self.spoken().as_ref())
+        {
+            let mut back = vec![call];
+            self.waiting.retain(|(_, input)| match input {
+                Input::Call {
+                    call,
+                    command: Command::Mutation { .. } | Command::Action { .. },
+                } => {
+                    back.push(*call);
+                    false
+                }
+                _ => true,
+            });
+            for call in back {
+                let answer = Err(RemoteError::Closed);
+                let output = Output::Answered { call, answer };
+                self.deliver(output, store, outbox, watches, broken, sealer);
+            }
+            return;
         }
         self.guarded(input, now, watches.names());
         self.drain(store, outbox, watches, broken, sealer);

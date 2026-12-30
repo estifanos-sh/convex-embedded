@@ -785,11 +785,11 @@ fn followed(pack: &str, program: &str, dir: &Path) -> bool {
             0,
         ),
         (
-            "switching: a forward a socket took is indeterminate once its account left",
+            "switching: a forward a socket took is left, and kept, once its account left",
             "forward",
             (forwarded, "spreads:place"),
             socket,
-            INDETERMINATE,
+            "Left",
             "threw",
             1,
         ),
@@ -1067,6 +1067,182 @@ fn claims(pack: &str, program: &str, dir: &Path) -> Result<(String, String), Str
     ))
 }
 
+/// A device that signs in as `ada` and keeps back the answer to the forced refetch of her token
+/// that follows: the device and the token read it owes.
+fn refetching(pack: &str, program: &str, dir: &Path) -> Result<(Device, u32), String> {
+    let mut device = Device::open(pack, program, dir)?;
+    device.auth(Sourced::Opening)?;
+    let mut kept = None;
+    loop {
+        device.socket.answer(&mut device.driven)?;
+        let asked: Vec<(u32, bool)> = std::mem::take(device.driven.heard.get_or_insert_default())
+            .into_iter()
+            .filter_map(|effect| match effect {
+                CoreEffect::Auth {
+                    op,
+                    force_refresh_token,
+                    ..
+                } => Some((op, force_refresh_token)),
+                _ => None,
+            })
+            .collect();
+        match asked[..] {
+            [] => break,
+            // The refetch of a token read from the provider's cache is asked alone.
+            [(op, true)] => kept = Some(op),
+            _ => {
+                for (op, _) in asked {
+                    device.driven.drive(vec![named(op, "ada")])?;
+                }
+            }
+        }
+    }
+    let op = kept.ok_or("no forced refetch")?;
+    std::mem::take(device.socket.heard.get_or_insert_default());
+    Ok((device, op))
+}
+
+/// The token read `op` answered with `user`'s token.
+fn named(op: u32, user: &str) -> CoreInput<'static> {
+    CoreInput::Token {
+        op,
+        token: Some(super::paired::token(user)),
+        failure: None,
+    }
+}
+
+/// The `Authenticate`s and `raw:who` requests the core sent since the last count, an
+/// `Authenticate` by whether it carries `ada`'s token, and whom the deployment ran those
+/// requests as.
+fn written(device: &mut Device) -> (Vec<String>, Vec<String>) {
+    let ada = super::paired::token("ada");
+    let (mut frames, mut requests, mut ran) = (Vec::new(), Vec::new(), Vec::new());
+    let heard = std::mem::take(device.socket.heard.get_or_insert_default());
+    for frame in heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    {
+        match frame["type"].as_str() {
+            Some("Authenticate") if frame["value"] == ada.as_str() => {
+                frames.push("Authenticate ada".to_owned());
+            }
+            Some("Authenticate") => frames.push("Authenticate not ada".to_owned()),
+            Some("Mutation") if frame["udfPath"] == "raw:who" => {
+                frames.push("Mutation raw:who".to_owned());
+                requests.push(frame["requestId"].clone());
+            }
+            Some("MutationResponse") if requests.contains(&frame["requestId"]) => ran.extend(
+                frame["result"]
+                    .as_str()
+                    .and_then(|result| result.rsplit('|').next())
+                    .map(str::to_owned),
+            ),
+            _ => {}
+        }
+    }
+    (frames, ran)
+}
+
+/// The frames sent, whom the deployment ran the mutation as, and what its caller heard.
+type Written = Result<(Vec<String>, Vec<String>, String), String>;
+
+/// `ada`'s mutation waiting out of reach as the refetch of her token answers `bob`'s, with no
+/// `setAuth`, `turns` turns after the socket is opened.
+fn refetched(pack: &str, program: &str, dir: &Path, turns: u32) -> Written {
+    let (mut device, op) = refetching(pack, program, dir)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    let call = anyone(&mut device, "raw:who")?;
+    std::mem::take(device.socket.heard.get_or_insert_default());
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    device.driven.later = Some((turns, named(op, "bob")));
+    device.socket.answer(&mut device.driven)?;
+    let (frames, ran) = written(&mut device);
+    Ok((frames, ran, told(device.driven.settled(call).as_ref())))
+}
+
+/// A hosted mutation written and unanswered, and a newer one handed as the network goes, the
+/// `fail`th store read of that exchange failing once: the two requests as written once in reach.
+fn regained(pack: &str, program: &str, dir: &Path, fail: u64) -> Result<Vec<String>, String> {
+    let mut device = signed(pack, program, dir)?;
+    anyone(&mut device, "raw:who")?;
+    device
+        .socket
+        .answering(&mut device.driven, &|sent| sent["udfPath"] == "raw:who")?;
+    let call = device.driven.next_call();
+    let args = Value::Object(Object::from([
+        ("run", Value::String("x".into())),
+        ("n", Value::Float64(1.0)),
+    ]));
+    let request = request(CallKind::Mutation, MUTATION, &args);
+    let armed = |read: Option<(u64, u64)>| {
+        *storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = read;
+    };
+    armed(Some((fail, 1)));
+    let driven = device.driven.drive(vec![
+        CoreInput::Call { call, request },
+        CoreInput::Network { online: false },
+    ]);
+    armed(None);
+    driven?;
+    std::mem::take(device.socket.heard.get_or_insert_default());
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    device.read(Read::User)?;
+    Ok(std::mem::take(device.socket.heard.get_or_insert_default())
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "Mutation")
+        .filter_map(|frame| frame["udfPath"].as_str().map(str::to_owned))
+        .filter(|path| path.starts_with("raw:"))
+        .collect())
+}
+
+fn ordered(pack: &str, program: &str, dir: &Path) -> bool {
+    let found: Vec<_> = (0..14)
+        .map(|fail| regained(pack, program, &dir.join(format!("regained{fail}")), fail))
+        .collect();
+    gate(
+        "switching: a mutation back from the queue goes behind an older one back from the socket",
+        found.iter().all(|sent| {
+            sent.as_ref()
+                .is_ok_and(|sent| sent.first().is_some_and(|first| first == "raw:who"))
+        }),
+        &format!("written once in reach, by the read that failed: {found:?}").into(),
+    )
+}
+
+fn queued_behind(pack: &str, program: &str, dir: &Path) -> bool {
+    let behind = refetched(pack, program, &dir.join("behind"), 1);
+    let ahead = refetched(pack, program, &dir.join("ahead"), 2);
+    let pass = gate(
+        "switching: a mutation is not written behind a token of another account",
+        behind.as_ref().is_ok_and(|(frames, _, heard)| {
+            frames[..] == ["Authenticate ada", "Authenticate not ada"] && heard == "Left"
+        }),
+        &format!("(sent, ran as, heard): {behind:?}").into(),
+    );
+    gate(
+        "switching: a mutation written ahead of a token of another account runs as its own",
+        ahead.as_ref().is_ok_and(|(frames, ran, _)| {
+            frames[..]
+                == [
+                    "Authenticate ada",
+                    "Mutation raw:who",
+                    "Authenticate not ada",
+                ]
+                && ran[..] == ["session-ada"]
+        }),
+        &format!("(sent, ran as, heard): {ahead:?}").into(),
+    ) && pass
+}
+
 fn handed(pack: &str, program: &str, dir: &Path) -> bool {
     let apart = left_apart(pack, program, &dir.join("apart"));
     let pass = gate(
@@ -1203,6 +1379,8 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     let pass = kept(pack, program, dir) && pass;
     let pass = followed(pack, program, dir) && pass;
     let pass = handed(pack, program, dir) && pass;
+    let pass = queued_behind(pack, program, dir) && pass;
+    let pass = ordered(pack, program, dir) && pass;
     let pass = taken(pack, program, dir) && pass;
     if pass {
         ExitCode::SUCCESS

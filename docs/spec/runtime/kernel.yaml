@@ -466,9 +466,10 @@ Sessioned:
     Subject), as Convex's client waits for its socket, and a mutation goes in the order called; one an ended driver left goes on the next ahead of later ones, under the request id it
     was numbered with, so the deployment runs it once, and a client that may replay it keeps a
     receipt that the session took it (runtime/tabs.yaml, Hosted). A call whose socket is told
-    another account is never sent again: one never on a socket is answered `Left` and one that was
-    `EMBEDDED_HOSTED_INDETERMINATE`; one made under a `set` replaced before its token was read is
-    answered `Left`. A watch of the deployment's query is subscribed
+    another account is answered `Left`, one the outbox keeps going again with its account
+    (mutations/online.yaml, Offline) and any other never, save that one no outbox keeps that was on
+    a socket is `EMBEDDED_HOSTED_INDETERMINATE`; one made under a `set` replaced before its token
+    was read is answered `Left`. A watch of the deployment's query is subscribed
     while the store stands in the identity it is made as, answers `EMBEDDED_OFFLINE` with no
     deployment and the terminal failure once replication has ended (sync/replication.yaml, Terminal), subscribed again at the
     next session's start. A lost action answers Convex's own words ("Connection lost while action
