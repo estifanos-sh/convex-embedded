@@ -209,16 +209,8 @@ export class Audience {
 
   /** {@link Anchored} */
   async stands(member: string): Promise<Stood | undefined> {
-    const head = this.#head;
-    const account = Hex.decode(member);
-    if (head === undefined || account?.length !== 32) return undefined;
-    const [tag, answer] = await this.#call((out) => {
-      out.byte(CALL.stands);
-      out.raw(new Uint8Array(head));
-      out.raw(account);
-    });
-    if (tag === REFUSED) throw Audience.#refusal(answer);
-    if (tag === UNSETTLED) return this.#cut(answer);
+    const answer = await this.#settled(CALL.stands, member);
+    if (typeof answer === "string") return undefined;
     const now = NOW[answer.tag(4)];
     const sealer = answer.bool();
     answer.u32();
@@ -229,16 +221,9 @@ export class Audience {
 
   /** docs/spec/sync/keys.yaml, Invited */
   async live(invite: string): Promise<boolean | undefined> {
-    const head = this.#head;
-    const entry = Hex.decode(invite);
-    if (head === undefined || entry?.length !== 32) return false;
-    const [tag, answer] = await this.#call((out) => {
-      out.byte(CALL.live);
-      out.raw(new Uint8Array(head));
-      out.raw(entry);
-    });
-    if (tag === REFUSED) throw Audience.#refusal(answer);
-    return tag === UNSETTLED ? this.#cut(answer) : answer.bool();
+    const answer = await this.#settled(CALL.live, invite);
+    if (answer === "unsettled") return undefined;
+    return answer !== "unnamed" && answer.bool();
   }
 
   /** {@link Anchored} */
@@ -320,9 +305,20 @@ export class Audience {
   }
 
   /** {@link Anchored} */
-  #cut(answer: Reader): undefined {
+  async #settled(call: number, name: string): Promise<Reader | "unnamed" | "unsettled"> {
+    const head = this.#head;
+    const digest = Hex.decode(name);
+    if (head === undefined || digest?.length !== 32) return "unnamed";
+    const [tag, answer] = await this.#call((out) => {
+      out.byte(call);
+      out.raw(new Uint8Array(head));
+      out.raw(digest);
+    });
+    if (tag === REFUSED) throw Audience.#refusal(answer);
+    if (tag !== UNSETTLED) return answer;
     answer.u32();
     this.#until = answer.u32();
+    return "unsettled";
   }
 
   async #answered(write: (out: Bytes) => void): Promise<Reader> {
