@@ -391,8 +391,13 @@ const createdRace = (): Promise<Ran> =>
 const unheldRace = (): Promise<Ran> =>
   coreRace("unheld", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
 
-/** The `unsent` gate (`bench-core scale unsent`) over {@link linearDeployed}. */
-const unsentRace = (): Promise<Ran> => coreRace("unsent", linearDeployed);
+/** The `unsent` gate (`bench-core scale unsent`): the notes demo's pack, and after it what
+ * {@link linearDeployed} places. */
+const unsentRace = (): Promise<Ran> =>
+  coreRace("unsent", async (stores) => [
+    await notesPack(stores),
+    ...(await linearDeployed(stores)),
+  ]);
 
 /** The `streams` gate (`bench-core scale streams`): the notes demo's pack and the deployment's
  * socket it runs against. */

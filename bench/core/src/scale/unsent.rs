@@ -1,4 +1,4 @@
-//! `unsent <bench pack> <deployment socket> <dir>`: the `unsent` gate (docs/spec/patterns.yaml,
+//! `unsent <notes pack> <bench pack> <deployment socket> <dir>`: the `unsent` gate (docs/spec/patterns.yaml,
 //! Settled; docs/spec/queries.yaml, Shown). A signed-in device of the bench application writes out
 //! of reach, its process ends, and the next one watches the list the write is in. One `gate` line
 //! a case, red where the list is shown without the write; the controls hold what a list and a
@@ -394,6 +394,9 @@ fn counted_elsewhere(pack: &str, at: (&str, &Path)) -> Found {
 
 type Case = fn(&str, (&str, &Path)) -> Found;
 
+/// The one case over the notes demo's pack.
+const MEMBER: &str = "a list keeps a co-member's row after a restart";
+
 const CASES: &[(&str, Case)] = &[
     ("a list shows its unsent row after a restart", listed),
     ("a list shows its unsent row after a crash", crashed),
@@ -432,14 +435,15 @@ const CASES: &[(&str, Case)] = &[
 ];
 
 pub(super) fn run(args: &[String]) -> ExitCode {
-    let [pack, program, dir] = args else {
-        eprintln!("usage: bench-core scale unsent <bench pack> <deployment socket> <dir>");
+    let [notes, pack, program, dir] = args else {
+        eprintln!(
+            "usage: bench-core scale unsent <notes pack> <bench pack> <deployment socket> <dir>"
+        );
         return ExitCode::FAILURE;
     };
     let dir = Path::new(dir);
     let mut held = true;
-    for (at, (gate, case)) in CASES.iter().enumerate() {
-        let found = case(pack, (program, &dir.join(at.to_string())));
+    let mut told = |gate: &str, found: Found| {
         let pass = found.as_ref().is_ok_and(|(pass, _)| *pass);
         held &= pass;
         let found = found.map_or_else(|error| error, |(_, found)| found);
@@ -447,7 +451,14 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "gate {}",
             serde_json::json!({ "gate": format!("unsent: {gate}"), "pass": pass, "found": found })
         );
+    };
+    for (at, (gate, case)) in CASES.iter().enumerate() {
+        told(gate, case(pack, (program, &dir.join(at.to_string()))));
     }
+    told(
+        MEMBER,
+        super::paired::streams::kept((notes, program, &dir.join("member"))),
+    );
     if held {
         ExitCode::SUCCESS
     } else {

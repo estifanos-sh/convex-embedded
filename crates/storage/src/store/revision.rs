@@ -29,13 +29,18 @@ pub(super) fn notice(rev_id: Option<&str>) -> bool {
     rev_id.is_some_and(|rev_id| rev_id.starts_with(NOTICE))
 }
 
+impl Txn<'_> {
+    /// docs/spec/sync/peers.yaml, Released
+    pub(super) fn rooms_shown(&self) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| keys.room_shows(&identity))
+    }
+}
+
 impl crate::store::EmbeddedStore {
     /// docs/spec/sync/peers.yaml, Released
     pub fn keeps_rooms(&self) -> Result<bool, StorageError> {
-        self.read(|txn: &super::txn::Txn<'_>| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.room_shows(&identity))
-        })
+        self.read(|txn: &Txn<'_>| txn.rooms_shown())
     }
 
     /// docs/spec/mutations/revisions.yaml, Own

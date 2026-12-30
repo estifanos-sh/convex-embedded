@@ -1355,7 +1355,7 @@ impl Txn<'_> {
         };
         let mut held: BTreeMap<DocId, Arc<Object>> = BTreeMap::new();
         let mut rows = Vec::with_capacity(named.len());
-        let mut stands = false;
+        let mut stands = self.rooms_shown()?;
         for (member, (table, id)) in page.body.docs().iter().zip(named) {
             if let Some(row) = held.get(&member.doc) {
                 rows.push(Arc::clone(row));

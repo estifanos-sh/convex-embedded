@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use binding::{CallKind, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use host::endpoint::{Addr, Config, Endpoint, Event, Key, Link, Protocol, Refusal, Unsent};
 use value::Value;
 
@@ -16,6 +16,7 @@ use super::{Peer, Socket, URL, World, framed, object, paginated, said, space, wi
 
 /// Each device's watch of its spaces.
 const LISTED: u32 = 20;
+const PAGES: u32 = 21;
 
 /// The idle time the endpoints' clock is moved over at most to reach the next timer: past every
 /// acknowledgement and probe timeout of a link that loses nothing.
@@ -938,6 +939,69 @@ fn unnamed((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), 
         "named: {shown} of 1; named twice: link ended {ended}"
     ));
     Ok((pass, found.join("; ")))
+}
+
+/// The pages device 0 lists of the space before and after it restarts out of reach, a co-member's
+/// page having reached it by a room frame and by no answer (docs/spec/queries.yaml, Shown).
+pub(in super::super) fn kept(
+    (pack, program, dir): (&str, &str, &Path),
+) -> Result<(bool, String), String> {
+    super::super::device::entropy_reset();
+    remote::restated::clear();
+    remote::ARGUED.with_borrow_mut(Vec::clear);
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let (mut world, space, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
+    list(&mut world, 0)?;
+    list(&mut world, 1)?;
+    pages(&mut world, &space)?;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    let made = arrived(&mut world, 1, std::slice::from_ref(&space))?;
+    let before = rows(&world)?;
+    world.wire = None;
+    world.relaunched(0, false, &mut |mut driven| {
+        driven.relaunch_between(true, &|_| Ok(()))?;
+        Ok(driven)
+    })?;
+    world.settle()?;
+    pages(&mut world, &space)?;
+    let after = rows(&world)?;
+    Ok((
+        made == 1 && before == Some(2) && after == Some(2),
+        format!("{made} of 1 arrived, the list shows {before:?} rows, after the restart {after:?}"),
+    ))
+}
+
+/// Device 0's watch of its list of `space`'s pages.
+fn pages(world: &mut World, space: &Value) -> Result<(), String> {
+    let peer = world.peer_mut(0)?;
+    let provider = peer.provider;
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: PAGES,
+        provider,
+        request: super::super::device::request(
+            CallKind::Query,
+            "pages:list",
+            &paginated(&[("space", space.clone())]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()
+}
+
+/// The rows of the last page [`pages`]'s watch was handed.
+fn rows(world: &World) -> Result<Option<usize>, String> {
+    let published = world.peer(0)?.driven.published.iter().flatten();
+    Ok(published
+        .filter(|publication| publication.subscribers.contains(&PAGES))
+        .filter_map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value)
+                .ok()
+                .and_then(super::page_rows)
+                .map(|rows| rows.len()),
+            _ => None,
+        })
+        .next_back())
 }
 
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
