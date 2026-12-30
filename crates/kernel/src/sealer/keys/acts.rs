@@ -843,7 +843,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    fn settled(&self, root: &Digest) -> bool {
+    pub(super) fn settled(&self, root: &Digest) -> bool {
         let verified = self
             .holdings
             .accounts
@@ -1027,7 +1027,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    fn propose(
+    pub(super) fn propose(
         &mut self,
         root: &Digest,
         ops: Vec<Op>,

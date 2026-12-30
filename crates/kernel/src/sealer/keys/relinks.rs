@@ -136,6 +136,9 @@ impl Keys {
             return Ok(false);
         };
         let mut successors = Vec::new();
+        // docs/spec/sync/keys.yaml, Succeeded
+        let rooted = (self.device.key(), self.position(&own)?);
+        let mut unmoved = false;
         for (name, audience) in &*self.audiences {
             let (Some(log), Some(named)) = (audience.ring.log.as_ref(), audience.ring.name())
             else {
@@ -157,6 +160,16 @@ impl Keys {
                 || log.rooted(&audience_name(name), &own).is_err()
                 || !self.vouched(name, log, &own, &|_, row| Some(row.to_owned()))
             {
+                continue;
+            }
+            if audience
+                .links()
+                .filter_map(|held| held.ring.entries.first())
+                .any(|root| {
+                    (&root.body.signer, root.body.anchor.as_ref()) == (&rooted.0, Some(&rooted.1))
+                })
+            {
+                unmoved = true;
                 continue;
             }
             let members: Vec<Grantee> = log
@@ -195,7 +208,11 @@ impl Keys {
                 .collect();
             successors.push(((name.clone(), keyed), members, (succeeds, bases, left)));
         }
-        let moved = !successors.is_empty();
+        let mut moved = !successors.is_empty();
+        if unmoved && self.settled(&own) {
+            self.propose(&own, vec![Op::Pin { root: own }], Vec::new())?;
+            moved = true;
+        }
         for ((name, keyed), members, succeeds) in successors {
             self.root_audience(
                 entropy,

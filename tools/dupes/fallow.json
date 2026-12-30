@@ -65,7 +65,7 @@
     "demos/notes/convex/pages.ts:193-198|demos/notes/convex/pages.ts:60-65",
     "demos/notes/convex/pages.ts:168-175|demos/notes/convex/pages.ts:660-667",
     "packages/embedded/src/browser/proxy.ts:807-813|packages/embedded/src/node/runner.ts:180-187",
-    "packages/embedded/src/component/keyring.ts:1752-1759|packages/embedded/src/server/push.ts:126-132",
+    "packages/embedded/src/component/keyring.ts:1757-1764|packages/embedded/src/server/push.ts:126-132",
     "packages/embedded/src/runtime/globals/blobs/blob.ts:145-151|packages/embedded/src/runtime/globals/fetch/headers.ts:120-126",
     "demos/notes/convex/samples.ts:475-480|demos/notes/local/recent.ts:7-12",
     "demos/notes/convex/samples.ts:404-408|demos/notes/convex/samples.ts:479-483",

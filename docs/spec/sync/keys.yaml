@@ -409,7 +409,11 @@ Succeeded:
     before it held, the old root's ordinal of its first generation plus that log's generations, an
     `Add` of each account that stood at that length but those whose devices signed the entries the
     answer held in their place, and a `Key` wrapped to them, in one call or, past what one holds, in
-    pages (Paged). Each `Add` names as `via` the basis the old log admitted its account on, so no
+    pages (Paged). A log is its `Root`'s digest, so a device whose account's place is where it
+    rooted a log of the row it holds would sign that log again, which the deployment holds: it first
+    appends a `Pin` of its own account and signs the successor once that is ordered
+    (`lean/Embedded/RoomStanding.lean`, `unmoved_is_held`, `founded_anew`). Each `Add` names as `via`
+    the basis the old log admitted its account on, so no
     successor vouches on less than the log it succeeds; the old log's creator, admitted on none, is
     added on the signer's pin of it, else on the signer's own basis (`lean/Embedded/RoomPin.lean`,
     `old_readd_escalates`). A device that trusts the old log under a link pin alone, or not at all,

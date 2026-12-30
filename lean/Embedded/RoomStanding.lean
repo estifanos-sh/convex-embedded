@@ -60,6 +60,8 @@ names no member and no length but its anchor.
   move would kill, a dead chain too; it admits nobody and the owed set empties.
 * **Succession** (`inherits`, `tail_remove_lost`, `tail_remove_owed`, `drop_crosses`): a successor's
   fold is the fold of the prefix it names, continued.
+* **A successor is another log** (`unmoved_is_held`, `founded_anew`): its creator's place moves
+  first where an earlier log of the row was rooted at it.
 * One key under two accounts is `RoomSeat.lean`'s: a seat is asked for by root and key.
 
 * **Every judgement is local** (2026-12-29, after 4a's fourth review; `lets`, `fits`,
@@ -2257,6 +2259,43 @@ theorem read_back_cases :
     readBack world (⟨0, 0, 4, .add 1 1⟩ :: cleaned) 3 1 = true ∧
     readBack world (⟨0, 0, 4, .add 1 1⟩ :: cleaned) 4 1 = false ∧
     readBack world (⟨0, 0, 4, .add 1 1⟩ :: cleaned) 5 1 = true := by decide
+
+/-! ## A successor is another log
+
+A log is named by the digest of its `Root`, which says its row, its creator, the creator's device
+and the creator's place, and is signed deterministically. So one creator on one device at one place
+signs one log however often it signs, and a successor signed where an earlier log of the row was
+rooted is that log, which the deployment holds already. The creator's place moves first, by a `Pin`
+of its own account. -/
+
+/-- What of a `Root` can differ between the logs of one row. -/
+structure Rooted where
+  account : Nat
+  device : Nat
+  place : Nat
+  deriving DecidableEq
+
+/-- The place a device signs its next `Root` at: its account's, or one past it where the chain holds
+that `Root`. -/
+def founds (chain : List Rooted) (account device place : Nat) : Nat :=
+  if chain.contains ⟨account, device, place⟩ then place + 1 else place
+
+/-- **An unmoved place signs the same log again.** -/
+theorem unmoved_is_held :
+    ([⟨0, 0, 3⟩] : List Rooted).contains ⟨0, 0, 3⟩ = true ∧ founds [⟨0, 0, 3⟩] 0 0 3 = 4 := by
+  decide
+
+/-- **One `Pin` is enough**: places only grow (`place_mono`), so no log of the chain was rooted past
+the account's place. -/
+theorem founded_anew (chain : List Rooted) (account device place : Nat)
+    (grown : ∀ r ∈ chain, r.place ≤ place) :
+    (⟨account, device, founds chain account device place⟩ : Rooted) ∉ chain := by
+  intro held
+  unfold founds at held
+  split at held
+  · exact absurd (grown _ held) (Nat.not_succ_le_self place)
+  · rename_i fresh
+    exact fresh (List.contains_iff_mem.mpr held)
 
 /-! ## An `Anchor` is judged on who stood before it
 
