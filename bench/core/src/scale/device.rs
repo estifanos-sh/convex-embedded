@@ -119,6 +119,9 @@ pub(super) struct Driven {
     pub(super) heard: Option<Vec<CoreEffect>>,
     /// The rows the page answers the core landed staged, as its ticks count them.
     pub(super) staged: u64,
+    /// The inputs handed it that can change what it holds: each mutation and action called, each
+    /// transition of the deployment's and each record of a peer's (**recreated**).
+    pub(super) changes: u64,
     /// The slot reads and browses the core answered with, kept only for a gate that reads them.
     pub(super) peered: Option<Vec<CoreEffect>>,
     /// Every other effect the core answered with (the endpoint's, the links', shares, reports),
@@ -552,6 +555,7 @@ impl Driven {
             given: BTreeSet::new(),
             heard: None,
             staged: 0,
+            changes: 0,
             peered: None,
             others: None,
             held: BTreeMap::new(),
@@ -682,6 +686,7 @@ impl Driven {
                 None => {}
             }
             for input in &inputs {
+                self.changes += u64::from(alters(input));
                 match input {
                     CoreInput::Auth {
                         call,
@@ -1083,6 +1088,17 @@ impl Driven {
             .iter()
             .position(|(settled, _)| *settled == call)?;
         Some(self.answers.swap_remove(at).1)
+    }
+}
+
+/// Whether `input` can change what a device holds: a mutation or an action called, a transition of
+/// the deployment's or a record of a peer's (**recreated**).
+fn alters(input: &CoreInput) -> bool {
+    match input {
+        CoreInput::Call { request, .. } => request.kind != CallKind::Query,
+        CoreInput::Frame { text, .. } => text.starts_with(r#"{"type":"Transition""#),
+        CoreInput::Received { .. } => true,
+        _ => false,
     }
 }
 

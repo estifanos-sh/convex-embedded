@@ -27,6 +27,10 @@
 //!   removed from its space, the watch stood in another account, or an emptying of the device's
 //!   store took the row and it has not shown it since
 //!   (docs/spec/patterns.yaml, Settled);
+//! - **recreated**: a page view made again, after it closed or its device relaunched, first answers
+//!   each query as the view before last did where its device took no transition and ran no mutation
+//!   between, and otherwise still lists each row that view listed which a mutation of the device's
+//!   still unsettled inserted (docs/spec/queries.yaml, Shown);
 //! - **agreed**: a page view, one release of one client, lists each block once across its levels,
 //!   each level in its index's order; **landed**, so at the end of every core turn, and no block a
 //!   release listed missing from the next unless the world took it away;
@@ -2485,6 +2489,34 @@ struct View {
     thread: Option<Thread>,
 }
 
+/// What a page view last answered one of its queries as it went, and where its device stood then
+/// (**recreated**).
+struct Went {
+    at: usize,
+    asked: (String, Vec<u8>),
+    answer: Value,
+    account: Option<&'static str>,
+    changes: u64,
+    /// The first watch made once it went.
+    from: u32,
+}
+
+/// The value `answer` returned, none where it failed.
+fn valued(answer: &CoreAnswer) -> Option<Value> {
+    match answer {
+        CoreAnswer::Returned { value } => Value::decode(value).ok(),
+        _ => None,
+    }
+}
+
+/// The rows `answer` lists: a page of a paginated list's, else the answer itself.
+fn entries(answer: &Value) -> &[Value] {
+    match answer.get("page") {
+        Some(Value::Array(rows)) => rows,
+        _ => std::slice::from_ref(answer),
+    }
+}
+
 /// A view's comments: their watch, and the body each comment's last keystroke from it typed.
 #[derive(Clone)]
 struct Thread {
@@ -2663,6 +2695,8 @@ pub(super) struct Rooms {
     tabs: [Option<Tab>; DEVICES],
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
+    /// Each answer of a view that went which no view since has answered again (**recreated**).
+    went: Vec<Went>,
     watches: u32,
     /// The calls this world handed its devices: a quiet runs until a collect hands none.
     calls: u32,
@@ -3022,6 +3056,7 @@ impl Rooms {
             signed_backup: BTreeMap::new(),
             tabs: [None; DEVICES],
             failed: Vec::new(),
+            went: Vec::new(),
             watches: WATCHES,
             calls: 0,
             keys: 0,
@@ -5277,7 +5312,138 @@ impl Rooms {
         if !self.seated.contains(&(at, space.clone())) {
             self.seating.push((at, blocks + 1, space));
         }
+        self.recreated()
+    }
+
+    /// Keeps what device `at`'s view of `page` last answered, as the view goes, its device having
+    /// taken `changes` inputs that change what it holds (**recreated**).
+    fn went_view(&mut self, at: usize, page: usize, changes: u64) {
+        let Some(view) = (self.pages.get(page)).and_then(|made| made.views.get(at)?.as_ref())
+        else {
+            return;
+        };
+        let Some(peer) = self.world.peers.get(at) else {
+            return;
+        };
+        let account = self.account(at);
+        let levels = view
+            .levels
+            .iter()
+            .flat_map(|(_, pages)| pages.iter().copied());
+        let went: Vec<Went> = [view.get, view.blocks + 1, view.blocks + 2]
+            .into_iter()
+            .chain(levels)
+            .filter_map(|watch| {
+                let (_, name, args) = peer.driven.watched.get(&watch)?;
+                Some(Went {
+                    at,
+                    asked: (name.clone(), args.clone()),
+                    answer: valued(self.answer(at, watch)?)?,
+                    account,
+                    changes,
+                    from: self.watches,
+                })
+            })
+            .collect();
+        for went in went {
+            (self.went).retain(|held| held.at != at || held.asked != went.asked);
+            self.went.push(went);
+        }
+    }
+
+    /// The first answer published to a watch its device's app made for `went`'s query since it
+    /// went, in the account it was answered in.
+    fn answered_again(&self, went: &Went) -> Option<Value> {
+        if self.account(went.at) != went.account {
+            return None;
+        }
+        let peer = self.world.peers.get(went.at)?;
+        let made: Vec<u32> = (peer.driven.watched.range(went.from..))
+            .filter(|(_, (made, name, args))| {
+                *made == Some(peer.provider) && *name == went.asked.0 && *args == went.asked.1
+            })
+            .map(|(watch, _)| *watch)
+            .collect();
+        if made.is_empty() {
+            return None;
+        }
+        (peer.driven.published.iter().flatten())
+            .filter(|publication| {
+                publication
+                    .subscribers
+                    .iter()
+                    .any(|watch| made.contains(watch))
+            })
+            .find_map(|publication| publication.answer.as_ref())
+            .and_then(valued)
+    }
+
+    /// Judges each query a view that went had answered, once it is answered again
+    /// (**recreated**; docs/spec/queries.yaml, Shown).
+    fn recreated(&mut self) -> Result<(), String> {
+        for went in std::mem::take(&mut self.went) {
+            let Some(now) = self.answered_again(&went) else {
+                self.went.push(went);
+                continue;
+            };
+            if let Some(found) = self.forgot(&went, &now)? {
+                self.failed.push(("recreated", found));
+            }
+        }
         Ok(())
+    }
+
+    /// What `now`, a view's answer to a query made again, forgot of `went`'s.
+    fn forgot(&self, went: &Went, now: &Value) -> Result<Option<String>, String> {
+        let peer = self.world.peer(went.at)?;
+        let (was, is) = (entries(&went.answer), entries(now));
+        let (at, name) = (went.at, &went.asked.0);
+        if peer.driven.changes == went.changes {
+            return Ok((was != is).then(|| {
+                format!(
+                    "device {at}'s view made again answers {name} other than before with no transition and no mutation between\n  was {was:?}\n  answers {is:?}"
+                )
+            }));
+        }
+        // A row of a later page is not the first answer's to list.
+        if now.get("isDone") == Some(&Value::Boolean(false)) {
+            return Ok(None);
+        }
+        let mut written = BTreeSet::new();
+        peer.driven
+            .core
+            .outbox_calls(&mut |call| {
+                if !call.answered {
+                    written.extend(call.inserts.into_iter().map(|(_, id)| id));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        let id = |row: &Value| row.get("_id").and_then(Value::as_str).map(str::to_owned);
+        let listed: BTreeSet<String> = is.iter().filter_map(id).collect();
+        Ok(was
+            .iter()
+            .find(|row| {
+                id(row).is_some_and(|id| written.contains(&id) && !listed.contains(&id))
+                    && !self.leaving(row)
+            })
+            .map(|row| {
+                format!(
+                    "device {at}'s view made again answers {name} without a row its unsettled mutation inserted\n  {row:?}\n  answers {is:?}"
+                )
+            }))
+    }
+
+    /// Whether `row` is a block the world takes from its level: removed, its page trashed, or a
+    /// removal or a move of it unanswered.
+    fn leaving(&self, row: &Value) -> bool {
+        let key = row.get("key").and_then(Value::as_str);
+        key.and_then(|key| self.blocks.iter().position(|made| made.key == key))
+            .is_some_and(|block| {
+                self.away(block)
+                    || self.pending.iter().any(|pending| {
+                        matches!(pending.then, Then::Remove { block: taken } | Then::Dragged { block: taken } if taken == block)
+                    })
+            })
     }
 
     /// An invite link to `space`, device `at`'s own, minted for the co-member.
@@ -6112,6 +6278,8 @@ impl Rooms {
     }
 
     fn unview(&mut self, at: usize, page: usize) -> Result<(), String> {
+        let changes = self.world.peer(at)?.driven.changes;
+        self.went_view(at, page, changes);
         let Some(view) = self
             .pages
             .get_mut(page)
@@ -6659,6 +6827,13 @@ impl Rooms {
             _ => None,
         };
         if let Some((at, event)) = met {
+            // Each of these may change what the device holds with no input counted.
+            if !matches!(
+                event,
+                "offline" | "reconnect" | "stall" | "reauth" | "withheld" | "stopped" | "relaunch"
+            ) {
+                self.went.retain(|went| went.at != at);
+            }
             if matches!(event, "emptied" | "corrupt") {
                 self.strand(at)?;
                 let made = (self.spaces.iter())
@@ -13480,7 +13655,15 @@ impl Rooms {
 
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
+        // A relaunched device's core counts its changes from none.
+        if let Act::Relaunch { at } = *act {
+            self.went.retain(|went| went.at != at);
+            for page in 0..self.pages.len() {
+                self.went_view(at, page, 0);
+            }
+        }
         self.act(act)?;
+        self.recreated()?;
         self.account_stood();
         if let Some(found) = self.ran() {
             return Ok(Some(("ran", found)));
