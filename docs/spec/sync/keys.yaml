@@ -1074,8 +1074,9 @@ Paged:
     ends a page where the ranges its call reads, the signed-in caller's session lookup among them,
     and those its build counted for loading the app's keyrings transport and the component's module
     (runtime/bundler.yaml, Counted) would pass Convex's, each call a transaction of its own (Borne).
-    A generation's claims past its `Key`'s call are filed ahead of it (Staged), `Remove`s past that
-    call go ahead in calls of their own, which Generation's wait covers, and an audience's root
+    A generation's claims past its `Key`'s call are filed ahead of it (Staged), its node claims
+    first, in calls that carry nothing else, the one call a caller no claim has settled may make
+    (Anchored); `Remove`s past the `Key`'s call go ahead in calls of their own, which Generation's wait covers, and an audience's root
     files its root alone, then its `Add`s in pages, then its first generation's claims on the
     keyring they make, its `Key` last (Succeeded). A device sends a proposal's calls at once, those
     a push's root bears once the root lands (Borne), and the deployment runs one client's calls in

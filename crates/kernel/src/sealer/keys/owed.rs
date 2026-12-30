@@ -1038,9 +1038,10 @@ pub(super) fn planned(
     if seal::pages(folds, context, ahead.clone().chain(claimed.clone())).len() == 1 {
         (Vec::new(), vec![claims.len() + 1])
     } else {
-        (
-            seal::pages(folds, context, ahead),
-            seal::pages(folds, context, claimed),
-        )
+        // docs/spec/sync/keys.yaml, Paged
+        let noded = claims.partition_point(|claim| matches!(claim, Claim::Node(_)));
+        let mut staged = seal::pages(folds, context, claimed.clone().take(noded));
+        staged.append(&mut seal::pages(folds, context, claimed.skip(noded)));
+        (seal::pages(folds, context, ahead), staged)
     }
 }

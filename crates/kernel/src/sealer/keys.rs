@@ -2188,6 +2188,10 @@ fn staging(
     rows: Vec<(Claim, Value)>,
     entries: Vec<Vec<u8>>,
 ) -> Object {
+    let noded = entries.is_empty()
+        && rows
+            .iter()
+            .all(|(claim, _)| matches!(claim, Claim::Node(_)));
     let mut staged = Object::with_capacity(2);
     staged.insert("key", text(&stage.0));
     staged.insert("device", text(&stage.1));
@@ -2207,7 +2211,10 @@ fn staging(
         call.insert("claims", listed(claims));
     }
     call.insert("senders", Value::Array(Vec::new()));
-    call.insert("stage", Value::Object(staged));
+    // docs/spec/sync/keys.yaml, Paged
+    if !noded {
+        call.insert("stage", Value::Object(staged));
+    }
     call
 }
 
