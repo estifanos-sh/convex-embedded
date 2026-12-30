@@ -50,7 +50,6 @@ def Run.seated (logs : Nat → List AOp) (run : Run) (e : Entry) : Run :=
   let reused := run.nodes.find? fun n =>
     (n.2.head?.map fun q => (q.1, q.2.1)) == some (e.account, e.device) && n.2.tail == under
   let (via, nodes) :=
-    if under.on e.account e.device then (from_, run.nodes) else
     match reused.filter fun n => !n.2.dead logs after with
     | some n => (n.1, run.nodes)
     | none => (at_, (at_, (e.account, e.device, e.len) :: under) :: run.nodes)
@@ -64,6 +63,14 @@ def Run.seated (logs : Nat → List AOp) (run : Run) (e : Entry) : Run :=
   | .invited i =>
     { run with log := after, words := (e.account, (run.invites.lookup i).getD 0) :: run.words }
   | .key | .anchor _ => { run with log := after }
+
+/-- One claim: its one write applied to the run (`claim_writes_one`), not the function `claim`
+returns, which runs the claim again at every read. -/
+def Run.claimed (logs : Nat → List AOp) (run : Run) (node : Nat) : Run :=
+  let p := run.path node
+  match claim logs run.log run.marks p p with
+  | some m => { run with marks := run.marks.set p m }
+  | none => run
 
 def Run.stood (logs : Nat → List AOp) (run : Run) (a : Nat) : Json :=
   let p := run.path (run.word a)
@@ -179,7 +186,7 @@ def sequence (name : Nat) (d : Draw) : Draw × Json := Id.run do
     else if roll < 5 then
       let (d', i) := node w run d
       d := d'
-      run := { run with marks := claim w run.log run.marks (run.path i) }
+      run := run.claimed w i
       steps := steps.push (Json.arr #["claim", toJson i])
     else if roll == 6 then
       let (d', k, h) := claims w run.log d
@@ -242,9 +249,10 @@ def step (logs : Nat → List AOp) (run : Run) (j : Json) : Except String (Run �
       let stage := run.stage.mark .whole logs run.log (← nat j 1)
       return line { run with stage } [("filed", toJson (stage != run.stage))]
     | "claim" =>
-      let p := run.path (← nat j 1)
-      let marks := claim logs run.log run.marks p
-      return line { run with marks } [("claimed", toJson (marks p != run.marks p))]
+      let node ← nat j 1
+      let after := run.claimed logs node
+      let p := run.path node
+      return line after [("claimed", toJson (after.marks p != run.marks p))]
     | "key" => return line run [("ordered", toJson (run.stage.keys .whole logs run.log))]
     | "heal" =>
       let heal : Heal := ⟨← nats j 2, ← nats j 3, ← nats j 4⟩

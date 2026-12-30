@@ -263,10 +263,10 @@ Generation:
 
 Anchored:
   rule: >-
-    Every audience entry names its signer's anchor: the account, and that log's length and digest as
-    the device held it. An `Add` names the same of its member's log and `Anchor{seen}` of at most
-    one other account's: no entry holds a list, and a `Key` names no member. A member's recipient is
-    the newest generation of its account log at its place (`lean/Embedded/RoomStanding.lean`,
+    Every audience entry names its signer's anchor: the account, and its log's length and digest as
+    held. An `Add` names the same of its member's log and `Anchor{seen}` of at most one other
+    account's: no entry holds a list, and a `Key` names no member. A member's recipient is the
+    newest generation of its account log at its place (`lean/Embedded/RoomStanding.lean`,
     `recipient_agrees`). An account's entries carry neither, or are refused. A verifier short of a
     named length waits for that read (fields/sealed.yaml, Unkeyed; `judge_agrees`, `status_agrees`),
     a wait on a split log ending `EMBEDDED_UNHELD` (Judged); a digest its log does not hold there is
@@ -277,21 +277,21 @@ Anchored:
     it, and names any account with a word, not short of its place (`owner_removed_by_guest`). A
     `Key` is anchored at its signer's place (`key_reads_its_signer`). A `Remove` asks only that its
     signer stands and the last word admits whom it removes (`remove_signable`,
-    `remove_reads_its_signer`). A member stands on a path of devices, each with the length it first
-    signed at, a join on its invite's, the root on none; the path is dead when one is dismissed, by
-    a `Remove` or a `Reset` that kept another, between that length and its account's place
-    (`Path.dead`). An account's last word sets it, member or gone, or dropped on a dead path, so no
-    device signs a cleanup (`member_rests`, `push_once`). No judgement walks a path: each node holds
-    a mark, sound as of a length or fallen, which a claim settles from its parent's mark and its own
-    device and an entry leaves sound; a kill unsettles every older mark, and a call carries its
-    claims, parent first (`claim`, `settled_agrees`, `lawful_settles`). An account whose place is
+    `remove_reads_its_signer`). An add, remove or invite rests on a node: its signer's device, the
+    length it first signed at under its account's standing, and the node under that; a join rests on
+    its invite's, the root on none. A node is dead when its device is dismissed, by a `Remove` or a
+    `Reset` that kept another, between that length and its account's place, or the node under it is
+    (`Path.dead`). An account's last word sets it, or dropped on a dead node, so no device signs a
+    cleanup (`member_rests`; `lean/Embedded/RoomNode.lean`, `each_now`, `reuse_same`). No judgement
+    reads under its signer's node (`judge_within`): a node's mark, sound as of a length or fallen at
+    one, a claim to its log settles and an entry leaves sound; a kill unsettles every older mark,
+    and a call carries its claims, parent first (`claim`, `each_settles`). An account whose place is
     short of its newest dismissal owes each audience an `Anchor` naming its log past that, its own
-    bare one or another member's, and where keyed a `Key` (Generation; `any_entry_pays`). A device
-    holding a dropped account's row, not pending delete, asks the directory for that user and owes
-    it the `Add` any row is owed, under that `Add`'s bar (Added, Unverified; `door_opens`,
-    `named_opens_nothing`, `added_once`); a `Remove` makes it gone (`chosen_stays`). A device signs
-    only what its fold admits, a run ending at the first refused, at an `Anchor` that kills and at
-    its own account's `Remove` (`exploreRuns`).
+    or another's, and where keyed a `Key` (Generation; `any_entry_pays`). A device holding a dropped
+    account's row, not pending delete, asks the directory for that user, owing it any row's `Add`
+    (Added, Unverified; `door_opens`, `named_opens_nothing`, `added_once`); a `Remove` makes it gone
+    (`chosen_stays`). A device signs only what its fold admits, a run ending at the first refused,
+    at an `Anchor` that kills and at its own account's `Remove` (`exploreRuns`).
   from: [Keyring, Generation, principles.Reach, principles.Deterministic]
 
 Recipient:
@@ -430,23 +430,23 @@ Succeeded:
     holds with the digest of its entry there as tip, one succession past the old root's own, and the
     generations the old root's `Succeeds` states plus those its log holds through that length, as a
     device holding that log checks them, admits before a successor's first `Key` only `Add`s of
-    accounts it has no word of, each of one that stood at that length, and lands that `Key` only
-    where every account the last words to that length admit is claimed once, each claim checked
-    alone: carried (the creator, or added), left (a device of it signed the old log at or past the
-    length) or fell (its path dead there) (`lean/Embedded/RoomStanding.lean`, `Heal.ordered`,
-    `carried_stood`, `none_omitted`, `heal_reads_the_prefix`), each such `Add` ending earlier
-    stagings; a device holding the old log adopts it only when its `Succeeds` names that log at a
-    length this device verified it to or past, with the tip it verified there, states the
-    successions and the generations that log's own and its generations through that length give, its
-    creator is a member there whom this device trusts (Trusted), and the accounts its entries before
-    its first `Key` add are those that stood there, its creator aside, but those a device of which
-    signed an entry this device holds past that length or held apart there
-    (`lean/Embedded/Reappend.lean`, `omitted_refused`), the log at that length read back from the
-    entries this device verified past it; a successor without that entry is never adopted. A device
-    that verified the old log past the stated length re-appends what it holds there on the successor
-    it adopted (Reappended), A device that first meets the row at a successor, holding no log of a
-    root before it (a member added past the split, a new device), reads the successions and the
-    ordinal of its first generation from its `Succeeds`, which the device that witnessed the
+    accounts it has no word of that stood at that length, and lands that `Key` only where every
+    account the last words to that length admit is claimed once, each claim checked alone: carried
+    (the creator, or added), left (a device of it signed the old log at or past the length) or fell
+    (its node's mark fallen at or before that length) (`lean/Embedded/RoomStanding.lean`,
+    `Heal.ordered`, `carried_stood`, `none_omitted`, `heal_reads_the_prefix`;
+    `lean/Embedded/RoomNode.lean`, `prefix_answer`), each such `Add` ending earlier stagings; a
+    device holding the old log adopts it only when its `Succeeds` names that log at a length this
+    device verified it to or past, with the tip it verified there, states the successions and the
+    generations that log's own and its generations through that length give, its creator is a member
+    there whom this device trusts (Trusted), and the accounts its entries before its first `Key` add
+    are those that stood there, its creator aside, but those a device of which signed an entry this
+    device holds past that length or held apart there (`lean/Embedded/Reappend.lean`,
+    `omitted_refused`), the log at that length read back from the entries this device verified past
+    it. A device that verified the old log past the stated length re-appends what it holds there on
+    the successor it adopted (Reappended), A device that first meets the row at a successor, holding
+    no log of a root before it (a member added past the split, a new device), reads the successions
+    and the ordinal of its first generation from its `Succeeds`, which the device that witnessed the
     succession verified alike, so both state one era (sync/peers.yaml, Eras) and seal under one
     ordinal. Values sealed under the old log keep opening from its generations, whose ordinals the
     successor's follow, and new ones seal under the successor's newest; until one is adopted, a seal
