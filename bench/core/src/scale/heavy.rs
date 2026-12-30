@@ -453,6 +453,12 @@ impl Socket {
         self.exchange(r#"{"elapse":true}"#).map(drop)
     }
 
+    /// As [`Self::elapse`], by `ms` milliseconds.
+    pub(super) fn elapse_by(&mut self, ms: u32) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "elapse": ms }).to_string())
+            .map(drop)
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         self.answering(driven, &|_| false)

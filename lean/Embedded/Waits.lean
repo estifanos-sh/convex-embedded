@@ -59,13 +59,16 @@ structure Shape where
   leaves : Bool
   waitsOut : Bool
   served : Bool
+  known : Bool
+
   deriving DecidableEq, Repr
 
-def before1 : Shape := ⟨true, false, false, false, false, false⟩
-def before2 : Shape := ⟨true, true, false, false, false, false⟩
-def main : Shape := ⟨true, true, true, false, false, false⟩
-def landed : Shape := ⟨false, true, true, true, true, false⟩
-def bound : Shape := ⟨false, true, true, true, true, true⟩
+def before1 : Shape := ⟨true, false, false, false, false, false, false⟩
+def before2 : Shape := ⟨true, true, false, false, false, false, false⟩
+def main : Shape := ⟨true, true, true, false, false, false, false⟩
+def built : Shape := ⟨true, true, true, true, false, false, false⟩
+def landed : Shape := ⟨false, true, true, true, true, false, true⟩
+def bound : Shape := ⟨false, true, true, true, true, true, true⟩
 
 inductive Event
   | taken (k : Kind)
@@ -207,7 +210,10 @@ def react (sh : Shape) (st : State) (c : Call) : Event → State × Out
           else match c.subject with
             | some x =>
                 if x = s then ({ st with call := some { c with stage := .goes } }, {})
-                else tell st .left
+                else if sh.known then tell st .indeterminate
+
+                else if c.kind = .replicated then tell st .left
+                else ({ st with call := some { c with stage := .goes } }, {})
             | none => ({ st with call := some { c with stage := .goes } }, {})
   | .named t =>
       match c.stage with
@@ -309,7 +315,7 @@ theorem step_stands (sh : Shape) (st : State) (e : Event) :
   rcases step_env sh st e with h | ⟨s, _, h⟩ <;> rw [h]
 
 theorem stands_step (sh : Shape) (st : State) (e : Event) (hrow : sh.row = false)
-    (h : Stands st) : Stands (step sh st e).1 := by
+    (hknown : sh.known = true) (h : Stands st) : Stands (step sh st e).1 := by
   intro c' hc' s hs hstage
   rw [step_stands]
   obtain ⟨env, call, row, pushed⟩ := st
@@ -320,15 +326,15 @@ theorem stands_step (sh : Shape) (st : State) (e : Event) (hrow : sh.row = false
       obtain ⟨kind, subject, stage⟩ := c
       have h0 := h _ rfl
       simp at h0
-      cases e <;> simp [step, envAfter, hrow, react] at hc' ⊢ <;>
+      cases e <;> simp [step, envAfter, hrow, hknown, react] at hc' ⊢ <;>
         (try (rcases stage with u | _ | n <;> try cases u)) <;>
-        (try simp [judge, waitOn, tell, serve, hand, lane, bind, hrow] at hc') <;> close hc'
+        (try simp [judge, waitOn, tell, serve, hand, lane, bind, hrow, hknown] at hc') <;> close hc'
 
-theorem run_stands (sh : Shape) (hrow : sh.row = false) (es : List Event) :
-    ∀ st, Stands st → Stands (run sh st es).1 := by
+theorem run_stands (sh : Shape) (hrow : sh.row = false) (hknown : sh.known = true)
+    (es : List Event) : ∀ st, Stands st → Stands (run sh st es).1 := by
   induction es with
   | nil => intro st h; exact h
-  | cons e es ih => intro st h; exact ih _ (stands_step sh st e hrow h)
+  | cons e es ih => intro st h; exact ih _ (stands_step sh st e hrow hknown h)
 
 theorem subject_kept (sh : Shape) (st : State) (e : Event) (hrow : sh.row = false) (c c' : Call)
     (s : Sub) (hc : st.call = some c) (hs : c.subject = some s)
@@ -615,6 +621,17 @@ def hostedSwitch : List Event := [.taken .hosted, .turn true true, .named 2, .st
 example : sents main { env := env0 } hostedSwitch = [(2, 5)] := by decide
 example : sents landed { env := env0 } hostedSwitch = [] ∧
     tolds landed { env := env0 } hostedSwitch = [.left] := by decide
+
+def sentSwitch : List Event :=
+  [.taken .hosted, .turn true true, .reached 1, .named 2, .stood 2, .reached 5]
+
+example : sents main { env := env0 } sentSwitch = [(1, 1), (2, 5)] ∧
+    sents built { env := env0 } sentSwitch = [(1, 1), (2, 5)] := by decide
+example : sents landed { env := env0 } sentSwitch = [(1, 1)] ∧
+    tolds landed { env := env0 } sentSwitch = [.indeterminate] := by decide
+
+example : tolds built { env := env0 } hostedSwitch = [.left] ∧ sents built { env := env0 } hostedSwitch = [] ∧
+    tolds built { env := env0 } [.taken .action, .turn true true] = [.offline] := by decide
 
 def act : List Event := [.taken .action, .turn true true, .reached 3, .dropped, .reached 4]
 

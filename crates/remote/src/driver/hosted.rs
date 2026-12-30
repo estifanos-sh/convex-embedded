@@ -266,8 +266,18 @@ impl Hosted {
                 answer: Ok(Answered::Mutation(ActionEnd::Answered(result))),
             });
         }
+        self.returned(session);
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) fn returned(&mut self, session: &mut Session) {
         for (request, call) in session.ops.hosted_mutations() {
             let sent = session.base.handed(request);
+            session.base.forget(request);
+            session.untaken.remove(&request);
+            if let Some(Forward::Sent) = self.forwards.get(&call) {
+                self.forwards.remove(&call);
+            }
             session.out.push(Output::Answered {
                 call,
                 answer: Ok(Answered::Unanswered { request, sent }),

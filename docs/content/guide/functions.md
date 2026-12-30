@@ -199,11 +199,12 @@ once and writes nothing. A local function is bound by no Convex transaction limi
 
 A plain Convex function runs on the deployment, as Convex's client runs it, over the one
 replication socket. A hosted query loads (`undefined`) until the deployment answers. A hosted
-mutation waits in memory for the session and is sent once under one request id; it is not kept
-across a reload, and a close that takes it after a socket did answers
-`EMBEDDED_HOSTED_INDETERMINATE`. A hosted action goes once and is refused `EMBEDDED_OFFLINE` when
-the deployment cannot be reached; it is never queued. A client with no `url` refuses all three
-`EMBEDDED_OFFLINE`.
+mutation or action waits in memory for a socket signed in as the account it was made as, and is
+not kept across a reload. A mutation is sent under one request id, again on each new socket of
+that account until answered; an action goes once. If the socket is next signed in as another
+account, a call never sent is refused `EMBEDDED_RUNTIME` and one already sent
+`EMBEDDED_HOSTED_INDETERMINATE`, as a close that takes it after a socket did does. A client with
+no `url` refuses all three `EMBEDDED_OFFLINE`.
 
 ## Device-only functions
 

@@ -264,6 +264,16 @@ export const queried = queryGeneric({
   },
 });
 
+/** Whom the deployment runs a call, and a watch, of the `switching` gate as. */
+export const who = mutationGeneric({
+  args: {},
+  handler: async (ctx) => (await ctx.auth.getUserIdentity())?.tokenIdentifier ?? "nobody",
+});
+export const seen = queryGeneric({
+  args: {},
+  handler: async (ctx) => (await ctx.auth.getUserIdentity())?.subject ?? "nobody",
+});
+
 /** A plain Convex mutation that throws `data`: the `mismatched` row's. */
 export const mutated = mutationGeneric({
   args: { data: v.any() },

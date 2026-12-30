@@ -100,10 +100,10 @@ Mutated:
 Acted:
   rule: >-
     An action runs on the device when it is a local action, online or offline, and otherwise on the
-    deployment, sent once on the core's replication session as Convex's client sends it and never
-    queued; with no deployment, or none reachable, it is `EMBEDDED_OFFLINE`. An action is no
+    deployment, waiting in memory and sent once on the core's replication session as Convex's
+    client sends it, never stored; with no deployment it is `EMBEDDED_OFFLINE`. An action is no
     transaction, so no new owner of the store replays it.
-  from: [sync/hosted.Action, runtime/tabs.Judge]
+  from: [patterns.Waits, runtime/tabs.Judge]
 
 Watched:
   rule: >-

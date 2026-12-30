@@ -749,10 +749,12 @@ impl Open {
             refused,
             exit,
             unsent,
+            actions,
             logs,
             answers,
         } = report;
-        self.fence_left(turn, unsent);
+        self.hosted.returned(actions);
+        self.hosted.unsent(unsent);
         self.print(turn, logs);
         for (mutation, client, answer) in answers {
             self.receipts(turn, Receipt::answer(client, mutation, answer));
@@ -809,6 +811,10 @@ impl Open {
             if tick.reconnected {
                 replication.owed = true;
             }
+            // docs/spec/patterns.yaml, Subject
+            if tick.told {
+                self.hosted.told();
+            }
             if settled {
                 self.hosted.uploaded();
             }
@@ -842,7 +848,7 @@ impl Open {
         }
         self.entered(turn, before);
         if exit.is_some() {
-            self.hosted.ended();
+            self.hosted.stir();
         }
         if let Some(Err(exit)) = exit {
             let failure = exited(&exit);
@@ -1126,19 +1132,21 @@ impl Open {
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None), false),
         };
         // docs/spec/patterns.yaml, Readable
+        let (mutations, held) = self.hosted.waiting();
         let inflight = queued
             .count
             .saturating_add(session)
-            .saturating_add(self.hosted.waiting());
+            .saturating_add(mutations);
+        let actions = actions.saturating_add(held);
         #[expect(
             clippy::cast_precision_loss,
             reason = "a wall time in milliseconds is exact in an f64 until the year 287396"
         )]
         let since = queued.since.map(|at| at as f64);
-        let oldest = match (oldest, since) {
-            (Some(sent), Some(queued)) => Some(sent.min(queued)),
-            (sent, queued) => sent.or(queued),
-        };
+        let oldest = [oldest, since, self.hosted.oldest()]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
         let online = self.client.operations().online();
         let retries = self.client.operations().retries();
         let (reopen, closed) = self.shut(turn.life);

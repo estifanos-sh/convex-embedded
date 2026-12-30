@@ -130,3 +130,4 @@ import Embedded.Unsettled
 import Embedded.Unsent
 import Embedded.Front
 import Embedded.Waits
+import Embedded.Subject

@@ -21,9 +21,9 @@ Unwritten:
 Indeterminate:
   rule: >-
     `EMBEDDED_HOSTED_INDETERMINATE` is a hosted mutation or action a socket took that had no
-    definitive result before the client closed: it may have committed, and no session is left to
-    resend it.
-  from: [Session, principles.Typed]
+    definitive result before the client closed or before its socket was told another account: it
+    may have committed, and it is never sent again.
+  from: [Session, patterns.Subject, principles.Typed]
 
 Wait:
   rule: >-
@@ -56,13 +56,6 @@ Resolved:
       mutations/settlement.Answered,
       queries/watches.Mismatch,
     ]
-
-Action:
-  rule: >-
-    An action goes once on the socket, now or on the connection opening, never resent; with no
-    deployment configured or reachable it is refused `EMBEDDED_OFFLINE`, never queued, as a hosted
-    query or mutation is with no deployment configured.
-  from: [principles.Convex, principles.Typed]
 
 Unnamed:
   rule: >-

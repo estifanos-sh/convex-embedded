@@ -10,7 +10,7 @@ use crate::{
     ConvexArgs, RemoteError, RemoteExit, RemoteMutationCause, RemoteResult, RemoteTick,
     config::RemoteConfig,
     store::Store,
-    sync::{FunctionResult, SessionRequestSeqNumber, SyncClient, UdfPath},
+    sync::{AuthenticationToken, FunctionResult, SessionRequestSeqNumber, SyncClient, UdfPath},
     upload::{RemoteUploadReply, RemoteUploadRequest},
 };
 
@@ -48,7 +48,7 @@ pub use keyrings::{
     KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringCursor, KeyringRead,
     KeyringReads, KeyringRefusal, KeyringSource, KeyringWrite, Ridden,
 };
-use link::{Down, Link, Received, Session};
+use link::{Link, Received, Session};
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use pulls::Pulls;
@@ -397,6 +397,8 @@ pub struct Driver {
     /// docs/spec/sync/remote.yaml, Retried
     attach: Retry,
     identity: Identity,
+    /// docs/spec/patterns.yaml, Subject
+    spoke: Option<AuthenticationToken>,
     /// docs/spec/sync/remote.yaml, Identified
     reader: u64,
     reset: Reset,
@@ -429,6 +431,7 @@ impl Driver {
             pulls: Pulls::default(),
             attach: Retry::Clear,
             identity: Identity::open(mismatched),
+            spoke: None,
             reader,
             reset: Reset::Clear,
             run: Run::Live,
@@ -803,6 +806,16 @@ impl Driver {
     pub fn inflight(&self) -> (usize, usize, Option<f64>) {
         let base = &self.session.base;
         (base.inflight(), base.actions(), base.oldest())
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    #[must_use]
+    pub const fn speaks(&self) -> Option<&AuthenticationToken> {
+        if self.session.open() {
+            self.session.base.speaks()
+        } else {
+            None
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Ended
@@ -1259,25 +1272,15 @@ impl Driver {
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Called
-    fn unreachable(&mut self) {
-        if !matches!(
-            self.session.link,
-            Link::Down {
-                why: Down::Failed(_) | Down::Unreachable,
-                ..
-            }
-        ) {
+    /// docs/spec/patterns.yaml, Subject; docs/spec/sync/remote.yaml, Called
+    fn give_back(&mut self) {
+        if self.session.open() {
             return;
         }
-        let reason = self.session.last_close_reason.clone();
-        let offline = || {
-            RemoteError::Offline(format!(
-                "The deployment is not reachable, so the action cannot run: {reason}"
-            ))
-        };
-        let ends = self.abandon_actions(&offline);
+        self.hosted.lost(&mut self.session);
+        let ends = self.abandon_actions(&|| RemoteError::Closed);
         self.session.out.extend(ends);
+        self.hosted.returned(&mut self.session);
     }
 
     /// docs/spec/sync/remote.yaml, Called
@@ -1307,7 +1310,6 @@ impl Driver {
         if result.is_ok() {
             self.session.follow(true)?;
         }
-        self.hosted.lost(&mut self.session);
         self.pushes.reopened(&mut self.session);
         match self.session.connected(socket, result)? {
             Some(true) => self.reconnected(offline, tick),
@@ -1659,7 +1661,7 @@ impl Driver {
             self.pushes.hidden.clear();
             self.session.need()?;
         }
-        self.unreachable();
+        self.give_back();
         if clear {
             self.unhanded(tick)?;
             self.settle_and_dispatch(tick)?;
@@ -1677,6 +1679,11 @@ impl Driver {
             self.carries.turn(&mut self.session)?;
         }
         tick.sent += self.session.flush()?;
+        // docs/spec/patterns.yaml, Subject
+        if self.speaks() != self.spoke.as_ref() {
+            self.spoke = self.speaks().cloned();
+            tick.told = true;
+        }
         Ok(())
     }
 

@@ -41,11 +41,11 @@ Placed:
     socket. A replicated or device-only mutation answers once its rows are committed to the store's
     file, durable once a later `flush` or `close` returns, and the deployment runs a replicated one
     again as it syncs; a plain Convex mutation waits in memory for the deployment's answer and is
-    not kept across a restart; a Convex action runs once on the deployment, never queued, and fails
-    `EMBEDDED_OFFLINE` when the deployment cannot be reached. A client whose deployment URL is empty
+    not kept across a restart; a Convex action waits in memory for the deployment's socket, runs once
+    there and is not kept across a restart. A client whose deployment URL is empty
     is a device with no deployment: it runs only device-only functions, and every other call fails
     `EMBEDDED_OFFLINE`.
-  from: [Shape, sync/hosted.Session, sync/hosted.Action, principles.NoLoss]
+  from: [Shape, sync/hosted.Session, patterns.Waits, principles.NoLoss]
 
 First:
   rule: >-

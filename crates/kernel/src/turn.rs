@@ -181,7 +181,10 @@ impl Open {
             tally: &self.tally,
         };
         let judged = judge(&mut self.identity, &mut stage);
-        self.identity.waits(&mut stage);
+        // docs/spec/patterns.yaml, Subject
+        if self.identity.waits(&mut stage) {
+            self.hosted.told();
+        }
         judged
     }
 

@@ -10,7 +10,6 @@ use crate::failed;
 use crate::identity::Subject;
 use crate::open::Open;
 use crate::quoted::Told;
-use crate::reconcile::Reopen;
 use crate::turn::Turn;
 
 impl Open {
@@ -144,24 +143,9 @@ impl Open {
     /// docs/spec/runtime/kernel.yaml, Lent
     pub(crate) fn entered(&mut self, turn: &mut Turn<'_>, before: u32) {
         let entered = self.calls.moves() != before;
-        if self.carry.reopen == Reopen::Held {
-            let stood = self
-                .identity
-                .holder()
-                .is_some_and(|(provider, _)| self.identity.stood(provider));
-            if entered || stood {
-                self.carry.reopen = Reopen::Judged;
-            }
-            if stood && !entered {
-                self.fence_left(turn, Vec::new());
-            }
-        }
         if entered {
             self.files.urls.keep(Some(self.calls.partition()));
-        }
-        if entered {
             self.regate(turn, None);
-            self.fence_left(turn, Vec::new());
             self.drop_stages(turn);
             self.carry(turn);
         }

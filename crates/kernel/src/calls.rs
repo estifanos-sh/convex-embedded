@@ -33,7 +33,7 @@ pub(crate) struct Tenure {
 }
 
 impl Tenure {
-    fn subject(&self) -> Option<Subject> {
+    pub(crate) fn subject(&self) -> Option<Subject> {
         Subject::decode(self.identity.as_ref()?)
     }
 

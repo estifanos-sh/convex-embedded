@@ -2,18 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use binding::{CoreAnswer, Failure};
+use binding::{CoreAnswer, Failure, Stand};
 use remote::RemoteError;
 use storage::StorageError;
 
 use super::{
-    Anchored, Args, Asked, Deployed, Hosted, Mapped, Parked, Plain, ended, map, unanswered,
+    Anchored, Args, Asked, Deployed, Hosted, Maker, Mapped, Parked, Plain, ended, map, unanswered,
     undeployed, unmapped, unreachable,
 };
 use crate::calls::{CallId, Origin};
 use crate::client::{ClientState, Looked};
 use crate::open::Open;
-use crate::reconcile::Reopen;
 use crate::turn::Turn;
 
 impl Open {
@@ -42,20 +41,46 @@ impl Open {
             return;
         }
         let open = turn.life.is_open();
-        let deployed = self.deployed(turn);
+        let deployed = self.deployed();
         if stirred {
+            let speaks = self.speaks();
+            let speaks = speaks.as_ref();
+            self.fence_left(turn, speaks);
             self.send_lookups();
-            self.send_actions(turn, open, deployed);
+            self.send_actions(turn, open, deployed, speaks);
             self.send_deferred(turn, open, deployed);
-            self.send_mutations(turn, open, deployed);
+            self.send_mutations(turn, open, deployed, speaks);
         }
         self.send_queries(turn, open, deployed);
     }
 
+    /// docs/spec/patterns.yaml, Subject
+    fn speaks(&self) -> Option<Maker> {
+        match &self.client {
+            ClientState::Active(client) => client.speaks(),
+            ClientState::Idle(_) => None,
+        }
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) fn maker(&mut self, stand: &Stand) -> Maker {
+        let holder = match stand {
+            Stand::Any => self.identity.holder(),
+            Stand::Provider { .. } | Stand::Partition { .. } => None,
+        };
+        let Some(source) = holder else {
+            return Maker::As(self.calls.standing().subject());
+        };
+        let mut maker = Maker::Under(source);
+        maker.hand(&self.identity, None);
+        maker
+    }
+
     /// docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn send_lookups(&mut self) {
+        let speaks = self.speaks();
         if let ClientState::Active(client) = &mut self.client
-            && client.running()
+            && speaks == Some(Maker::As(self.calls.standing().subject()))
         {
             for rows in self.calls.unasked() {
                 client.lookup(rows);
@@ -121,17 +146,23 @@ impl Open {
     pub(crate) fn refuse_hosted(&mut self, turn: &mut Turn<'_>) {
         let placing = std::mem::take(&mut self.hosted.placing).into_iter();
         let unplaced = placing.filter_map(|(_, placing)| match placing {
-            Anchored::Deferred(asked) => Some(asked),
+            Anchored::Deferred(asked) => Some(*asked),
             Anchored::Sent { .. } => None,
         });
         self.hosted.mutations.extend(unplaced);
-        self.send_actions(turn, false, Deployed::None);
+        self.send_actions(turn, false, Deployed::None, None);
         self.send_deferred(turn, false, Deployed::None);
-        self.send_mutations(turn, false, Deployed::None);
+        self.send_mutations(turn, false, Deployed::None, None);
     }
 
     /// docs/spec/sync/hosted.yaml, Ids
-    fn send_actions(&mut self, turn: &mut Turn<'_>, open: bool, deployed: Deployed) {
+    fn send_actions(
+        &mut self,
+        turn: &mut Turn<'_>,
+        open: bool,
+        deployed: Deployed,
+        speaks: Option<&Maker>,
+    ) {
         if !open || matches!(deployed, Deployed::None | Deployed::Refused) {
             for parked in self.hosted.awaiting.drain() {
                 match parked {
@@ -170,22 +201,12 @@ impl Open {
             let Some(asked) = self.map_args(turn, asked, mapped, Parked::Action) else {
                 continue;
             };
-            let (Args::Given(args) | Args::Mapped(args)) = asked.args;
             match (&mut self.client, deployed) {
                 (_, Deployed::None) => self.settle(turn, asked.call, undeployed()),
-                (ClientState::Active(client), _) if client.running() => {
-                    client.action(asked.call, asked.path, args, asked.provider);
-                }
+                (ClientState::Active(client), _) if asked.goes(speaks) => client.action(asked),
                 (_, Deployed::Reachable) => {
-                    self.hosted.sessions.insert(
-                        asked.call,
-                        Asked {
-                            args: Args::Mapped(args),
-                            ..asked
-                        },
-                    );
+                    self.hosted.sessions.insert(asked.call, asked);
                 }
-                (_, Deployed::Unreachable) => self.settle(turn, asked.call, unreachable()),
                 (_, Deployed::Refused) => {
                     let refusal = self.refusal();
                     self.settle(turn, asked.call, refusal);
@@ -294,7 +315,7 @@ impl Open {
         for ((_, placing), barrier) in std::mem::take(&mut hosted.placing).into_iter().zip(placed) {
             barriers.push((placing.call(), barrier, placing.origin()));
             if let Anchored::Deferred(asked) = placing {
-                deferred.push((asked, barrier));
+                deferred.push((*asked, barrier));
             }
         }
         hosted.barriers.place(barriers.into_iter());
@@ -346,21 +367,20 @@ impl Open {
         self.place();
     }
 
-    /// docs/spec/patterns.yaml, Subject; docs/spec/sync/reset.md, Carried
-    pub(crate) fn fence_left(&mut self, turn: &mut Turn<'_>, unsent: Vec<Asked>) {
-        self.hosted.unsent(unsent);
-        if self.carry.reopen == Reopen::Held {
-            return;
-        }
-        let left: Vec<CallId> = self
+    /// docs/spec/patterns.yaml, Subject
+    fn fence_left(&mut self, turn: &mut Turn<'_>, speaks: Option<&Maker>) {
+        let (sent, never): (Vec<_>, Vec<_>) = self
             .hosted
-            .leave(self.calls.partition())
+            .leave(&self.identity, speaks)
             .into_iter()
-            .inspect(|call| {
+            .inspect(|(call, _)| {
                 turn.out.unforward(*call);
             })
-            .collect();
-        self.refuse_unsent(turn, &left, &CoreAnswer::Left);
+            .partition(|(_, sent)| *sent);
+        let calls =
+            |left: Vec<(CallId, bool)>| left.into_iter().map(|(call, _)| call).collect::<Vec<_>>();
+        self.refuse_unsent(turn, &calls(sent), &crate::hosted::indeterminate());
+        self.refuse_unsent(turn, &calls(never), &CoreAnswer::Left);
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
@@ -426,14 +446,20 @@ impl Open {
             Deployed::None if turn.out.lays(call) => return false,
             Deployed::None => undeployed(),
             Deployed::Refused => self.refusal(),
-            Deployed::Reachable | Deployed::Unreachable => return false,
+            Deployed::Reachable => return false,
         };
         self.settle(turn, call, answer);
         true
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    fn send_mutations(&mut self, turn: &mut Turn<'_>, open: bool, deployed: Deployed) {
+    fn send_mutations(
+        &mut self,
+        turn: &mut Turn<'_>,
+        open: bool,
+        deployed: Deployed,
+        speaks: Option<&Maker>,
+    ) {
         let mut unsent = std::mem::take(&mut self.hosted.mutations).into_iter();
         while let Some(asked) = unsent.next() {
             #[cfg(feature = "counters")]
@@ -441,10 +467,8 @@ impl Open {
             if self.unsent(turn, open, deployed, &asked) {
                 continue;
             }
-            let running = matches!(&self.client, ClientState::Active(client) if client.running());
-            if !running {
-                self.hosted.mutations.push(asked);
-                continue;
+            if !asked.goes(speaks) {
+                return self.hosted.hold(asked, unsent);
             }
             // docs/spec/mutations/online.yaml, Barrier
             let asked = match self.plain(turn, &asked) {
@@ -618,18 +642,13 @@ impl Open {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    fn deployed(&mut self, turn: &mut Turn<'_>) -> Deployed {
+    fn deployed(&self) -> Deployed {
         if !self.configured() {
             return Deployed::None;
         }
         if self.terminal().is_some() {
             return Deployed::Refused;
         }
-        let running = matches!(&self.client, ClientState::Active(client) if !client.ended());
-        if running || self.startable(turn) {
-            Deployed::Reachable
-        } else {
-            Deployed::Unreachable
-        }
+        Deployed::Reachable
     }
 }

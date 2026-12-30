@@ -743,7 +743,7 @@ impl Driver {
     pub(super) fn refreshed(&mut self) -> RemoteResult<()> {
         self.pause();
         // docs/spec/sync/link.yaml, Requests
-        self.unreachable();
+        self.give_back();
         self.session.reopen()?;
         self.identify()
     }

@@ -187,14 +187,6 @@ enum Withheld {
     Passed,
 }
 
-/// docs/spec/sync/auth/switch.yaml, Paused
-#[derive(Default)]
-enum Told {
-    #[default]
-    Current,
-    Owed(BTreeSet<SessionRequestSeqNumber>),
-}
-
 /// docs/spec/sync/push.yaml, Resent
 #[derive(Default)]
 struct Alone {
@@ -232,7 +224,8 @@ pub struct SyncClient {
     /// docs/spec/sync/remote.yaml, Clocked
     older: BTreeSet<Owed>,
     withheld: BTreeMap<SessionRequestSeqNumber, Withheld>,
-    told: Told,
+    /// docs/spec/patterns.yaml, Subject
+    told: Option<AuthenticationToken>,
     alone: Option<Alone>,
     /// docs/spec/sync/reset.md, Refused
     refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
@@ -248,7 +241,20 @@ pub struct SyncClient {
 impl SyncClient {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            told: Some(AuthenticationToken::None),
+            ..Self::default()
+        }
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    #[must_use]
+    pub const fn speaks(&self) -> Option<&AuthenticationToken> {
+        if self.alone.is_some() {
+            None
+        } else {
+            self.told.as_ref()
+        }
     }
 
     pub(crate) fn serialize(args: ::value::Object) -> SerializedArgs {
@@ -497,19 +503,11 @@ impl SyncClient {
         }
     }
 
-    /// docs/spec/sync/auth/switch.yaml, Paused
     fn send(&mut self, request: SessionRequestSeqNumber) {
-        match &mut self.told {
-            Told::Owed(held) => {
-                held.insert(request);
-            }
-            Told::Current => {
-                if let Some(mutation) = self.mutations.get(&request) {
-                    self.outgoing.push_back(mutation.mutation(request));
-                } else if let Some(action) = self.actions.get(&request) {
-                    self.outgoing.push_back(action.action(request));
-                }
-            }
+        if let Some(mutation) = self.mutations.get(&request) {
+            self.outgoing.push_back(mutation.mutation(request));
+        } else if let Some(action) = self.actions.get(&request) {
+            self.outgoing.push_back(action.action(request));
         }
     }
 
@@ -569,22 +567,11 @@ impl SyncClient {
 
     /// docs/spec/sync/auth/switch.yaml, Paused
     pub fn pause(&mut self) {
-        if let Told::Current = self.told {
-            let mut held = BTreeSet::new();
-            self.outgoing.retain(|message| match message {
-                ClientMessage::Mutation { request_id, .. }
-                | ClientMessage::Action { request_id, .. } => {
-                    if !self.withheld.contains_key(request_id) {
-                        held.insert(*request_id);
-                    }
-                    false
-                }
-                ClientMessage::Connect { .. }
-                | ClientMessage::ModifyQuerySet { .. }
-                | ClientMessage::Authenticate { .. } => true,
-            });
-            self.told = Told::Owed(held);
-        }
+        self.told = None;
+        self.outgoing.retain(|message| {
+            !matches!(message, ClientMessage::Mutation { request_id, .. }
+                if self.withheld.contains_key(request_id))
+        });
     }
 
     /// docs/spec/sync/push.yaml, Resent
@@ -621,7 +608,6 @@ impl SyncClient {
         };
         if let Some(token) = token {
             self.identify(token);
-            self.told = Told::Current;
         }
         self.reestablish(request);
     }
@@ -649,13 +635,12 @@ impl SyncClient {
             .extend(self.queries.keys().map(|id| Owed::Query(*id)));
         let held =
             |id: &SessionRequestSeqNumber| carried == Some(*id) || self.withheld.contains_key(id);
-        let mutations = self.mutations.keys().filter(|id| !held(id));
-        let actions = self
-            .actions
-            .iter()
-            .filter(|(id, action)| action.sent == Sent::Never && !held(id))
-            .map(|(id, _)| id);
-        let replayed: BTreeSet<_> = mutations.chain(actions).copied().collect();
+        let replayed: BTreeSet<_> = self
+            .mutations
+            .keys()
+            .filter(|id| !held(id))
+            .copied()
+            .collect();
         self.older
             .extend(replayed.iter().map(|id| Owed::Request(*id)));
         for request in replayed {
@@ -676,7 +661,7 @@ impl SyncClient {
         self.authenticated = false;
         self.version = StateVersion::default();
         if token.is_some() {
-            self.told = Told::Current;
+            self.told.clone_from(&token);
         }
         if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
             self.identify(token);
@@ -709,17 +694,13 @@ impl SyncClient {
     }
 
     pub fn authenticate(&mut self, token: AuthenticationToken) {
+        self.told = Some(token.clone());
         // docs/spec/sync/push.yaml, Resent
         if let Some(alone) = &mut self.alone {
             alone.token = Some(token);
             return;
         }
         self.identify(token);
-        if let Told::Owed(held) = std::mem::take(&mut self.told) {
-            for request in held {
-                self.send(request);
-            }
-        }
     }
 
     fn identify(&mut self, token: AuthenticationToken) {

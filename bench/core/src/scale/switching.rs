@@ -32,6 +32,8 @@ enum Read {
     User,
     /// Another account's token.
     Other,
+    /// A token with a minute to live.
+    Lapsed,
     Nobody,
     Failed,
 }
@@ -109,22 +111,39 @@ impl Device {
 
     /// Answers the deployment's socket and every token read until neither is asked more.
     fn read(&mut self, read: Read) -> Result<(), String> {
+        self.reading(read, &|_| false).map(drop)
+    }
+
+    /// Answers as [`Self::read`] does, but keeps back the answer to the first query set change
+    /// after each token and every frame behind it, so an identity read goes unanswered: the
+    /// frames kept.
+    fn holding(&mut self, read: Read) -> Result<Vec<CoreInput<'static>>, String> {
+        self.reading(read, &|asked| asked == "query")
+    }
+
+    fn reading(
+        &mut self,
+        read: Read,
+        late: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<CoreInput<'static>>, String> {
         let mut asked = Vec::new();
+        let mut kept = Vec::new();
         loop {
-            self.socket.answer(&mut self.driven)?;
+            kept.extend(self.socket.answering_late(&mut self.driven, late)?);
             let heard = std::mem::take(self.driven.heard.get_or_insert_default());
             asked.extend(heard.into_iter().filter_map(|effect| match effect {
                 CoreEffect::Auth { op, .. } => Some(op),
                 _ => None,
             }));
             let Some(op) = asked.pop() else {
-                return Ok(());
+                return Ok(kept);
             };
             self.driven.drive(vec![CoreInput::Token {
                 op,
                 token: match read {
                     Read::User => Some(super::paired::token("ada")),
                     Read::Other => Some(super::paired::token("bob")),
+                    Read::Lapsed => Some(super::paired::lapsing("ada")),
                     Read::Nobody | Read::Failed => None,
                 },
                 failure: matches!(read, Read::Failed).then(|| binding::HostFailure {
@@ -225,8 +244,8 @@ const CASES: &[(&str, Steps, &[&str])] = &[
         },
         &[TOLD, ECHO, OWNS],
     ),
-    // The kernel ends the session its provider failed, which answers an unsent action and keeps
-    // an unsent mutation for the next session.
+    // The kernel ends the session its provider failed, and keeps the action and the mutation it
+    // never handed for the next session.
     (
         "failed",
         |device| {
@@ -241,7 +260,7 @@ const CASES: &[(&str, Steps, &[&str])] = &[
             device.wake()?;
             device.read(Read::User)
         },
-        &[TOLD, OWNS],
+        &[TOLD, ECHO, OWNS],
     ),
 ];
 
@@ -563,29 +582,123 @@ fn mapping(device: &mut Device) -> Result<u32, String> {
     Ok(call)
 }
 
-/// A hosted call `ada` asks out of reach, the device then in reach again, signed in as `bob`
-/// where `switches`, and as `ada` once more after: whether the store moved, how often the request
-/// `frame` was sent as each, and what the caller heard by then.
+/// An action.
+fn acted(device: &mut Device) -> Result<u32, String> {
+    let call = device.driven.next_call();
+    let args = Value::Object(Object::from([("text", Value::String("x".into()))]));
+    let request = request(CallKind::Action, ACTION, &args);
+    device
+        .driven
+        .drive(vec![CoreInput::Call { call, request }])?;
+    Ok(call)
+}
+
+/// A replicated mutation the device's run refuses, which the deployment decides.
+fn forwarded(device: &mut Device) -> Result<u32, String> {
+    let args = Object::from([("run", Value::String("nowhere".into()))]);
+    let (call, input) = asked(device, "spreads:place", args);
+    device.driven.drive(vec![input])?;
+    Ok(call)
+}
+
+/// What a caller heard, a failure by its code.
+fn told(answer: Option<&CoreAnswer>) -> String {
+    match answer {
+        Some(CoreAnswer::Failed { failure }) => failure
+            .code
+            .clone()
+            .unwrap_or_else(|| failure.message.clone()),
+        Some(CoreAnswer::Threw { .. }) => "threw".to_owned(),
+        Some(CoreAnswer::Returned { value }) => Value::decode(value)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .filter(|value| value.contains("session-") || value == "nobody")
+            .unwrap_or_else(|| "value".to_owned()),
+        other => heard(other),
+    }
+}
+
+/// The mutation and action requests naming `frame` the core sent since the last count.
+fn sends(device: &mut Device, frame: &str) -> usize {
+    std::mem::take(device.socket.heard.get_or_insert_default())
+        .iter()
+        .filter(|text| {
+            serde_json::from_str::<serde_json::Value>(text).is_ok_and(|sent| {
+                matches!(sent["type"].as_str(), Some("Mutation" | "Action")) && text.contains(frame)
+            })
+        })
+        .count()
+}
+
+/// The last status the core reported since the last read: its mutations and actions in flight,
+/// and whether it names the oldest.
+fn inflight(device: &Device) -> Option<(u32, u32, bool)> {
+    device
+        .driven
+        .heard
+        .iter()
+        .flatten()
+        .rev()
+        .find_map(|effect| match effect {
+            CoreEffect::Status { status } => Some((
+                status.inflight_mutations,
+                status.inflight_actions,
+                status.time_of_oldest_inflight_request.is_some(),
+            )),
+            _ => None,
+        })
+}
+
+/// Where a call is as its account changes.
+#[derive(Clone, Copy)]
+enum Where {
+    /// Asked with the network off.
+    Out,
+    /// Asked in reach, on the socket and unanswered when the socket drops.
+    Socket,
+}
+
+#[derive(Debug, PartialEq)]
+struct Followed {
+    moved: bool,
+    /// The requests sent once in reach again, then as the first account again.
+    sent: [usize; 2],
+    heard: [String; 2],
+}
+
+/// A hosted call `ada` asks, the network then off and in reach again, signed in as `bob` where
+/// `switches`, and as `ada` once more after.
 fn follows(
     pack: &str,
     program: &str,
     dir: &Path,
     (ask, frame): (Ask, &str),
-    switches: bool,
-) -> Result<(bool, [usize; 2], [String; 2]), String> {
+    (at, switches): (Where, bool),
+) -> Result<Followed, String> {
     let mut device = signed(pack, program, dir)?;
     let stood = device.driven.core.store_partition();
-    device
-        .driven
-        .drive(vec![CoreInput::Network { online: false }])?;
-    device.read(Read::User)?;
+    let offline = || vec![CoreInput::Network { online: false }];
+    if let Where::Out = at {
+        device.driven.drive(offline())?;
+        device.read(Read::User)?;
+    }
+    sends(&mut device, frame);
     let call = ask(&mut device)?;
+    if let Where::Socket = at {
+        device
+            .socket
+            .answering(&mut device.driven, &|sent| sent.to_string().contains(frame))?;
+        let taken = sends(&mut device, frame);
+        if taken != 1 {
+            return Err(format!("the socket took {taken} requests"));
+        }
+        device.driven.drive(offline())?;
+    }
     device.read(Read::User)?;
     if let Some(answer) = device.driven.settled(call) {
         return Err(format!("answered out of reach: {answer:?}"));
     }
-    let sends = |device: &mut Device| device.sent().iter().filter(|sent| *sent == frame).count();
-    if sends(&mut device) > 0 {
+    if sends(&mut device, frame) > 0 {
         return Err("sent out of reach".to_owned());
     }
     let read = if switches { Read::Other } else { Read::User };
@@ -598,60 +711,423 @@ fn follows(
         .drive(vec![CoreInput::Network { online: true }])?;
     device.read(read)?;
     let moved = device.driven.core.store_partition() != stood;
-    let first = sends(&mut device);
-    let told = heard(device.driven.settled(call).as_ref());
+    let first = sends(&mut device, frame);
+    let heard = told(device.driven.settled(call).as_ref());
     device.auth(Sourced::Again)?;
     device.read(Read::User)?;
-    Ok((
+    Ok(Followed {
         moved,
-        [first, sends(&mut device)],
-        [told, heard(device.driven.settled(call).as_ref())],
-    ))
+        sent: [first, sends(&mut device, frame)],
+        heard: [heard, told(device.driven.settled(call).as_ref())],
+    })
 }
 
+/// The name, the call, where it is, what its caller hears at a switch and without one, and how
+/// often it is sent as the first account again: a forward's stored row sends it once more.
+type Case<'a> = (
+    &'a str,
+    &'a str,
+    (Ask, &'a str),
+    Where,
+    &'a str,
+    &'a str,
+    usize,
+);
+
 fn followed(pack: &str, program: &str, dir: &Path) -> bool {
-    let cases: [(&str, &str, (Ask, &str)); 2] = [
+    const INDETERMINATE: &str = "EMBEDDED_HOSTED_INDETERMINATE";
+    let out = Where::Out;
+    let socket = Where::Socket;
+    let cases: [Case<'_>; 6] = [
         (
             "switching: a hosted mutation behind an unpushed write leaves with its account",
-            "mutation",
-            (behind_write, OWNS),
+            "behind",
+            (behind_write, MUTATION),
+            out,
+            "Left",
+            "value",
+            0,
         ),
         (
             "switching: an action waiting on an id mapping leaves with its account",
+            "mapping",
+            (mapping, ACTION),
+            out,
+            "Left",
+            "value",
+            0,
+        ),
+        (
+            "switching: a hosted mutation asked out of reach leaves with its account",
+            "mutation",
+            (hosted, MUTATION),
+            out,
+            "Left",
+            "value",
+            0,
+        ),
+        (
+            "switching: an action asked out of reach goes once, or leaves with its account",
             "action",
-            (mapping, ECHO),
+            (acted, ACTION),
+            out,
+            "Left",
+            "value",
+            0,
+        ),
+        (
+            "switching: a hosted mutation a socket took is indeterminate once its account left",
+            "taken",
+            (hosted, MUTATION),
+            socket,
+            INDETERMINATE,
+            "value",
+            0,
+        ),
+        (
+            "switching: a forward a socket took is indeterminate once its account left",
+            "forward",
+            (forwarded, "spreads:place"),
+            socket,
+            INDETERMINATE,
+            "threw",
+            1,
         ),
     ];
-    let pass = cases.into_iter().fold(true, |pass, (name, at, ask)| {
-        let dir = dir.join(at);
-        let switched = follows(pack, program, &dir.join("switched"), ask, true);
-        let stayed = follows(pack, program, &dir.join("stayed"), ask, false);
-        let told = |first: &str| [first.to_owned(), "nothing".to_owned()];
-        gate(
-            name,
-            switched == Ok((true, [0, 0], told("Left")))
-                && stayed == Ok((false, [1, 0], told("value"))),
-            &format!(
-                "(the store moved, sends as the next account and as the first again, heard): \
-                 switched {switched:?}, stayed {stayed:?}"
-            )
-            .into(),
-        ) && pass
-    });
-    taken_once(pack, program, &dir.join("taken")) && pass
+    cases
+        .into_iter()
+        .fold(true, |pass, (name, at, ask, place, left, kept, again)| {
+            let dir = dir.join(at);
+            let switched = follows(pack, program, &dir.join("switched"), ask, (place, true));
+            let stayed = follows(pack, program, &dir.join("stayed"), ask, (place, false));
+            let expect = |moved: bool, sent: [usize; 2], heard: &str| Followed {
+                moved,
+                sent,
+                heard: [heard.to_owned(), "nothing".to_owned()],
+            };
+            let right = switched == Ok(expect(true, [0, again], left))
+                && stayed == Ok(expect(false, [1, 0], kept));
+            gate(
+                name,
+                right,
+                &format!("switched {switched:?}, stayed {stayed:?}").into(),
+            ) && pass
+        })
 }
 
-/// A hosted mutation with no write ahead of it goes to the driver, which sends it as the next
-/// account: one a socket took is not answered `Left`.
-fn taken_once(pack: &str, program: &str, dir: &Path) -> bool {
-    let found = follows(pack, program, dir, (hosted, OWNS), true);
-    gate(
-        "switching: a hosted mutation a socket took is not answered Left",
-        found
+/// A hosted mutation of no provider.
+fn anyone(device: &mut Device, name: &str) -> Result<u32, String> {
+    let args = if name == MUTATION {
+        Object::from([
+            ("run", Value::String("x".into())),
+            ("n", Value::Float64(1.0)),
+        ])
+    } else {
+        Object::default()
+    };
+    let call = device.driven.next_call();
+    let request = request(CallKind::Mutation, name, &Value::Object(args));
+    device
+        .driven
+        .drive(vec![CoreInput::Call { call, request }])?;
+    Ok(call)
+}
+
+const SEEN: u32 = 1;
+
+/// The answers published to the hosted watch since the last call of this.
+fn shows(device: &mut Device) -> Vec<String> {
+    std::mem::take(device.driven.published.get_or_insert_default())
+        .iter()
+        .filter(|publication| publication.subscribers.contains(&SEEN))
+        .map(|publication| told(publication.answer.as_ref()))
+        .collect()
+}
+
+fn watched(device: &mut Device) -> Result<(), String> {
+    let provider = device.provider;
+    device.driven.drive(vec![CoreInput::Watch {
+        watch: SEEN,
+        provider,
+        request: request(
+            CallKind::Query,
+            "raw:seen",
+            &Value::Object(Object::default()),
+        ),
+        hosted: true,
+    }])
+}
+
+/// A mutation waiting as the socket reconnects with a token that lapsed: whom it ran as.
+fn lapsed(pack: &str, program: &str, dir: &Path) -> Result<(usize, String), String> {
+    let mut device = Device::open(pack, program, dir)?;
+    device.auth(Sourced::Opening)?;
+    device.read(Read::Lapsed)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    device.read(Read::User)?;
+    let (call, input) = asked(&mut device, "raw:who", Object::default());
+    device.driven.drive(vec![input])?;
+    device.socket.elapse_by(120_000)?;
+    sends(&mut device, "raw:who");
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    device.read(Read::User)?;
+    device.wake().ok();
+    device.read(Read::User)?;
+    Ok((
+        sends(&mut device, "raw:who"),
+        told(device.driven.settled(call).as_ref()),
+    ))
+}
+
+/// A hosted mutation asked while a push that failed untyped goes alone, unanswered until its
+/// socket drops: the requests sent while it is alone, after it, and what the caller heard.
+fn alone(pack: &str, program: &str, dir: &Path) -> Result<(usize, usize, String), String> {
+    let mut device = signed(pack, program, dir)?;
+    device.socket.fail(Some("spreads:seed"))?;
+    let pushes = std::cell::Cell::new(0);
+    let (_, input) = seed(&mut device);
+    device.driven.drive(vec![input])?;
+    device.socket.answering(&mut device.driven, &|frame| {
+        let push = frame["udfPath"] == "_embedded/write/spreads:seed";
+        pushes.set(pushes.get() + u32::from(push));
+        push && pushes.get() > 1
+    })?;
+    if pushes.get() != 2 {
+        return Err(format!("the push was sent {} times", pushes.get()));
+    }
+    sends(&mut device, MUTATION);
+    let call = hosted(&mut device)?;
+    device.socket.answering(&mut device.driven, &|_| false)?;
+    let early = sends(&mut device, MUTATION);
+    device.socket.fail(None)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    device.read(Read::User)?;
+    Ok((
+        early,
+        sends(&mut device, MUTATION),
+        told(device.driven.settled(call).as_ref()),
+    ))
+}
+
+/// Answers `read`'s identity read as a deployment of another wire contract would.
+fn apart(device: &mut Device, read: Read) -> Result<(), String> {
+    let kept = device.holding(read)?;
+    let other = kept
+        .into_iter()
+        .map(|input| match input {
+            CoreInput::Frame { socket, text } => CoreInput::Frame {
+                socket,
+                text: text
+                    .replace(r#""contractId":""#, r#""contractId":"x"#)
+                    .into(),
+            },
+            input => input,
+        })
+        .collect();
+    device.driven.drive(other)?;
+    device.read(read)
+}
+
+/// A device one release apart and signed out: whether a hosted mutation of no provider is sent,
+/// and what its caller and a hosted watch hear.
+fn mismatched(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+) -> Result<(usize, String, Vec<String>), String> {
+    let mut device = Device::open(pack, program, dir)?;
+    apart(&mut device, Read::User)?;
+    sends(&mut device, MUTATION);
+    let call = anyone(&mut device, MUTATION)?;
+    watched(&mut device)?;
+    device.read(Read::User)?;
+    Ok((
+        sends(&mut device, MUTATION),
+        told(device.driven.settled(call).as_ref()),
+        shows(&mut device),
+    ))
+}
+
+/// A hosted mutation `ada` asks out of reach of a device one release apart, in reach again as
+/// `bob`: whether it is sent, whether the store moved, and what the caller heard.
+fn left_apart(pack: &str, program: &str, dir: &Path) -> Result<(usize, bool, String), String> {
+    let mut device = Device::open(pack, program, dir)?;
+    device.auth(Sourced::Opening)?;
+    apart(&mut device, Read::User)?;
+    let stood = device.driven.core.store_partition();
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    device.read(Read::User)?;
+    sends(&mut device, MUTATION);
+    let call = anyone(&mut device, MUTATION)?;
+    device.read(Read::User)?;
+    device.auth(Sourced::Again)?;
+    device.read(Read::Other)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    apart(&mut device, Read::Other)?;
+    let moved = device.driven.core.store_partition() != stood;
+    Ok((
+        sends(&mut device, MUTATION),
+        moved,
+        told(device.driven.settled(call).as_ref()),
+    ))
+}
+
+/// A hosted mutation asked while `ada`'s identity read is unanswered: the requests sent before
+/// the answer, and what the caller heard.
+fn unread(pack: &str, program: &str, dir: &Path) -> Result<(usize, String), String> {
+    let mut device = signed(pack, program, dir)?;
+    device.auth(Sourced::Again)?;
+    let kept = device.holding(Read::User)?;
+    sends(&mut device, MUTATION);
+    let call = anyone(&mut device, MUTATION)?;
+    device.read(Read::User)?;
+    let early = sends(&mut device, MUTATION);
+    device.driven.drive(kept)?;
+    device.read(Read::User)?;
+    // The mutation's transition went ahead of the identity read's, so the socket starts again.
+    device.wake()?;
+    device.read(Read::User)?;
+    Ok((early, told(device.driven.settled(call).as_ref())))
+}
+
+/// A hosted mutation of `ada`'s waiting out of reach as `ada` is set again.
+fn set_again(pack: &str, program: &str, dir: &Path) -> Result<(usize, String), String> {
+    let mut device = signed(pack, program, dir)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    device.read(Read::User)?;
+    sends(&mut device, "raw:who");
+    let call = anyone(&mut device, "raw:who")?;
+    device.auth(Sourced::Again)?;
+    device.read(Read::User)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    device.read(Read::User)?;
+    Ok((
+        sends(&mut device, "raw:who"),
+        told(device.driven.settled(call).as_ref()),
+    ))
+}
+
+/// A hosted mutation asked under a `set` that another replaces before its token is read.
+fn replaced_unread(pack: &str, program: &str, dir: &Path) -> Result<(usize, String), String> {
+    let mut device = signed(pack, program, dir)?;
+    device.auth(Sourced::Again)?;
+    sends(&mut device, MUTATION);
+    let call = anyone(&mut device, MUTATION)?;
+    device.auth(Sourced::Again)?;
+    device.read(Read::Other)?;
+    Ok((
+        sends(&mut device, MUTATION),
+        told(device.driven.settled(call).as_ref()),
+    ))
+}
+
+/// The last status reported while an action waits out of reach.
+fn counted(pack: &str, program: &str, dir: &Path) -> Result<Option<(u32, u32, bool)>, String> {
+    let mut device = signed(pack, program, dir)?;
+    device
+        .driven
+        .drive(vec![CoreInput::Network { online: false }])?;
+    device.read(Read::User)?;
+    acted(&mut device)?;
+    Ok(inflight(&device))
+}
+
+/// The account the device read from its token, and the one the deployment ran a call as.
+fn claims(pack: &str, program: &str, dir: &Path) -> Result<(String, String), String> {
+    let mut device = signed(pack, program, dir)?;
+    let (call, input) = asked(&mut device, "raw:who", Object::default());
+    device.driven.drive(vec![input])?;
+    device.read(Read::User)?;
+    let (issuer, subject) = device
+        .driven
+        .core
+        .named_accounts()
+        .pop()
+        .ok_or("the device read no account")?;
+    Ok((
+        format!("{issuer}|{subject}"),
+        told(device.driven.settled(call).as_ref()),
+    ))
+}
+
+fn handed(pack: &str, program: &str, dir: &Path) -> bool {
+    let apart = left_apart(pack, program, &dir.join("apart"));
+    let pass = gate(
+        "switching: a hosted call of a device apart leaves with its account",
+        apart == Ok((0, false, "Left".to_owned())),
+        &format!("(sent, the store moved, heard): {apart:?}").into(),
+    );
+    let alone = alone(pack, program, &dir.join("alone"));
+    let pass = gate(
+        "switching: a mutation asked as a push goes alone is written once, after it",
+        alone == Ok((0, 1, "value".to_owned())),
+        &format!("(sent while alone, sent after, heard): {alone:?}").into(),
+    ) && pass;
+    let unread = unread(pack, program, &dir.join("unread"));
+    let pass = gate(
+        "switching: a hosted mutation is written while the identity is unread",
+        unread == Ok((1, "value".to_owned())),
+        &format!("(sent unread, heard): {unread:?}").into(),
+    ) && pass;
+    let again = set_again(pack, program, &dir.join("again"));
+    let pass = gate(
+        "switching: an account set again keeps its waiting mutation",
+        again
             .as_ref()
-            .is_ok_and(|(_, sends, heard)| *sends == [0, 0] || heard[0] != "Left"),
-        &format!("(the store moved, sends, heard): {found:?}").into(),
-    )
+            .is_ok_and(|(sent, ran)| *sent == 1 && ran.ends_with("|session-ada")),
+        &format!("(sent, ran as): {again:?}").into(),
+    ) && pass;
+    let replaced = replaced_unread(pack, program, &dir.join("replaced"));
+    let pass = gate(
+        "switching: a mutation of a set replaced before its token was read is never sent",
+        replaced == Ok((0, "Left".to_owned())),
+        &format!("(sent, heard): {replaced:?}").into(),
+    ) && pass;
+    let lapsed = lapsed(pack, program, &dir.join("lapsed"));
+    let pass = gate(
+        "switching: a mutation waiting across a lapsed token runs as its account",
+        lapsed
+            .as_ref()
+            .is_ok_and(|(_, ran)| ran.ends_with("|session-ada")),
+        &format!("(sent, ran as): {lapsed:?}").into(),
+    ) && pass;
+    let counted = counted(pack, program, &dir.join("counted"));
+    let pass = gate(
+        "switching: an action waiting out of reach is counted in flight",
+        counted == Ok(Some((0, 1, true))),
+        &format!("(mutations, actions, the oldest named): {counted:?}").into(),
+    ) && pass;
+    let claims = claims(pack, program, &dir.join("claims"));
+    let pass = gate(
+        "switching: the account read from a token is the one a call runs as",
+        claims.as_ref().is_ok_and(|(read, ran)| read == ran),
+        &format!("(read from the token, ran as): {claims:?}").into(),
+    ) && pass;
+    let mismatch = mismatched(pack, program, &dir.join("mismatched"));
+    gate(
+        "switching: a hosted call of a device one release apart runs as online",
+        mismatch
+            .as_ref()
+            .is_ok_and(|(sent, heard, _)| *sent == 1 && heard == "value"),
+        &format!("(sent, heard, the watch shows): {mismatch:?}").into(),
+    ) && pass
 }
 
 /// A mutation that arrives with its account already unnamed: what a turn takes as its provider
@@ -726,6 +1202,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     let pass = control(pack, program, dir) && pass;
     let pass = kept(pack, program, dir) && pass;
     let pass = followed(pack, program, dir) && pass;
+    let pass = handed(pack, program, dir) && pass;
     let pass = taken(pack, program, dir) && pass;
     if pass {
         ExitCode::SUCCESS

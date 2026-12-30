@@ -26,9 +26,8 @@ Routed:
     (sync/hosted.yaml, Session). A replicated or device-only mutation returns once its rows are
     committed to the store's file, durable once a later `flush` or `close` returns, and a
     replicated one runs again on the deployment as it syncs; a plain Convex mutation waits in
-    memory for the deployment's answer and is not kept across a restart; a Convex action runs on the
-    deployment once, never queued, and fails `EMBEDDED_OFFLINE` while the deployment cannot be
-    reached. An empty `deploymentUrl` is a device with no deployment: only its device-only
+    memory for the deployment's answer and is not kept across a restart; a Convex action waits in memory
+    for the deployment's socket, runs there once and is not kept across a restart. An empty `deploymentUrl` is a device with no deployment: only its device-only
     functions run, and every other call fails `EMBEDDED_OFFLINE`. A call runs on its caller's actor
     until it first suspends, and a mutation is counted in the client's hold there
     (queries/watches.yaml, Taken), so no answer already queued on that actor lands before the

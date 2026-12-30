@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/sync/hosted.yaml, Action
+//! docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/sync/remote.yaml, Called
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +9,7 @@ use value::Value;
 
 use crate::barriers::Barriers;
 use crate::calls::{CallId, Origin};
+use crate::identity::{Heard, Identity, Subject};
 
 mod send;
 
@@ -44,16 +45,49 @@ pub(crate) struct Asked {
     /// docs/spec/storage/durability.md, Sent
     fence: Option<u64>,
     /// docs/spec/patterns.yaml, Subject
-    partition: String,
+    maker: Maker,
+    /// docs/spec/patterns.yaml, Readable
+    at: f64,
+}
+
+/// docs/spec/patterns.yaml, Subject
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Maker {
+    Under((u32, u32)),
+    As(Option<Subject>),
+}
+
+enum Hand {
+    Waits,
+    Goes,
+    Left,
+}
+
+impl Maker {
+    /// docs/spec/patterns.yaml, Subject
+    fn hand(&mut self, identity: &Identity, speaks: Option<&Self>) -> Hand {
+        if let Self::Under(source) = *self {
+            match identity.heard(source) {
+                Heard::Replaced => return Hand::Left,
+                Heard::Unread => return Hand::Waits,
+                Heard::Named(account) => *self = Self::As(account.cloned()),
+            }
+        }
+        match speaks {
+            None => Hand::Waits,
+            Some(speaks) if speaks == self => Hand::Goes,
+            Some(_) => Hand::Left,
+        }
+    }
 }
 
 impl Asked {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         call: CallId,
         path: String,
         args: Value,
         provider: Option<u32>,
-        partition: String,
+        (maker, at): (Maker, f64),
     ) -> Self {
         Self {
             call,
@@ -65,7 +99,8 @@ impl Asked {
             forward: None,
             origin: Origin::Made,
             fence: None,
-            partition,
+            maker,
+            at,
         }
     }
 
@@ -123,13 +158,23 @@ impl Asked {
         }
     }
 
-    /// docs/spec/patterns.yaml, Subject; docs/spec/runtime/kernel.yaml, Sessioned
-    fn stays(&self, partition: &str, left: &mut Vec<CallId>) -> bool {
-        let leaves = self.partition != partition && (self.forward.is_some() || !self.sent());
+    /// docs/spec/patterns.yaml, Subject
+    fn stays(
+        &mut self,
+        identity: &Identity,
+        speaks: Option<&Maker>,
+        left: &mut Vec<(CallId, bool)>,
+    ) -> bool {
+        let leaves = matches!(self.maker.hand(identity, speaks), Hand::Left);
         if leaves {
-            left.push(self.call);
+            left.push((self.call, self.sent()));
         }
         !leaves
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    fn goes(&self, speaks: Option<&Maker>) -> bool {
+        speaks == Some(&self.maker)
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -324,7 +369,7 @@ impl Kept {
                 "reads:claim".to_owned(),
                 Value::Null,
                 None,
-                String::new(),
+                (Maker::As(None), 0.0),
             )
             .forwarded(remote::Forward {
                 mutation: mutation(at),
@@ -341,7 +386,7 @@ impl Kept {
                 "reads:claim".to_owned(),
                 Value::Null,
                 None,
-                String::new(),
+                (Maker::As(None), 0.0),
             );
             hosted.mutate(since, 0);
         }
@@ -377,7 +422,9 @@ impl Kept {
         let half = self.calls / 2;
         let mut joined = 0;
         for batch in [0..half, half..self.calls] {
-            for (call, (durable, _), _) in hosted.relaunch("", batch.map(placed).collect()) {
+            for (call, (durable, _), _) in
+                hosted.relaunch(("", Maker::As(None), 0.0), batch.map(placed).collect())
+            {
                 if matches!(call, CallId::Made(at) if mutation(at) == durable) {
                     joined += 1;
                 }
@@ -420,7 +467,7 @@ pub(crate) struct Hosted {
 
 /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
 enum Anchored {
-    Deferred(Asked),
+    Deferred(Box<Asked>),
     Sent { call: CallId, origin: Origin },
 }
 
@@ -463,10 +510,10 @@ impl Hosted {
         path: String,
         args: Value,
         provider: Option<u32>,
-        partition: String,
+        made: (Maker, f64),
     ) {
         self.waiting
-            .insert(call, Asked::new(call, path, args, provider, partition));
+            .insert(call, Asked::new(call, path, args, provider, made));
         self.stirred = true;
     }
 
@@ -501,7 +548,7 @@ impl Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn relaunch(
         &mut self,
-        partition: &str,
+        (partition, maker, at): (&str, Maker, f64),
         waiting: Vec<(
             Carried,
             storage::Forward,
@@ -536,7 +583,8 @@ impl Hosted {
                     landed: None,
                 },
             ));
-            let asked = Asked::new(call, carried.path, carried.args, None, partition.to_owned())
+            let made = (maker.clone(), at);
+            let asked = Asked::new(call, carried.path, carried.args, None, made)
                 .arrived(Origin::Relaunched)
                 .kept(receipt)
                 .forwarded(remote::Forward {
@@ -642,6 +690,7 @@ impl Hosted {
         for (call, anchor, origin) in named {
             let placing = anchored
                 .remove(&call)
+                .map(Box::new)
                 .map_or(Anchored::Sent { call, origin }, Anchored::Deferred);
             self.placing.push((anchor, placing));
         }
@@ -828,7 +877,7 @@ impl Hosted {
     pub(crate) fn started(&mut self) {
         self.barriers.untold();
         self.unsent = self.queries.keys().copied().collect();
-        self.ended();
+        self.stir();
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -837,10 +886,16 @@ impl Hosted {
         self.stirred = true;
     }
 
-    /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn ended(&mut self) {
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) fn told(&mut self) {
         self.waiting.append(&mut self.sessions);
         self.stirred = true;
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) fn returned(&mut self, actions: Vec<Asked>) {
+        self.sessions
+            .extend(actions.into_iter().map(|asked| (asked.call, asked)));
     }
 
     pub(crate) fn abandon(&mut self, call: CallId) -> bool {
@@ -856,7 +911,9 @@ impl Hosted {
         let placing = ended.placing.drain(..);
         self.placing
             .extend(placing.map(|(anchor, placing)| match placing {
-                Anchored::Deferred(asked) => (anchor, Anchored::Deferred(asked.unfenced())),
+                Anchored::Deferred(asked) => {
+                    (anchor, Anchored::Deferred(Box::new(asked.unfenced())))
+                }
                 sent @ Anchored::Sent { .. } => (anchor, sent),
             }));
         let deferred = ended.deferred.drain(..);
@@ -880,7 +937,7 @@ impl Hosted {
     }
 
     /// docs/spec/patterns.yaml, Subject
-    fn leave(&mut self, partition: &str) -> Vec<CallId> {
+    fn leave(&mut self, identity: &Identity, speaks: Option<&Maker>) -> Vec<(CallId, bool)> {
         #[cfg(feature = "counters")]
         {
             self.visits += (self.mutations.len()
@@ -888,39 +945,52 @@ impl Hosted {
                 + self.rejoining.len()
                 + self.awaiting.parked.len()
                 + self.waiting.len()
-                + self.sessions.len()) as u64;
+                + self.sessions.len()
+                + self.placing.len()) as u64;
         }
         let mut left = Vec::new();
-        self.mutations
-            .retain(|asked| asked.stays(partition, &mut left));
-        self.deferred
-            .retain(|(asked, _)| asked.stays(partition, &mut left));
-        self.rejoining
-            .retain(|_, asked| asked.stays(partition, &mut left));
+        let mut stays = |asked: &mut Asked| asked.stays(identity, speaks, &mut left);
+        self.mutations.retain_mut(&mut stays);
+        self.deferred.retain_mut(|(asked, _)| stays(asked));
+        self.rejoining.retain(|_, asked| stays(asked));
         let Rows {
             parked, actions, ..
         } = &mut self.awaiting;
         parked.retain(|_, row| {
             row.actions.retain(|call, asked| {
-                asked.stays(partition, &mut left) || {
+                stays(asked) || {
                     actions.remove(call);
                     false
                 }
             });
-            row.mutations
-                .retain(|asked| asked.stays(partition, &mut left));
+            row.mutations.retain_mut(&mut stays);
             !row.is_empty()
         });
-        self.waiting
-            .retain(|_, asked| asked.stays(partition, &mut left));
-        self.sessions
-            .retain(|_, asked| asked.stays(partition, &mut left));
+        self.waiting.retain(|_, asked| stays(asked));
+        self.sessions.retain(|_, asked| stays(asked));
+        self.placing.retain_mut(|(_, placing)| match placing {
+            Anchored::Deferred(asked) => stays(asked),
+            Anchored::Sent { .. } => true,
+        });
         left
     }
 
-    /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn waiting(&self) -> usize {
-        self.mutations.len() + self.deferred.len()
+    /// docs/spec/patterns.yaml, Readable
+    pub(crate) fn waiting(&self) -> (usize, usize) {
+        (
+            self.mutations.len() + self.deferred.len(),
+            self.sessions.len(),
+        )
+    }
+
+    /// docs/spec/patterns.yaml, Readable
+    pub(crate) fn oldest(&self) -> Option<f64> {
+        self.mutations
+            .iter()
+            .chain(self.deferred.iter().map(|(asked, _)| asked))
+            .chain(self.sessions.values())
+            .map(|asked| asked.at)
+            .reduce(f64::min)
     }
 
     #[cfg(feature = "counters")]
@@ -954,7 +1024,6 @@ impl Hosted {
 enum Deployed {
     None,
     Reachable,
-    Unreachable,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     Refused,
 }

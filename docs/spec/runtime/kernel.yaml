@@ -432,10 +432,10 @@ Mapped:
     `EMBEDDED_DEPENDENCY_FAILED`. So too a replicated watch's read naming a row an unsettled write
     inserts is sent only in the turn that write settles, applied or refused, or a push wakes its
     page, the device's run answering the watch until then (queries.yaml, Created). Mappings
-    only appear, so an id mapped between two reads is read again at once (sync/hosted.yaml,
-    Action). A watch or action whose ids the store fails to read is kept, and they are read again
+    only appear, so an id mapped between two reads is read again at once (patterns.yaml,
+    Waits). A watch or action whose ids the store fails to read is kept, and they are read again
     (storage/end.md, Failed).
-  from: [sync/hosted.Action, principles.Events]
+  from: [patterns.Waits, principles.Events]
 
 Barred:
   rule: >-
@@ -462,11 +462,13 @@ Barred:
 Sessioned:
   rule: >-
     The deployment's functions run on the replication session's socket, never on the device. A
-    mutation waits for a session as Convex's client waits for its socket and goes in the order
-    called; one an ended driver left goes on the next ahead of later ones, under the request id it
+    mutation or action waits for a socket told the account it was made as (patterns.yaml,
+    Subject), as Convex's client waits for its socket, and a mutation goes in the order called; one an ended driver left goes on the next ahead of later ones, under the request id it
     was numbered with, so the deployment runs it once, and a client that may replay it keeps a
-    receipt that the session took it (runtime/tabs.yaml, Hosted). An action waiting for a session
-    that stops or starts waits for its start or end. A watch of the deployment's query is subscribed
+    receipt that the session took it (runtime/tabs.yaml, Hosted). A call whose socket is told
+    another account is never sent again: one never on a socket is answered `Left` and one that was
+    `EMBEDDED_HOSTED_INDETERMINATE`; one made under a `set` replaced before its token was read is
+    answered `Left`. A watch of the deployment's query is subscribed
     while the store stands in the identity it is made as, answers `EMBEDDED_OFFLINE` with no
     deployment and the terminal failure once replication has ended (sync/replication.yaml, Terminal), subscribed again at the
     next session's start. A lost action answers Convex's own words ("Connection lost while action
@@ -475,7 +477,8 @@ Sessioned:
     owing a change up to its landing has published (sync/hosted.yaml, Resolved).
   from:
     [
-      sync/hosted.Action,
+      patterns.Waits,
+      patterns.Subject,
       sync/hosted.Resolved,
       sync/hosted.Indeterminate,
       runtime/tabs.Hosted,

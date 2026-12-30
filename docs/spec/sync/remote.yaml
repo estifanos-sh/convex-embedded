@@ -37,18 +37,18 @@ Ended:
 
 Called:
   rule: >-
-    The host's calls run as Convex's client runs them. An action goes once on the session's
-    socket, now or on the connection being opened, and is never sent again: refused
-    `EMBEDDED_OFFLINE` while the session cannot reach the deployment, ended by the link's failure
-    when no socket took it, and lost when the socket that took it goes ("Connection lost while
-    action was in flight"). A mutation goes in request order, is sent again on each new
-    connection while unanswered, and is answered once the session's queries read the timestamp it
+    The host's calls run as Convex's client runs them. An action waits for a socket told the
+    account it was made as (sync/auth/switch.yaml, Paused), goes once on it and is never sent
+    again: lost when the socket that took it goes ("Connection lost while action was in flight"),
+    and refused `EMBEDDED_OFFLINE` with no deployment configured, as a hosted query or mutation
+    is. A mutation waits the same way, goes in request order, is sent again on each new socket told
+    its account while unanswered, and is answered once the session's queries read the timestamp it
     committed at, so the queries it moved answer first. A query joins the query set, a result the
     set already holds handed on at once, and the results one transition moved reach the host
     together as Convex's consistent view; a query subscribed again replaces it. In-flight counts
     are Convex's: the application's mutations and its actions, never the protocol's own requests
     or the push calls, with the wall instant the oldest was requested at.
-  from: [principles.Convex, sync/hosted.Resolved, sync/hosted.Action, sync/driver.Ends]
+  from: [principles.Convex, sync/hosted.Resolved, patterns.Waits, sync/driver.Ends]
 
 Numbered:
   rule: >-

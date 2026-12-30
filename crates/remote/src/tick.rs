@@ -181,6 +181,8 @@ pub struct RemoteTick {
     pub push_attempted: usize,
     pub received: usize,
     pub reconnected: bool,
+    /// docs/spec/patterns.yaml, Subject
+    pub told: bool,
     pub pushed: usize,
     pub push_failed: usize,
     pub push_rebases: usize,
@@ -283,6 +285,7 @@ impl RemoteTick {
             || self.pull_snapshots > 0
             || self.pull_diagnostics > 0
             || self.reconnected
+            || self.told
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -300,6 +303,7 @@ impl RemoteTick {
         self.push_attempted += other.push_attempted;
         self.received += other.received;
         self.reconnected |= other.reconnected;
+        self.told |= other.told;
         self.pushed += other.pushed;
         self.push_failed += other.push_failed;
         self.push_rebases += other.push_rebases;

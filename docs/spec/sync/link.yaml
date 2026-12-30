@@ -40,9 +40,7 @@ Requests:
     goes again on every connection until answered, and once committed stays in flight until a
     transition reaches its timestamp (Convex's `Completed`), the application's own alone counted as
     `inflightMutations`; an action handed to a socket is never sent again (Convex's
-    `RequestManager.restart`) and is let go when that socket goes. From a `setAuth` until the next
-    `Authenticate` is queued every request is held and then follows it in request order
-    (`WebSocketManager.pause`), mutations made under an identity the session is moving off are
+    `RequestManager.restart`) and is let go when that socket goes. Mutations made under an identity the session is moving off are
     withheld from every new connection until resumed, and signing out a session that names no user
     sends nothing, as convex-js clears auth only while it holds one. The session has synced past its
     last restart once everything that restart sent again is answered

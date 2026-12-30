@@ -50,6 +50,12 @@ pub(super) fn expired(user: &str) -> String {
     jwt(&payload)
 }
 
+/// [`token`] with a minute to live on the deployment's clock.
+pub(super) fn lapsing(user: &str) -> String {
+    let payload = format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}","exp":60}}"#);
+    jwt(&payload)
+}
+
 /// An access token of `subject` from `issuer`, as the socket's deployment reads it.
 fn signed(issuer: &str, subject: &str) -> String {
     jwt(&format!(r#"{{"iss":"{issuer}","sub":"{subject}"}}"#))

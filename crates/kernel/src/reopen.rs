@@ -9,7 +9,7 @@ use crate::calls::CallId;
 use crate::life::Life;
 use crate::open::Open;
 use crate::outbox::Outbox;
-use crate::reconcile::{Recovered, Reopen};
+use crate::reconcile::Recovered;
 use crate::turn::Turn;
 use crate::{Core, failed, indeterminate};
 
@@ -143,10 +143,8 @@ impl Open {
         #[cfg(feature = "counters")]
         self.store.carry_fault(&ended.store);
         self.carry.recovered = std::mem::take(&mut ended.carry.recovered);
-        self.carry.reopen = ended.carry.reopen;
         if emptied {
             // docs/spec/storage/outbox.md, Crossed
-            self.carry.reopen = Reopen::Held;
             out.emptied();
         }
         #[cfg(feature = "counters")]

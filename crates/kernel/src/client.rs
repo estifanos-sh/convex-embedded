@@ -10,15 +10,16 @@ use binding::{
 };
 use remote::push::RejectionCode;
 use remote::{
-    AcceptedIdentity, Answered, Command, Driver, Effect, Input, Operations, Output, RemoteConfig,
-    RemoteError, RemoteExit, RemoteTick, Route, Wake,
+    AcceptedIdentity, Answered, AuthenticationToken, Command, Driver, Effect, Input, Operations,
+    Output, RemoteConfig, RemoteError, RemoteExit, RemoteTick, Route, Wake,
 };
 use storage::{EmbeddedStore, Namer};
 use value::{Entropy, Time, Value};
 
 use crate::broken::Broken;
 use crate::calls::CallId;
-use crate::hosted::Asked;
+use crate::hosted::{Asked, Maker};
+use crate::identity::Subject;
 use crate::outbox::{On, Outbox};
 use crate::sealer::Sealer;
 use crate::watches::Watches;
@@ -125,7 +126,7 @@ pub(crate) struct Client {
     /// docs/spec/runtime/kernel.yaml, Gated
     asked: BTreeMap<u32, ((u32, u32), bool)>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    actions: BTreeMap<CallId, (String, Option<u32>)>,
+    actions: BTreeMap<CallId, Asked>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     mutations: BTreeMap<CallId, Asked>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -151,6 +152,8 @@ pub(crate) struct Report {
     pub(crate) exit: Option<Result<(), RemoteExit>>,
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) unsent: Vec<Asked>,
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) actions: Vec<Asked>,
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
     pub(crate) answers: Vec<(String, String, CoreAnswer)>,
@@ -505,6 +508,19 @@ impl Client {
         self.state == State::Live
     }
 
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) fn speaks(&self) -> Option<Maker> {
+        if self.state != State::Live || !self.authenticates.is_empty() {
+            return None;
+        }
+        self.driver.speaks().map(|token| {
+            Maker::As(match token {
+                AuthenticationToken::User(token) => Subject::of(token),
+                AuthenticationToken::None => None,
+            })
+        })
+    }
+
     /// docs/spec/storage/durability.md, Sent
     pub(crate) const fn syncing(&self) -> bool {
         self.driver.syncing()
@@ -604,20 +620,19 @@ impl Client {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn action(
-        &mut self,
-        call: CallId,
-        path: String,
-        args: Value,
-        provider: Option<u32>,
-    ) {
-        let Value::Object(args) = args else {
+    pub(crate) fn action(&mut self, asked: Asked) {
+        let Value::Object(object) = asked.args() else {
             return;
         };
-        self.actions.insert(call, (path.clone(), provider));
+        let call = asked.call();
+        let command = Command::Action {
+            path: asked.path().to_owned(),
+            args: object.clone(),
+        };
+        self.actions.insert(call, asked);
         self.wait(Input::Call {
             call: Caller::Host(call).id(),
-            command: Command::Action { path, args },
+            command,
         });
     }
 
@@ -992,10 +1007,9 @@ impl Client {
                         worker: Some(client.clone()),
                     }];
                 }
-                let provider = asked.map(Asked::provider).or_else(|| {
-                    call.and_then(|call| self.actions.get(&call))
-                        .map(|(_, provider)| *provider)
-                });
+                let provider = asked
+                    .or_else(|| call.and_then(|call| self.actions.get(&call)))
+                    .map(Asked::provider);
                 vec![Owner::Provider(provider.flatten())]
             }
             Route::Queries(queries) => {
@@ -1119,11 +1133,17 @@ impl Client {
                     );
                 }
                 let answer = match (self.actions.remove(&call), answer) {
-                    (Some((path, _)), Ok(Answered::Action(end))) => {
-                        crate::hosted::answer(&path, Ok(end), self.state.closed())
+                    // docs/spec/patterns.yaml, Subject
+                    (Some(asked), Err(RemoteError::Closed | RemoteError::Exited(_)))
+                        if !self.state.closed() =>
+                    {
+                        return self.report.actions.push(asked);
                     }
-                    (Some((path, _)), Err(error)) => {
-                        crate::hosted::answer(&path, Err(error), self.state.closed())
+                    (Some(asked), Ok(Answered::Action(end))) => {
+                        crate::hosted::answer(asked.path(), Ok(end), self.state.closed())
+                    }
+                    (Some(asked), Err(error)) => {
+                        crate::hosted::answer(asked.path(), Err(error), self.state.closed())
                     }
                     (_, answer) => answered(answer),
                 };

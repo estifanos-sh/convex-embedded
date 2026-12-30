@@ -17,8 +17,10 @@ Paused:
     Until that identity answers, the session files nothing the deployment answered under its token:
     a page's or a watch's answer stays unread, read once the identity has answered as the newest
     transition holds it, so as the identity that transition names; no
-    download walk begins; and mutations and actions asked meanwhile go after the new
-    `Authenticate`, in order. No push is sent until the identity has answered and been accepted for
+    download walk begins. A hosted mutation or action goes only on a socket whose last
+    `Authenticate` named the account it was made as (patterns.yaml, Subject), a token's `iss` and
+    `sub`: the account the store stands as for a forwarded call and a provider's, else the account
+    the token of the session's `set` names, which the call waits to have read. No push is sent until the identity has answered and been accepted for
     the store's partition, neither a new one nor one on the wire at the pause, which goes again on a
     new socket only then: a write runs under the sign-in of the account whose store holds it or not
     at all. No upload is reserved, posted or bound until then either: a reservation or binding on

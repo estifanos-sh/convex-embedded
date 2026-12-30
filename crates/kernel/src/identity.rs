@@ -17,6 +17,13 @@ use crate::watches::Watches;
 
 pub(crate) use self::token::Subject;
 
+/// docs/spec/patterns.yaml, Subject
+pub(crate) enum Heard<'a> {
+    Replaced,
+    Unread,
+    Named(Option<&'a Subject>),
+}
+
 /// docs/spec/runtime/kernel.yaml, Admitted
 pub(crate) struct Stage<'a> {
     pub(crate) store: &'a EmbeddedStore,
@@ -426,13 +433,6 @@ impl Identity {
         }
     }
 
-    /// docs/spec/patterns.yaml, Subject; docs/spec/sync/reset.md, Carried
-    pub(crate) fn stood(&self, provider: u32) -> bool {
-        self.providers
-            .get(&provider)
-            .is_some_and(|entry| matches!(entry.state, State::Admitted | State::SignedOut))
-    }
-
     /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn made_as(&self, provider: u32) -> u32 {
         match self.providers.get(&provider) {
@@ -449,6 +449,25 @@ impl Identity {
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn moved(&mut self) -> bool {
         self.claims.moved()
+    }
+
+    /// docs/spec/patterns.yaml, Subject
+    pub(crate) fn heard(&self, (provider, generation): (u32, u32)) -> Heard<'_> {
+        let Some(entry) = self
+            .providers
+            .get(&provider)
+            .filter(|entry| entry.source.generation == generation)
+        else {
+            return Heard::Replaced;
+        };
+        match &entry.source.named {
+            Named::Named {
+                read: Read::Unread | Read::Failed,
+                ..
+            } => Heard::Unread,
+            // docs/spec/sync/auth/switch.yaml, Refused
+            named => Heard::Named(named.subject()),
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised
@@ -897,9 +916,10 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/status.yaml, Paused
-    pub(crate) fn waits(&mut self, stage: &mut Stage<'_>) {
+    pub(crate) fn waits(&mut self, stage: &mut Stage<'_>) -> bool {
         let standing = (stage.calls.standing().key.clone(), stage.calls.identity());
         let moved = std::mem::take(&mut self.reports.moved);
+        let read = !moved.is_empty();
         let was = !self.reports.admitted.is_empty();
         for provider in &moved {
             if self
@@ -942,5 +962,6 @@ impl Identity {
                 reported: Reported::Account { waits: account },
             });
         }
+        read
     }
 }
