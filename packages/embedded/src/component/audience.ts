@@ -351,6 +351,8 @@ export class Audience {
       const held = await log;
       return held === null ? [] : await read(held._id);
     };
+    const succeeded = (read: (old: Id<"keyrings">) => Promise<ArrayBuffer[]>) => () =>
+      within(this.#succeeded(), read);
     switch (tag) {
       case 0: {
         const member = hex(32);
@@ -460,26 +462,24 @@ export class Audience {
       }
       case 11: {
         const length = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) => one((await this.#at(old, length - 1))?.bytes));
+        return succeeded(async (old) => one((await this.#at(old, length - 1))?.bytes));
       }
       case 12: {
         const after = of.u32();
         const before = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) => {
-            const removes = await db
-              .query("entries")
-              .withIndex("by_keyring_and_removed_and_at", (q) =>
-                q
-                  .eq("keyring", old)
-                  .eq("removed", true)
-                  .gte("at", after)
-                  .lt("at", before - 1),
-              )
-              .collect();
-            return removes.map(({ bytes }) => bytes);
-          });
+        return succeeded(async (old) => {
+          const removes = await db
+            .query("entries")
+            .withIndex("by_keyring_and_removed_and_at", (q) =>
+              q
+                .eq("keyring", old)
+                .eq("removed", true)
+                .gte("at", after)
+                .lt("at", before - 1),
+            )
+            .collect();
+          return removes.map(({ bytes }) => bytes);
+        });
       }
       case 13: {
         const key = hex(16);
@@ -503,41 +503,37 @@ export class Audience {
       case 16: {
         const member = hex(32);
         const before = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) => {
-            const word = await db
-              .query("entries")
-              .withIndex("by_keyring_and_member_and_at", (q) =>
-                q.eq("keyring", old).eq("member", member).lt("at", before),
-              )
-              .order("desc")
-              .first();
-            return one(word?.fold);
-          });
+        return succeeded(async (old) => {
+          const word = await db
+            .query("entries")
+            .withIndex("by_keyring_and_member_and_at", (q) =>
+              q.eq("keyring", old).eq("member", member).lt("at", before),
+            )
+            .order("desc")
+            .first();
+          return one(word?.fold);
+        });
       }
       case 17: {
         const account = hex(32);
         const from = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) => {
-            const past = await db
-              .query("entries")
-              .withIndex("by_keyring_and_account_and_at", (q) =>
-                q.eq("keyring", old).eq("account", account).gte("at", from),
-              )
-              .first();
-            return one(past?.bytes);
-          });
+        return succeeded(async (old) => {
+          const past = await db
+            .query("entries")
+            .withIndex("by_keyring_and_account_and_at", (q) =>
+              q.eq("keyring", old).eq("account", account).gte("at", from),
+            )
+            .first();
+          return one(past?.bytes);
+        });
       }
       case 18: {
         const at = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) => one((await this.#node(old, at))?.fold));
+        return succeeded(async (old) => one((await this.#node(old, at))?.fold));
       }
       default: {
         const length = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) => one((await this.#at(old, length - 1))?.fold));
+        return succeeded(async (old) => one((await this.#at(old, length - 1))?.fold));
       }
     }
   }

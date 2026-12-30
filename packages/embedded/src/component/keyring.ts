@@ -1332,9 +1332,7 @@ export class Keyrings {
     { entry }: Signed,
     refuse: Refuse,
   ): Promise<{ head: Head; seat: Seat | undefined; fold: Audience }> {
-    const head = root === undefined ? null : await this.#head(root);
-    if (head === null) throw refuse(DENIED);
-    const fold = new Audience(this.ctx, head);
+    const { head, fold } = await this.#folded(root, refuse);
     const { anchor } = entry.body;
     const user =
       head.user ??
@@ -1348,10 +1346,15 @@ export class Keyrings {
     root: string | undefined,
     refuse: Refuse,
   ): Promise<{ head: Head; seat: Seat | undefined; fold: Audience }> {
+    const { head, fold } = await this.#folded(root, refuse);
+    return { head, seat: await this.#seat(principal, head, fold), fold };
+  }
+
+  /** {@link Appended} */
+  async #folded(root: string | undefined, refuse: Refuse): Promise<{ head: Head; fold: Audience }> {
     const head = root === undefined ? null : await this.#head(root);
     if (head === null) throw refuse(DENIED);
-    const fold = new Audience(this.ctx, head);
-    return { head, seat: await this.#seat(principal, head, fold), fold };
+    return { head, fold: new Audience(this.ctx, head) };
   }
 
   /** {@link Invited} */
