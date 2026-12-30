@@ -7,11 +7,11 @@ import Oracle.Draw
 
 A trace is a list of sequences, each `name`, `accounts` (each account's log, oldest first) and
 `entries` (the candidates for the audience log, oldest first). The log is the candidates
-`RoomStanding.admits` takes, each after those before it, an `anchor` naming neither its signer's
-account nor an account twice; an index names an entry of the log, not a candidate. `check` prints
+`RoomStanding.lets` takes, each after those before it, an `anchor` naming no account or one that
+is not its signer's; an index names an entry of the log, not a candidate. `check` prints
 one line a sequence: the verdict of every candidate, `admitted` or `refused`, and after each
 admitted one each account's standing, its place and the generation of its recipient there, then
-the count of admitted accounts, the log's `shaken` and the fallen accounts
+the count of admitted accounts, the log's `shaken`, its `killed` and the fallen accounts
 (`docs/spec/sync/keys.yaml, Anchored, Recipient, Staged`). `bench-core standing oracle` prints the
 same lines from the Rust fold.
 
@@ -19,7 +19,7 @@ An account log is `["seat", d]`, `["dismiss", d]`, `["reset", keep]` or `["rotat
 `seat 0`, `rotate`, `seat 0`: the root, the first generation and the recovery member a `reset` is
 signed by, which seats no device. An entry is `{account, device, len, op}`, its op `["root"]`,
 `["add", m, seen]`, `["remove", m]`, `["invite"]`, `["invited", i]`, `["key"]` or
-`["anchor", [[m, seen], …]]`.
+`["anchor", []]` or `["anchor", [[m, seen]]]`.
 -/
 
 open Lean Embedded Embedded.RoomStanding
@@ -99,11 +99,11 @@ def dismissed (logs : Nat → List AOp) (es : List Entry) : List (Nat × Nat × 
 /-- One candidate entry after `es`, admitted or not. -/
 def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Entry := Id.run do
   let mut d := d
-  let st := replay .closed logs es
-  let members := (List.range ACCOUNTS).filter (st.now · == some .member)
+  let st := stand es
+  let members := (List.range ACCOUNTS).filter (st.now logs es · == some .member)
   let (d', kind) := d.next 16
   d := d'
-  let invites := (List.range es.length).filter st.live
+  let invites := (List.range es.length).filter (st.live logs es)
   let (d', pick) := d.next (if kind == 9 || kind == 10 then ACCOUNTS else members.length)
   d := d'
   let signer := if kind == 9 || kind == 10 then pick else members.getD pick 0
@@ -120,7 +120,13 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
   d := d'
   match kind with
   | 0 | 1 | 2 => return (d, entry (.add m seen))
-  | 3 | 4 => return (d, entry (.remove m))
+  | 3 | 4 =>
+    let removed := (List.range ACCOUNTS).filter fun a => !st.admits.contains a && (st.of a).isSome
+    let (d', side) := d.next 4
+    d := d'
+    let (d', i) := d.next removed.length
+    d := d'
+    return (d, entry (.remove (if side == 0 then removed.getD i m else m)))
   | 5 | 6 => return (d, entry .invite)
   | 7 | 8 => return (d, entry .key)
   | 13 | 14 =>
@@ -137,8 +143,8 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
         let (d', device) := d.next holding.length
         d := d'
         return (d, ⟨signer, holding.getD device 0, l,
-          if side == 0 then .anchor [] else .add m seen⟩)
-      else return (d, entry (if side == 0 then .anchor [(a, l)] else .add a l))
+          if side == 0 then .anchor none else .add m seen⟩)
+      else return (d, entry (if side == 0 then .anchor (some (a, l)) else .add a l))
   | 15 =>
     let found := dismissed logs es
     let (d', i) := d.next found.length
@@ -149,22 +155,21 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
   | 11 | 12 =>
     let (d', count) := d.next 3
     d := d'
-    let others := members.filter (· != signer)
-    let mut named := #[]
-    for _ in [0:count] do
-      let (d', any) := d.next 5
-      d := d'
-      let fair := any != 0 && !others.isEmpty
-      let (d', pick) := d.next (if fair then others.length else ACCOUNTS)
-      d := d'
-      let a := if fair then others.getD pick 0 else pick
-      let lo := max BASE (place es a)
-      let (d', short) := d.next 8
-      d := d'
-      let (d', k) := d.next ((logs a).length - lo + 1)
-      d := d'
-      named := named.push (a, if short == 0 then 1 + k % (lo - 1) else min (lo + k) (logs a).length)
-    return (d, entry (.anchor named.toList))
+    if count == 0 then return (d, entry (.anchor none))
+    let others := (List.range ACCOUNTS).filter fun a => a != signer && (st.of a).isSome
+    let (d', any) := d.next 5
+    d := d'
+    let fair := any != 0 && !others.isEmpty
+    let (d', pick) := d.next (if fair then others.length else ACCOUNTS)
+    d := d'
+    let a := if fair then others.getD pick 0 else pick
+    let lo := max BASE (place es a)
+    let (d', short) := d.next 8
+    d := d'
+    let (d', k) := d.next ((logs a).length - lo + 1)
+    d := d'
+    return (d, entry (.anchor (some (a,
+      if short == 0 then 1 + k % (lo - 1) else min (lo + k) (logs a).length))))
   | _ =>
     let (d', i) := d.next invites.length
     d := d'
@@ -172,12 +177,11 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
 
 def formed (e : Entry) : Bool :=
   match e.op with
-  | .anchor seen =>
-    !seen.any (·.1 == e.account) && (seen.map (·.1)).eraseDups.length == seen.length
+  | .anchor seen => seen.all (·.1 != e.account)
   | _ => true
 
 def taken (logs : Nat → List AOp) (es : List Entry) (e : Entry) : Bool :=
-  formed e && admits .closed logs es e
+  formed e && lets logs es e
 
 /-- The next candidates: the first refused ones drawn, then the admitted entry, none in `TRIES`
 draws. -/
@@ -206,7 +210,8 @@ def opJson : Op → Json
   | .invited i => Json.arr #["invited", toJson i]
   | .key => Json.arr #["key"]
   | .anchor seen =>
-    Json.arr #["anchor", Json.arr (seen.map fun p => Json.arr #[toJson p.1, toJson p.2]).toArray]
+    Json.arr #["anchor",
+      Json.arr (seen.toList.map fun p => Json.arr #[toJson p.1, toJson p.2]).toArray]
 
 def entryJson (e : Entry) : Json :=
   Json.mkObj [("account", toJson e.account), ("device", toJson e.device), ("len", toJson e.len),
@@ -270,7 +275,10 @@ def opOf (j : Json) : Except String Op := do
   | "anchor" =>
     let pairs ← (← (← j.getArr?).getD 1 Json.null |>.getArr?).toList.mapM fun p => do
       return (← nat p 0, ← nat p 1)
-    return .anchor pairs
+    match pairs with
+    | [] => return .anchor none
+    | [p] => return .anchor (some p)
+    | _ => throw "an anchor of more than one name"
   | k => throw s!"unknown op {k}"
 
 def entryOf (j : Json) : Except String Entry := do
@@ -284,12 +292,11 @@ def nowJson : Option Now → Json
   | some .gone => "gone"
 
 def stateJson (logs : Nat → List AOp) (es : List Entry) : Json :=
-  let st := replay .closed logs es
   let s := stand es
   Json.arr (((List.range ACCOUNTS).map fun a =>
-    Json.arr #[nowJson (st.now a), toJson (place es a),
+    Json.arr #[nowJson (s.now logs es a), toJson (place es a),
       match recipient logs es a with | some g => toJson g | none => Json.null]) ++
-    [toJson (admitted es), toJson (shaken .whole logs es),
+    [toJson (admitted es), toJson (shaken .whole logs es), toJson (killed logs es),
       toJson ((List.range ACCOUNTS).filter (s.fallen logs es))]).toArray
 
 def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do

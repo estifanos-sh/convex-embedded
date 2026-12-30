@@ -6,12 +6,14 @@ import Oracle.Standing
 A trace is a list of sequences, each `name`, `accounts` as `standing`'s and `steps`, oldest first: a
 candidate entry as `standing`'s; `["open"]`, a staging opened at the log's length; `["file", m, g]`,
 the wrap of generation `g` of account `m`'s log; `["mark", m]`, the claim that `m` fell;
+`["claim", i]`, which settles the node that entry `i` of the log made;
 `["key"]`, which asks whether the staging orders a `Key` and moves nothing; or
 `["heal", k, carried, left, fell]`, a successor's claims of the first `k` entries. No step writes a
 staging but its own. `check` prints one line a sequence: after each step the staging, `["live", n]`
 with the claims it holds or `["ended"]`, with a step's own answer, `filed` of a claim, `verdict` of
-an entry, and `ordered` of a `Key`, which the log takes as an entry only when the staging orders it
-(`docs/spec/sync/keys.yaml, Staged, Succeeded`). `bench-core standing staged` prints the same lines
+an entry, `claimed` of a node and `ordered` of a `Key`, which the log takes as an entry only when the
+staging orders it, and each account's standing as the marks alone answer it: `true`, `false` or
+`"unsettled"` (`docs/spec/sync/keys.yaml, Anchored, Staged, Succeeded`). `bench-core standing staged` prints the same lines
 from the Rust staging.
 -/
 
@@ -29,6 +31,46 @@ def healJson (k : Nat) (h : Heal) : Json :=
 structure Run where
   log : List Entry
   stage : Stage
+  nodes : List (Nat × Path) := []
+  words : List (Nat × Nat) := []
+  invites : List (Nat × Nat) := []
+  marks : Marks := fun _ => none
+
+def Run.path (run : Run) (node : Nat) : Path := (run.nodes.lookup node).getD []
+
+def Run.word (run : Run) (a : Nat) : Nat := (run.words.lookup a).getD 0
+
+/-- The nodes and marks an entry the log took leaves. A signer keeps the newest node its device
+has under its account's node while that one is alive. -/
+def Run.seated (logs : Nat → List AOp) (run : Run) (e : Entry) : Run :=
+  let at_ := run.log.length
+  let after := e :: run.log
+  let from_ := run.word e.account
+  let under := run.path from_
+  let reused := run.nodes.find? fun n =>
+    (n.2.head?.map fun q => (q.1, q.2.1)) == some (e.account, e.device) && n.2.tail == under
+  let (via, nodes) :=
+    if under.on e.account e.device then (from_, run.nodes) else
+    match reused.filter fun n => !n.2.dead logs after with
+    | some n => (n.1, run.nodes)
+    | none => (at_, (at_, (e.account, e.device, e.len) :: under) :: run.nodes)
+  let made := { run with log := after, nodes }
+  let signed := fun (run : Run) =>
+    { run with marks := run.marks.set (run.path via) (.sound after.length) }
+  match e.op with
+  | .root => { run with log := after, words := (e.account, 0) :: run.words }
+  | .add m _ | .remove m => signed { made with words := (m, via) :: made.words }
+  | .invite => signed { made with invites := (at_, via) :: made.invites }
+  | .invited i =>
+    { run with log := after, words := (e.account, (run.invites.lookup i).getD 0) :: run.words }
+  | .key | .anchor _ => { run with log := after }
+
+def Run.stood (logs : Nat → List AOp) (run : Run) (a : Nat) : Json :=
+  let p := run.path (run.word a)
+  if !(stand run.log).admits.contains a then Json.bool false
+  else if run.marks.alive logs run.log p then Json.bool true
+  else if run.marks.fell p then Json.bool false
+  else "unsettled"
 
 def stageJson (logs : Nat → List AOp) (run : Run) : Json :=
   if run.stage.live .whole logs run.log then
@@ -37,13 +79,13 @@ def stageJson (logs : Nat → List AOp) (run : Run) : Json :=
 
 def Run.enter (logs : Nat → List AOp) (run : Run) (e : Entry) : Run :=
   if !taken logs run.log e || (e.op == .key && !run.stage.keys .whole logs run.log) then run
-  else { run with log := e :: run.log }
+  else run.seated logs e
 
 /-- A wrap to file: mostly a member the staging lacks, at its recipient. -/
 def wrap (logs : Nat → List AOp) (run : Run) (d : Draw) : Draw × Nat × Nat :=
-  let st := replay .closed logs run.log
-  let lacking :=
-    (List.range ACCOUNTS).filter fun a => st.now a == some .member && !run.stage.claims a
+  let st := stand run.log
+  let lacking := (List.range ACCOUNTS).filter fun a =>
+    st.now logs run.log a == some .member && !run.stage.claims a
   let (d, any) := d.next 6
   let fair := any != 0 && !lacking.isEmpty
   let (d, pick) := d.next (if fair then lacking.length else ACCOUNTS)
@@ -60,6 +102,16 @@ def mark (logs : Nat → List AOp) (run : Run) (d : Draw) : Draw × Nat :=
   let fair := any != 0 && !lacking.isEmpty
   let (d, pick) := d.next (if fair then lacking.length else ACCOUNTS)
   (d, if fair then lacking.getD pick 0 else pick)
+
+/-- A node to settle: mostly one that is neither alive nor fallen whose parent is, else any a
+claim may name, one no entry made among them. -/
+def node (logs : Nat → List AOp) (run : Run) (d : Draw) : Draw × Nat :=
+  let settled := fun (p : Path) => run.marks.alive logs run.log p || run.marks.fell p
+  let ready := (run.nodes.filter fun n => !settled n.2 && settled n.2.tail).map (·.1)
+  let (d, any) := d.next 4
+  let fair := any != 0 && !ready.isEmpty
+  let (d, pick) := d.next (if fair then ready.length else run.nodes.length + 1)
+  (d, if fair then ready.getD pick 0 else (run.nodes[pick]?.map (·.1)).getD run.log.length)
 
 /-- A successor's claims of a drawn prefix: mostly the true ones, some moved, dropped or added. -/
 def claims (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Nat × Heal := Id.run do
@@ -92,8 +144,8 @@ def claims (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Nat 
 
 /-- A `Key` of a drawn member at its place. -/
 def fresh (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Entry :=
-  let st := replay .closed logs es
-  let members := (List.range ACCOUNTS).filter (st.now · == some .member)
+  let st := stand es
+  let members := (List.range ACCOUNTS).filter (st.now logs es · == some .member)
   let (d, pick) := d.next members.length
   let signer := members.getD pick 0
   let len := place es signer
@@ -110,7 +162,7 @@ def sequence (name : Nat) (d : Draw) : Draw × Json := Id.run do
     logs := logs ++ [log]
   let w := world logs
   let root : Entry := ⟨0, 0, BASE, .root⟩
-  let mut run : Run := ⟨[root], opened [root]⟩
+  let mut run : Run := { log := [root], stage := opened [root], words := [(0, 0)] }
   let mut steps := #[entryJson root, Json.arr #["open"]]
   let (d', length) := d.next 24
   d := d'
@@ -124,6 +176,11 @@ def sequence (name : Nat) (d : Draw) : Draw × Json := Id.run do
       steps := steps.push (Json.arr #["open"])
     else if roll == 5 then
       steps := steps.push (Json.arr #["key"])
+    else if roll < 5 then
+      let (d', i) := node w run d
+      d := d'
+      run := { run with marks := claim w run.log run.marks (run.path i) }
+      steps := steps.push (Json.arr #["claim", toJson i])
     else if roll == 6 then
       let (d', k, h) := claims w run.log d
       d := d'
@@ -172,7 +229,8 @@ def nats (j : Json) (i : Nat) : Except String (List Nat) := do
 /-- One step of a trace: the run after it, and what `check` prints of it. -/
 def step (logs : Nat → List AOp) (run : Run) (j : Json) : Except String (Run × Json) := do
   let line := fun (after : Run) (answer : List (String × Json)) =>
-    (after, Json.mkObj (answer ++ [("stage", stageJson logs after)]))
+    let stood := Json.arr ((List.range ACCOUNTS).map (after.stood logs)).toArray
+    (after, Json.mkObj (answer ++ [("stage", stageJson logs after), ("stood", stood)]))
   match j with
   | .arr _ =>
     match ← kind j with
@@ -183,6 +241,10 @@ def step (logs : Nat → List AOp) (run : Run) (j : Json) : Except String (Run �
     | "mark" =>
       let stage := run.stage.mark .whole logs run.log (← nat j 1)
       return line { run with stage } [("filed", toJson (stage != run.stage))]
+    | "claim" =>
+      let p := run.path (← nat j 1)
+      let marks := claim logs run.log run.marks p
+      return line { run with marks } [("claimed", toJson (marks p != run.marks p))]
     | "key" => return line run [("ordered", toJson (run.stage.keys .whole logs run.log))]
     | "heal" =>
       let heal : Heal := ⟨← nats j 2, ← nats j 3, ← nats j 4⟩
@@ -203,7 +265,7 @@ def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
       (← (← s.getObjVal? "accounts").getArr?).toList.mapM fun log => do
         (← log.getArr?).toList.mapM aopOf
     let w := world logs
-    let mut run : Run := ⟨[], opened []⟩
+    let mut run : Run := { log := [], stage := opened [] }
     let mut lines : Array Json := #[]
     for each in ← liftExcept (do (← s.getObjVal? "steps").getArr?) do
       let (after, line) ← liftExcept (step w run each)
