@@ -103,12 +103,12 @@ impl Devices {
 
     pub(super) fn seat(&mut self, scope: &Scope, before: &Members, after: &Members) -> bool {
         let mut changed = false;
-        for (key, _) in after.keys().filter(|(key, _)| before.author(key).is_none()) {
+        for (key, _) in after.keys().filter(|(key, _)| !before.names(key)) {
             let rooms = &mut self.0.entry(*key).or_default().rooms;
             changed |= rooms.is_empty();
             rooms.insert(scope.clone());
         }
-        for (key, _) in before.keys().filter(|(key, _)| after.author(key).is_none()) {
+        for (key, _) in before.keys().filter(|(key, _)| !after.names(key)) {
             if let Some(peer) = self.0.get_mut(key)
                 && peer.rooms.remove(scope)
                 && peer.rooms.is_empty()

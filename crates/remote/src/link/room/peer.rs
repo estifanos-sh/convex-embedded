@@ -59,14 +59,9 @@ impl Peer {
 }
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Link, Gated
-    pub fn join(&mut self, link: u32, key: &Key) {
-        match self.members.author(key) {
-            Some(author) => {
-                self.links.insert(link, Peer::new(author));
-            }
-            None => self.out.push(Out::Refuse { link }),
-        }
+    /// docs/spec/sync/peers.yaml, Link, Seated
+    pub fn join(&mut self, link: u32, author: Author) {
+        self.links.insert(link, Peer::new(author));
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
@@ -77,16 +72,18 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Fingers
     pub fn dial(&mut self) {
-        let linked: BTreeSet<Author> = self.links.values().map(|peer| peer.author).collect();
-        let convicted: BTreeSet<Author> = self
+        let convicted: Vec<Author> = self
             .room(|room| room.convicted().collect())
             .unwrap_or_default();
+        let skipped: BTreeSet<Key> = self
+            .links
+            .values()
+            .map(|peer| peer.author)
+            .chain(convicted)
+            .filter_map(|author| self.members.key(author).copied())
+            .collect();
         for key in self.overlay.links(&self.key) {
-            if self
-                .members
-                .author(&key)
-                .is_some_and(|author| !linked.contains(&author) && !convicted.contains(&author))
-            {
+            if !skipped.contains(&key) {
                 self.out.push(Out::Dial { key });
             }
         }

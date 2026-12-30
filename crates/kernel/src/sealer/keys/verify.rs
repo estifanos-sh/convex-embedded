@@ -246,7 +246,7 @@ impl Keys {
             return None;
         }
         let members = room::Members::audience(log, &*self.holdings);
-        let me = members.author(device)?;
+        let me = members.seat(&own, device)?;
         let users = members
             .seats()
             .filter_map(|(root, _)| {

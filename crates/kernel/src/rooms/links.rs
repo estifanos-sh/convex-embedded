@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Room, Dialed, Bounded
+//! docs/spec/sync/peers.yaml, Room, Seated, Dialed, Bounded
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -15,6 +15,8 @@ use crate::outbox::Outbox;
 pub(super) struct Link {
     pub(super) key: [u8; 32],
     pub(super) dialed: bool,
+    /// docs/spec/sync/peers.yaml, Seated
+    root: Option<[u8; 32]>,
     /// docs/spec/sync/peers.yaml, Room
     holds: u32,
     pub(super) sessions: BTreeMap<Scope, Hold>,
@@ -46,6 +48,10 @@ enum Inbound {
 
 /// docs/spec/sync/peers.yaml, Room
 pub(super) enum Record {
+    /// docs/spec/sync/peers.yaml, Seated
+    Am {
+        root: [u8; 32],
+    },
     Hi {
         scope: Scope,
         hold: u32,
@@ -80,6 +86,10 @@ impl Record {
                 scope.encode(&mut out);
                 out.count(*length);
             }
+            Self::Am { root } => {
+                out.u64(2);
+                out.raw(root);
+            }
         }
         out.raw(said);
         CoreEffect::Transmit {
@@ -88,18 +98,20 @@ impl Record {
         }
     }
 
-    fn read(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        let tag = input.tag(2)?;
-        let scope = Scope::read(input)?;
-        Ok(match tag {
+    /// docs/spec/sync/peers.yaml, Seated
+    fn read(input: &mut Reader<'_>, unnamed: bool) -> Result<Self, Unread> {
+        Ok(match input.tag(2 + u64::from(unnamed))? {
             0 => Self::Hi {
-                scope,
+                scope: Scope::read(input)?,
                 hold: input.u32()?,
                 answers: input.option(&mut Reader::u32)?,
             },
-            _ => Self::Said {
-                scope,
+            1 => Self::Said {
+                scope: Scope::read(input)?,
                 length: usize::try_from(input.u64()?).unwrap_or(usize::MAX),
+            },
+            _ => Self::Am {
+                root: input.array()?,
             },
         })
     }
@@ -149,6 +161,19 @@ impl Link {
             hold.session.end(held, scope);
         }
     }
+
+    /// docs/spec/sync/peers.yaml, Seated
+    fn judge(&mut self, link: u32, scope: &Scope, held: &mut Held, outbound: &mut Outbound) {
+        let room = held.get(scope).zip(self.root);
+        if room
+            .and_then(|(room, root)| room.far(&root, &self.key))
+            .is_some()
+        {
+            self.hold(link, scope, outbound);
+        } else {
+            self.leave(scope, held);
+        }
+    }
 }
 
 impl Rooms {
@@ -166,23 +191,23 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Dialed, Room
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
-        let Some(scopes) = self.devices.holding(&key) else {
+        let (Some(_), Some((_, account))) =
+            (self.devices.holding(&key), self.held.accounts().next())
+        else {
             self.unlink(link, Some(Refusal::Identity));
             return;
         };
-        let mut at = Link {
+        // docs/spec/sync/peers.yaml, Seated
+        let am = Record::Am { root: account.root };
+        self.outbound.push(am.transmit(link, &[]));
+        let at = Link {
             key,
             dialed,
+            root: None,
             holds: 0,
             sessions: BTreeMap::new(),
             inbound: Inbound::Head(Vec::new()),
         };
-        for scope in scopes
-            .iter()
-            .filter(|scope| self.held.get(scope).is_some_and(|room| room.holds(&key)))
-        {
-            at.hold(link, scope, &mut self.outbound);
-        }
         self.links.insert(link, at);
         self.devices.linked(&key);
     }
@@ -211,7 +236,7 @@ impl Rooms {
                     let had = arrived.len();
                     arrived.extend_from_slice(&bytes[..bytes.len().min(HEAD - had)]);
                     let mut reader = Reader::new(arrived);
-                    match Record::read(&mut reader) {
+                    match Record::read(&mut reader, at.root.is_none()) {
                         Ok(record) => {
                             bytes = &bytes[reader.at() - had..];
                             arrived.clear();
@@ -238,6 +263,13 @@ impl Rooms {
             return;
         };
         match record {
+            // docs/spec/sync/peers.yaml, Seated
+            Record::Am { root } => {
+                at.root = Some(root);
+                for scope in self.devices.holding(&at.key).into_iter().flatten() {
+                    at.judge(link, scope, &mut self.held, &mut self.outbound);
+                }
+            }
             Record::Said { scope, length } => {
                 let to = match at.sessions.get(&scope).map(|hold| hold.session) {
                     Some(Session::Joined { handle, .. }) => Some((scope, handle)),
@@ -266,13 +298,14 @@ impl Rooms {
                 if answers == Some(hold.number)
                     && matches!(hold.session, Session::Told { .. })
                     && let Some(room) = self.held.lend(&scope)
+                    && let Some(author) = at.root.and_then(|root| room.far(&root, &at.key))
                 {
                     let handle = self.next;
                     self.next = self.next.wrapping_add(1);
                     if matches!(scope, Scope::Account(_)) {
                         self.refusal = None;
                     }
-                    room.stream.join(handle, &at.key);
+                    room.stream.join(handle, author);
                     room.carriers.insert(handle, link);
                     hold.session = Session::Joined { far, handle };
                 }
@@ -283,11 +316,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room
     pub(super) fn seated(&mut self, scope: &Scope) {
         for (&link, at) in &mut self.links {
-            if self.held.get(scope).is_some_and(|room| room.holds(&at.key)) {
-                at.hold(link, scope, &mut self.outbound);
-            } else {
-                at.leave(scope, &mut self.held);
-            }
+            at.judge(link, scope, &mut self.held, &mut self.outbound);
         }
     }
 

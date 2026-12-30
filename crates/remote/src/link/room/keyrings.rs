@@ -6,7 +6,7 @@ use storage::room::Order;
 use super::draft::Draft;
 use super::message::Message;
 use super::peer::Greeted;
-use super::{Moved, Out, Records, Stream, Tip, Told};
+use super::{Author, Moved, Out, Records, Stream, Tip, Told};
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
@@ -30,8 +30,9 @@ impl Stream {
         })?;
         self.tips = tips;
         if !self.tips.is_empty() {
+            let me = self.me();
             for link in links {
-                let tips = self.tips_to(link);
+                let tips = self.tips_to(me, link);
                 self.out
                     .push(Out::send(link, Message::Tips { tips, reply: false }));
             }
@@ -41,12 +42,14 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Keyrings
     pub fn tell(&mut self, link: u32, reply: bool) -> Result<Moved, StorageError> {
-        Ok(self.lend(|draft, _| draft.tell_in(link, reply))?.1)
+        Ok(self
+            .lend(|draft, order| draft.tell_in(order, link, reply))?
+            .1)
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn keys(&mut self, link: u32, records: Vec<Records>) -> Result<(), StorageError> {
-        let own = self.own(link);
+        let own = self.own(self.me(), link);
         let records: Vec<Records> = records
             .into_iter()
             .filter(|records| records.root == self.ring)
@@ -76,17 +79,21 @@ impl Stream {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Keyrings
-    fn own(&self, link: u32) -> bool {
-        let own = self.members.author(&self.key).map(|author| author.account);
-        self.links
-            .get(&link)
-            .is_some_and(|peer| Some(peer.author.account) == own)
+    /// docs/spec/sync/peers.yaml, Seated
+    #[must_use]
+    pub fn far(&self, link: u32) -> Option<Author> {
+        self.links.get(&link).map(|peer| peer.author)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room, Keyrings, Seated
+    fn own(&self, me: Option<Author>, link: u32) -> bool {
+        me.zip(self.far(link))
+            .is_some_and(|(me, far)| me.account == far.account)
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    fn tips_to(&self, link: u32) -> Vec<Tip> {
-        let own = self.own(link);
+    fn tips_to(&self, me: Option<Author>, link: u32) -> Vec<Tip> {
+        let own = self.own(me, link);
         self.tips
             .iter()
             .map(|tip| Tip {
@@ -99,11 +106,11 @@ impl Stream {
 
 impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Keyrings
-    pub(super) fn tell_in(&mut self, link: u32, reply: bool) {
+    pub(super) fn tell_in(&mut self, order: &Order<'_, '_>, link: u32, reply: bool) {
         if (self.stream.tips.is_empty() && !reply) || !self.connected(link) {
             return;
         }
-        let tips = self.stream.tips_to(link);
+        let tips = self.stream.tips_to(Some(order.room.me()), link);
         self.send(link, Message::Tips { tips, reply });
     }
 
@@ -115,7 +122,7 @@ impl Draft<'_> {
         tips: Vec<Tip>,
         reply: bool,
     ) {
-        let own = self.stream.own(link);
+        let own = self.stream.own(Some(order.room.me()), link);
         let tips: Vec<Tip> = tips
             .into_iter()
             .filter(|tip| tip.root == self.stream.ring)
@@ -138,8 +145,9 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
-    pub(super) fn brought(&mut self, link: u32, records: Vec<Records>) {
-        let (ring, own) = (self.stream.ring, self.stream.own(link));
+    pub(super) fn brought(&mut self, order: &Order<'_, '_>, link: u32, records: Vec<Records>) {
+        let own = self.stream.own(Some(order.room.me()), link);
+        let ring = self.stream.ring;
         self.delta.brought.extend(
             records
                 .into_iter()

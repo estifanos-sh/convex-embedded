@@ -37,7 +37,7 @@ impl Draft<'_> {
             Message::Proof { proof } => self.proof(order, link, *proof),
             Message::Chain { headers } => self.compare(order, link, headers),
             Message::Tips { tips, reply } => self.told_tips(order, link, tips, reply),
-            Message::Keys { records } => self.brought(link, records),
+            Message::Keys { records } => self.brought(order, link, records),
             Message::Undecided { records } => self.undecided(order, link, records),
             Message::Rejected {
                 author,
@@ -96,7 +96,7 @@ impl Draft<'_> {
                 },
             );
         }
-        self.tell_in(link, false);
+        self.tell_in(order, link, false);
         if self.stream.custody.up() {
             self.send(link, Message::Lane { up: true });
         }

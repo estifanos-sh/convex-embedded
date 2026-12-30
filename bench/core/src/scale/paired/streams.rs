@@ -29,8 +29,55 @@ struct End {
     ended: Vec<&'static str>,
     /// The room author heading the last frame its core sent.
     author: Option<[u8; 8]>,
+    /// The room author heading the first frame its core sent since a row forgot it.
+    first: Option<[u8; 8]>,
+    /// What becomes of the `Am` its core sends.
+    am: Am,
     /// The audience each `hi` its core sent names.
     named: Vec<String>,
+}
+
+impl End {
+    /// The record the device's core sent, handed to its endpoint.
+    fn transmit(&mut self, link: u32, mut bytes: Vec<u8>, inputs: &mut Vec<CoreInput<'static>>) {
+        if is_am(&bytes) {
+            match self.am {
+                Am::Sent => {}
+                Am::Dropped => return,
+                Am::Renamed(root) => bytes = am(&root),
+            }
+        }
+        let sent = said(&bytes).and_then(framed);
+        let author = sent.and_then(|sent| sent.first_chunk().copied());
+        self.author = author.or(self.author);
+        self.first = self.first.or(author);
+        self.named.extend(hi_named(&bytes));
+        if self.unsent.send(&mut self.endpoint, Link(link), bytes) {
+            inputs.push(CoreInput::Writable { link });
+        }
+    }
+}
+
+/// What becomes of the record that names a device's account on a link
+/// (docs/spec/sync/peers.yaml, Seated).
+#[derive(Clone, Copy, Default)]
+enum Am {
+    #[default]
+    Sent,
+    Dropped,
+    Renamed([u8; 32]),
+}
+
+/// The record `bytes` names where it is an `Am`.
+fn is_am(bytes: &[u8]) -> bool {
+    value::Reader::new(bytes).u64().ok() == Some(2)
+}
+
+fn am(root: &[u8; 32]) -> Vec<u8> {
+    let mut record = value::Writer::new();
+    record.u64(2);
+    record.raw(root);
+    record.finish()
 }
 
 /// Each device's endpoint, `None` until its core listens, and the clock they share.
@@ -78,7 +125,16 @@ impl Wire {
             .iter()
             .map(|end| end.as_ref().map(|end| end.endpoint.key()))
             .collect();
-        let held = self.ends.get_mut(at).ok_or("no such device")?;
+        // A third device has no endpoint of the wire's: its dials reach no one.
+        let Some(held) = self.ends.get_mut(at) else {
+            return Ok(match effect {
+                CoreEffect::Dial { key, .. } => {
+                    inputs.push(CoreInput::Dialed { key, link: None });
+                    None
+                }
+                effect => Some(effect),
+            });
+        };
         match effect {
             CoreEffect::Listen {
                 contract,
@@ -103,6 +159,8 @@ impl Wire {
                     heard: 0,
                     ended: Vec::new(),
                     author: None,
+                    first: None,
+                    am: Am::Sent,
                     named: Vec::new(),
                 });
                 inputs.push(CoreInput::Endpoint {
@@ -143,14 +201,7 @@ impl Wire {
             }
             CoreEffect::Transmit { link, bytes } => {
                 if let Some(end) = held {
-                    let sent = said(&bytes).and_then(framed);
-                    end.author = sent
-                        .and_then(|sent| sent.first_chunk().copied())
-                        .or(end.author);
-                    end.named.extend(hi_named(&bytes));
-                    if end.unsent.send(&mut end.endpoint, Link(link), bytes) {
-                        inputs.push(CoreInput::Writable { link });
-                    }
+                    end.transmit(link, bytes, inputs);
                 }
             }
             CoreEffect::Unlink { link, refusal } => {
@@ -254,6 +305,20 @@ impl Wire {
         Ok(())
     }
 
+    /// A second `Am` written by hand on device `at`'s stream.
+    fn named_again(&mut self, at: usize) -> Result<(), String> {
+        let end = self.ends[at].as_mut().ok_or("no endpoint")?;
+        let link = *end.links.first().ok_or("no link")?;
+        end.unsent.send(&mut end.endpoint, link, am(&[7; 32]));
+        Ok(())
+    }
+
+    fn end_mut(&mut self, at: usize) -> Result<&mut End, String> {
+        self.ends[at]
+            .as_mut()
+            .ok_or_else(|| "no endpoint".to_owned())
+    }
+
     fn end(&self, at: usize) -> Result<&End, String> {
         self.ends[at]
             .as_ref()
@@ -319,15 +384,20 @@ fn audience(world: &mut World, at: usize, invited: bool) -> Result<Value, String
             ("name", Value::String("Room".to_owned())),
         ]),
     )?;
-    if !invited {
-        return Ok(created);
+    if invited {
+        join(world, &created, 1, "bob")?;
     }
+    Ok(created)
+}
+
+/// Device `at`'s user `user` made a member of `space` by device 0's invite link.
+fn join(world: &mut World, space: &Value, at: usize, user: &str) -> Result<(), String> {
     world.call(
         0,
         CallKind::Mutation,
         "_embedded/keys:invite",
         &object(&[
-            ("audience", created.clone()),
+            ("audience", space.clone()),
             ("url", Value::String(URL.to_owned())),
         ]),
     )?;
@@ -339,7 +409,7 @@ fn audience(world: &mut World, at: usize, invited: bool) -> Result<Value, String
         .map(|(_, text)| text.to_owned())
         .ok_or("no invite link")?;
     world.call(
-        1,
+        at,
         CallKind::Mutation,
         "_embedded/keys:unlock",
         &object(&[("value", Value::String(link))]),
@@ -349,13 +419,13 @@ fn audience(world: &mut World, at: usize, invited: bool) -> Result<Value, String
         CallKind::Mutation,
         "members:create",
         &object(&[
-            ("space", created.clone()),
-            ("user", Value::String("bob".to_owned())),
-            ("name", Value::String("bob".to_owned())),
+            ("space", space.clone()),
+            ("user", Value::String(user.to_owned())),
+            ("name", Value::String(user.to_owned())),
             ("role", Value::String("editor".to_owned())),
         ]),
     )?;
-    Ok(created)
+    Ok(())
 }
 
 /// Device `at`'s watch of its spaces, which keeps every audience needed
@@ -631,6 +701,16 @@ fn unlock(world: &mut World, at: usize, value: String) -> Result<(), String> {
         .map(drop)
 }
 
+fn online(world: &mut World) -> Result<(), String> {
+    for at in 0..2 {
+        let peer = world.peer_mut(at)?;
+        peer.online = true;
+        peer.driven
+            .drive(vec![CoreInput::Network { online: true }])?;
+    }
+    world.settle()
+}
+
 /// Two devices of one account: a row of a table naming no audience, written on one while the
 /// deployment is out of reach, shows on the other over their account's own link.
 fn account((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), String> {
@@ -684,6 +764,182 @@ fn account((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), 
     ))
 }
 
+fn spelled(author: Option<[u8; 8]>) -> String {
+    author.map_or_else(
+        || "none".to_owned(),
+        |author| {
+            let at = |from: usize| {
+                u32::from_le_bytes([
+                    author[from],
+                    author[from + 1],
+                    author[from + 2],
+                    author[from + 3],
+                ])
+            };
+            format!("({}, {})", at(0), at(4))
+        },
+    )
+}
+
+/// Device `at`'s key in a request to the account whose root starts as `root` does, as anyone
+/// holding the key can spell it.
+fn request(world: &World, at: usize, root: &[u8; 32]) -> Result<String, String> {
+    let seed = world
+        .peer(at)?
+        .driven
+        .core
+        .seed()
+        .ok_or("a device with no seed")?;
+    let device = seal::Device::new(seed.bytes()).map_err(|_| "no device".to_owned())?;
+    Ok(seal::Request::new(&device, root)
+        .map_err(|_| "no request".to_owned())?
+        .text())
+}
+
+fn prefix(fingerprint: &str) -> Result<[u8; 32], String> {
+    let digits: String = fingerprint.split(' ').collect();
+    let number: u128 = digits.parse().map_err(|_| "no fingerprint".to_owned())?;
+    let mut root = [0; 32];
+    root[..16].copy_from_slice(&number.to_be_bytes());
+    Ok(root)
+}
+
+/// Alice's and Bob's devices in one audience, and Eve a member whose root sorts `later` than
+/// Alice's, whose account log then approves Alice's device's key. Alice's writes reach Bob over
+/// the link with Eve a member and again once she left.
+fn shadowed_in(
+    (pack, program, dir): (&str, &str, &Path),
+    later: bool,
+) -> Result<(bool, String), String> {
+    let (mut world, space, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
+    let ann = state(&mut world, 0, "fingerprint")?;
+    let mut eve = None;
+    for (session, user) in [
+        "carol", "dave", "erin", "frank", "grace", "heidi", "ivan", "judy",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let session = u32::try_from(session).map_err(|error| error.to_string())? + 10;
+        let at = device(&mut world, (pack, dir), (user, session))?;
+        let theirs = state(&mut world, at, "fingerprint")?;
+        if (theirs > ann) == later {
+            eve = Some((at, user, theirs));
+            break;
+        }
+    }
+    let (eve, user, fingerprint) = eve.ok_or("no root sorts as asked")?;
+    // A request's name is the public its approver wraps to, which it reads among its own
+    // principal's alone: her second device's, after her request's 103 symbols of Alice's key.
+    let other = device(&mut world, (pack, dir), (user, 30))?;
+    let theirs = state(&mut world, other, "request")?;
+    let text = format!(
+        "{}{}",
+        &request(&world, 0, &prefix(&fingerprint)?)?[..103],
+        &theirs[103..]
+    );
+    join(&mut world, &space, eve, user)?;
+    let scanned = state(&mut world, eve, "fingerprint")?;
+    unlock(&mut world, 0, scanned)?;
+    list(&mut world, eve)?;
+    unlock(&mut world, eve, text)?;
+    world.settle()?;
+    list(&mut world, 0)?;
+    list(&mut world, 1)?;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    let wire = world.wire.as_mut().ok_or("no wire")?;
+    wire.end_mut(0)?.first = None;
+    let before = arrived(&mut world, 0, std::slice::from_ref(&space))?;
+    let author = world.wire.as_ref().ok_or("no wire")?.end(0)?.first;
+    online(&mut world)?;
+    let member = within(
+        &mut world.socket,
+        "members",
+        "user",
+        &Value::String(user.to_owned()),
+    )?;
+    world.call(
+        eve,
+        CallKind::Mutation,
+        "members:remove",
+        &object(&[("id", member)]),
+    )?;
+    world.settle()?;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    let after = arrived(&mut world, 0, std::slice::from_ref(&space))?;
+    let author = spelled(author);
+    Ok((
+        author == "(1, 1)" && before == 1 && after == 1,
+        format!(
+            "first frame of {author}; shown with eve a member: {before}, once she left: {after}"
+        ),
+    ))
+}
+
+fn shadowed((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), String> {
+    let mut pass = true;
+    let mut found = Vec::new();
+    for later in [true, false] {
+        let dir = dir.join(if later { "later" } else { "earlier" });
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        super::super::device::entropy_reset();
+        let (passed, said) = shadowed_in((pack, program, &dir), later)?;
+        pass &= passed;
+        found.push(format!("eve sorts later {later}: {said}"));
+    }
+    Ok((pass, found.join("; ")))
+}
+
+/// A link whose far end holds no name yet, one that names a root which does not seat its key, and
+/// one that names itself twice (docs/spec/sync/peers.yaml, Seated).
+fn unnamed((pack, program, dir): (&str, &str, &Path)) -> Result<(bool, String), String> {
+    let (mut world, space, _) = space(pack, program, dir, 1, Some(Wire::new()))?;
+    list(&mut world, 0)?;
+    list(&mut world, 1)?;
+    let room = world
+        .peer(0)?
+        .seats()
+        .next()
+        .map(|room| room.audience.clone())
+        .ok_or("device 0 reports no room")?;
+    let mut pass = true;
+    let mut found = Vec::new();
+    for (case, am) in [("unnamed", Am::Dropped), ("renamed", Am::Renamed([7; 32]))] {
+        let wire = world.wire.as_mut().ok_or("no wire")?;
+        wire.end_mut(0)?.am = am;
+        wire.end_mut(1)?.named.clear();
+        cut(&mut world)?;
+        let wire = world.wire.as_ref().ok_or("no wire")?;
+        let held = wire
+            .end(1)?
+            .named
+            .iter()
+            .filter(|name| **name == room)
+            .count();
+        let links = wire.end(1)?.links.len();
+        pass &= held == 0 && links == 1;
+        found.push(format!("{case}: {held} hi for the room, {links} links"));
+    }
+    let wire = world.wire.as_mut().ok_or("no wire")?;
+    wire.end_mut(0)?.am = Am::Sent;
+    cut(&mut world)?;
+    offline(&mut world)?;
+    let shown = arrived(&mut world, 0, std::slice::from_ref(&space))?;
+    let wire = world.wire.as_mut().ok_or("no wire")?;
+    let ends = wire.end(0)?.ended.len();
+    wire.named_again(0)?;
+    world.settle()?;
+    let wire = world.wire.as_ref().ok_or("no wire")?;
+    let ended = wire.end(0)?.ended.get(ends..).unwrap_or_default().join(" ");
+    pass &= shown == 1 && ended.starts_with("limit");
+    found.push(format!(
+        "named: {shown} of 1; named twice: link ended {ended}"
+    ));
+    Ok((pass, found.join("; ")))
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let ([pack, program, dir] | [pack, program, dir, _]) = args else {
         eprintln!("usage: streams <notes pack> <deployment socket> <dir> [rooms]");
@@ -696,7 +952,9 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         .unwrap_or(101);
     let begun = Instant::now();
     for case in std::env::var("STREAMS_CASES")
-        .unwrap_or_else(|_| "shared,late,stranger,released,unseated,forged,account".to_owned())
+        .unwrap_or_else(|_| {
+            "shared,late,stranger,released,unseated,forged,account,shadowed,unnamed".to_owned()
+        })
         .split(',')
     {
         let dir = Path::new(dir).join(format!("{case}{}", begun.elapsed().as_nanos()));
@@ -713,6 +971,8 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
                 "unseated" => signer(at, true),
                 "forged" => signer(at, false),
                 "account" => account(at),
+                "shadowed" => shadowed(at),
+                "unnamed" => unnamed(at),
                 _ => stranger(at),
             });
         let (pass, found) = ran.unwrap_or_else(|error| (false, error));

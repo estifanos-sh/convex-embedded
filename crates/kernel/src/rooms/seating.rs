@@ -91,7 +91,7 @@ impl Rooms {
                 let keyed = seat
                     .members
                     .keys()
-                    .any(|(key, _)| room.members.author(key).is_none());
+                    .any(|(key, author)| room.members.key(author) != Some(key));
                 self.unshown
                     .join(room.stream.seat(seat.me, &seat.members, covers)?);
                 room.release(&seat.scope, step, &mut self.outbound)?;

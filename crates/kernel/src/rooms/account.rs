@@ -23,7 +23,7 @@ impl Approval {
         (log, read): (Vec<(Digest, Era)>, bool),
         (tables, rule): (Tables, Rule),
     ) -> Self {
-        let Some(me) = members.author(device) else {
+        let Some(me) = members.seat(&root, device) else {
             return Self::Awaited;
         };
         Self::Approved(Box::new(Seated {

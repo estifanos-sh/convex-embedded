@@ -11,7 +11,8 @@ pub struct Members {
     roots: BTreeMap<Key, Account>,
     places: BTreeMap<u32, Key>,
     authors: BTreeMap<Author, Key>,
-    keys: BTreeMap<Key, Author>,
+    /// docs/spec/sync/peers.yaml, Seated
+    keys: BTreeMap<(Key, Key), Author>,
     vacated: BTreeSet<Author>,
 }
 
@@ -54,7 +55,7 @@ impl Members {
                 .filter(|device| device.kind == Kind::Device)
             {
                 if let Some(at) = account.seated(&device.key) {
-                    members.sit(author(at), device.key);
+                    members.sit(member.key, author(at), device.key);
                 }
             }
             members.vacated.extend(account.vacated().map(author));
@@ -81,7 +82,7 @@ impl Members {
                 .copied()
                 .unwrap_or_default();
             members.admit(member.key, Account { place, admitted });
-            members.sit(author(place), member.key);
+            members.sit(*log.root(), author(place), member.key);
         }
         members.vacated = log.vacated().filter_map(place).map(author).collect();
         members
@@ -92,14 +93,24 @@ impl Members {
         self.roots.insert(root, account);
     }
 
-    fn sit(&mut self, author: Author, key: Key) {
+    fn sit(&mut self, root: Key, author: Author, key: Key) {
         self.authors.insert(author, key);
-        self.keys.insert(key, author);
+        self.keys.insert((key, root), author);
     }
 
+    /// docs/spec/sync/peers.yaml, Seated
     #[must_use]
-    pub fn author(&self, key: &Key) -> Option<Author> {
-        self.keys.get(key).copied()
+    pub fn seat(&self, root: &Key, key: &Key) -> Option<Author> {
+        self.keys.get(&(*key, *root)).copied()
+    }
+
+    /// docs/spec/sync/peers.yaml, Seated
+    #[must_use]
+    pub fn names(&self, key: &Key) -> bool {
+        self.keys
+            .range((*key, [0; 32])..=(*key, [u8::MAX; 32]))
+            .next()
+            .is_some()
     }
 
     #[must_use]
@@ -129,7 +140,7 @@ impl Members {
     }
 
     pub fn keys(&self) -> impl Iterator<Item = (&Key, Author)> + '_ {
-        self.keys.iter().map(|(key, author)| (key, *author))
+        self.keys.iter().map(|((key, _), author)| (key, *author))
     }
 
     pub fn seats(&self) -> impl Iterator<Item = (&Key, &Account)> + '_ {

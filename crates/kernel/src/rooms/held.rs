@@ -54,15 +54,11 @@ impl Room {
         self.members.keys().any(|(key, _)| key != me)
     }
 
-    pub(super) fn holder(&self, key: &[u8; 32]) -> Option<&Digest> {
-        self.members.root(self.members.author(key)?.account)
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn holds(&self, key: &[u8; 32]) -> bool {
+    /// docs/spec/sync/peers.yaml, Seated
+    pub(super) fn far(&self, root: &[u8; 32], key: &[u8; 32]) -> Option<Author> {
         self.members
-            .author(key)
-            .is_some_and(|author| !self.withheld.contains(&author.account))
+            .seat(root, key)
+            .filter(|author| !self.withheld.contains(&author.account))
     }
 
     /// docs/spec/sync/peers.yaml, Observed

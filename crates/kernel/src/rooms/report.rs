@@ -41,7 +41,7 @@ impl Rooms {
         let (seen, rooms) = self.held.moved(self.observation.seen);
         let parts: Vec<(Scope, PeersPart)> = rooms
             .filter_map(|(scope, room)| {
-                let part = part(&self.links, room);
+                let part = part(room);
                 (room.reported.as_ref() != Some(&part)).then(|| (scope.clone(), part))
             })
             .collect();
@@ -143,13 +143,13 @@ fn lived(at: u32, link: &Link) -> PeersLink {
 }
 
 /// docs/spec/sync/peers.yaml, Observed
-fn part(links: &BTreeMap<u32, Link>, room: &Room) -> PeersPart {
+fn part(room: &Room) -> PeersPart {
     let name = room.stream.name();
     let routes = room.stream.routes();
     let reported = room
         .table
         .as_ref()
-        .map(|_| audience_part(links, name, room, &routes));
+        .map(|_| audience_part(name, room, &routes));
     PeersPart {
         scope: PeersScope {
             table: room.table.clone(),
@@ -173,12 +173,7 @@ fn part(links: &BTreeMap<u32, Link>, room: &Room) -> PeersPart {
 }
 
 /// docs/spec/sync/peers.yaml, Observed
-fn audience_part(
-    links: &BTreeMap<u32, Link>,
-    row: &str,
-    room: &Room,
-    routes: &[(Author, Route)],
-) -> PeersRoom {
+fn audience_part(row: &str, room: &Room, routes: &[(Author, Route)]) -> PeersRoom {
     let routes: BTreeMap<Author, &Route> = routes
         .iter()
         .map(|(author, route)| (*author, route))
@@ -188,9 +183,10 @@ fn audience_part(
         .authors()
         .filter_map(|author| Some(((author.account, room.members.key(*author)?), *author)))
         .collect();
+    // docs/spec/sync/peers.yaml, Seated
     let through = |handle: u32| {
-        let link = links.get(room.carriers.get(&handle)?)?;
-        room.users.get(room.holder(&link.key)?)
+        let far = room.stream.far(handle)?;
+        room.users.get(room.members.root(far.account)?)
     };
     let me = room.stream.me();
     let members = room
