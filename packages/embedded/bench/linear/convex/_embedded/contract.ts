@@ -1655,7 +1655,22 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
+    "count": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "edit": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
     "mine": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "minePage": {
       "kind": "query",
       "placement": "replicated",
       "visibility": "public"
@@ -3802,7 +3817,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "ad72af30f4b0c1ccb19a163bec76f2302fd0c72697bbf98ddb42cf59ae8962d5";
+export const moduleGraphHash = "a75ecdc327030d74a385fa148cd44e4a1e06ec567af1a11c6f9c9a0a80ff31ec";
 
 export const schemaHash = "5b136477afa8d2df986eee204fdd3f8d0370e5a4501a8b63f6c281f4d1c4f404";
 
