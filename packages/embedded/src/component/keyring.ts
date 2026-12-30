@@ -1653,12 +1653,15 @@ export class Keyrings {
     Keyrings.decoded(wrap.bytes, readWrap, "a wrap");
     if (Hex.decode(wrap.member)?.length !== 32 || wrap.recipient.byteLength !== 32)
       throw refused("a wrap's member or recipient is not 32 bytes");
-    const second = known.fresh.has(wrap.key)
-      ? known.wrapped.has(wrap.member)
-      : (await Staged.wrap(ctx.db, head._id, wrap.key, wrap.member)) !== null;
-    if (second) throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
+    const held = known.fresh.has(wrap.key)
+      ? null
+      : await Staged.wrap(ctx.db, head._id, wrap.key, wrap.member);
+    if (known.wrapped.has(wrap.member) || (held !== null && "bytes" in held))
+      throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
     known.wrapped.add(wrap.member);
-    await ctx.db.insert("wraps", { keyring: head._id, ...wrap });
+    const row = { keyring: head._id, ...wrap };
+    if (held === null) await ctx.db.insert("wraps", row);
+    else await ctx.db.replace("wraps", held._id, row);
   }
 
   async #filed(

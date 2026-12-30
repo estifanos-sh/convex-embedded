@@ -1789,6 +1789,10 @@ Retained:
     staging's, and every row of a root another root's first `Key` outran; a wrap of any generation
     but the newest or one staged is refused, so a keyring holds one wrap a member of its newest
     generation however often it is re-keyed, and a `Remove` deletes the removed member's wrap. A
+    mark or a `left` claim of a `Key` (Staged) is no wrap: once the `Key` is ordered no claim is
+    counted again, so the wrap of a member who stands takes the claim's slot, and nothing takes a
+    wrap's (`lean/Embedded/RoomStanding.lean`, `mark_blocks_the_wrap`, `late_wraps_standing`,
+    `wrap_keeps_its_slot`, `late_fills`). A
     newest key opens every earlier one through `prev` (Keyring), so no member needs a superseded
     wrap. Wraps are filed only to members the log names. Sender records are kept for every
     generation, each opening the values sealed under its sender key.

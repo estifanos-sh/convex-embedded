@@ -47,6 +47,9 @@ names no member and no length but its anchor.
   wrapped member's recipient ends the staging; the `Key` is ordered on a live staging of as many
   wraps as the count. An entry kills when a place it moves passes a dismissal (`died`), whatever
   the dismissed device signed: one read a place, and every death is covered.
+* **A mark is no wrap** (`mark_blocks_the_wrap`, `late_wraps_standing`, `wrap_keeps_its_slot`,
+  `late_fills`): once the `Key` is ordered a claim says nothing, so the wrap of a member who
+  stands takes its slot, and nothing takes a wrap's.
 * **Judged at its place** (`judged_at_place`, `dismissed_signs_nothing`, `place_mono`).
 * **Re-admission** (`dropped_returns`, `chosen_stays`, `added_once`, `rowless_waits`,
   `late_row_lost`, `one_op_cannot_tell`, `fold_tells`, `honest_guest_returns`): a dropped account
@@ -1905,6 +1908,73 @@ def refiled (logs : Nat → List AOp) (es : List Entry) (accounts : List Nat) : 
   accounts.foldl (fun s m => match recipient logs es m with
     | some g => s.file .whole logs es m g
     | none => s) marked
+
+/-! ### A wrap into a marked slot
+
+A generation keeps one row an account: a claim filed for its `Key`, a wrap or a mark, or the wrap
+an `Add` or `Invited` files after it. Once the `Key` is ordered no claim is counted again, so a
+mark says nothing and nothing reads it. Its row stays, since the pages that filed it are not
+walked again, and the wrap of an account that stands takes its slot. -/
+
+/-- A wrap holds `m`'s slot. -/
+def Stage.wrapped (s : Stage) (m : Nat) : Bool := s.wraps.any (·.1 == m)
+
+/-- Files `m`'s wrap at `g` into the ordered generation `s`; `held` says which claim holds a slot
+against it. The rule is `Stage.wrapped`; before it, any claim did (`Stage.claims`). -/
+def Stage.late (held : Stage → Nat → Bool) (logs : Nat → List AOp) (es : List Entry) (m g : Nat)
+    (s : Stage) : Stage :=
+  if (replay .closed logs es).now m == some .member && recipient logs es m == some g && !held s m
+  then { s with wraps := (m, g) :: s.wraps, marks := s.marks.filter (· != m) }
+  else s
+
+/-- **A mark kept its slot against the wrap.** G is dropped and marked, and the `Key` ordered; Ann
+adds G back. Held by any claim G is never wrapped; held by a wrap alone G is, at its recipient, and
+the mark is gone. -/
+theorem mark_blocks_the_wrap :
+    let es := [past, addG, root]
+    let back : Entry := ⟨0, 0, 4, .add 1 1⟩
+    let filed := ((opened es).file .whole world es 0 1).mark .whole world es 1
+    filed.keys .whole world es = true ∧
+    filed.marks = [1] ∧
+    (replay .closed world (back :: es)).now 1 = some .member ∧
+    recipient world (back :: es) 1 = some 0 ∧
+    (filed.late Stage.claims world (back :: es) 1 0).wrapped 1 = false ∧
+    (filed.late Stage.wrapped world (back :: es) 1 0).wraps = [(1, 0), (0, 1)] ∧
+    (filed.late Stage.wrapped world (back :: es) 1 0).marks = [] := by decide
+
+/-- **Nobody removed or dropped is wrapped by it**: a wrap it adds is of an account that stands. -/
+theorem late_wraps_standing (held : Stage → Nat → Bool) (logs : Nat → List AOp) (es : List Entry)
+    (m g : Nat) (s : Stage) (w : Nat × Nat) (h : w ∈ (s.late held logs es m g).wraps) :
+    w ∈ s.wraps ∨ (w = (m, g) ∧ (replay .closed logs es).now m = some .member) := by
+  unfold Stage.late at h
+  split at h
+  · rename_i hc
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    simp only [List.mem_cons] at h
+    exact h.elim (fun h => .inr ⟨h, hc.1.1⟩) .inl
+  · exact .inl h
+
+/-- **A wrap is never replaced**, by a later wrap or by a mark. -/
+theorem wrap_keeps_its_slot (ends : Ends) (logs : Nat → List AOp) (es : List Entry) (m g : Nat)
+    (s : Stage) (h : s.wrapped m = true) :
+    s.late Stage.wrapped logs es m g = s ∧ s.mark ends logs es m = s := by
+  have claimed : s.claims m = true := by
+    unfold Stage.claims
+    unfold Stage.wrapped at h
+    simp [h]
+  exact ⟨by simp [Stage.late, h], by simp [Stage.mark, claimed]⟩
+
+/-- **An account that stands and holds no wrap takes one**, marked or not. -/
+theorem late_fills (logs : Nat → List AOp) (es : List Entry) (m g : Nat) (s : Stage)
+    (member : (replay .closed logs es).now m = some .member)
+    (at_ : recipient logs es m = some g) (free : s.wrapped m = false) :
+    (s.late Stage.wrapped logs es m g).wrapped m = true ∧
+      m ∉ (s.late Stage.wrapped logs es m g).marks := by
+  have filed : s.late Stage.wrapped logs es m g
+      = { s with wraps := (m, g) :: s.wraps, marks := s.marks.filter (· != m) } := by
+    simp [Stage.late, member, at_, free]
+  rw [filed]
+  exact ⟨by simp [Stage.wrapped], by simp⟩
 
 /-! ## A successor's count
 
