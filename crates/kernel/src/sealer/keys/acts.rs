@@ -1097,8 +1097,27 @@ impl Keys {
                     log.killed(),
                 )
             });
+        // docs/spec/sync/keys.yaml, Reappended
+        let old = (self.roots.get(&root)).and_then(|name| {
+            self.audiences
+                .get(name)?
+                .prior
+                .as_deref()?
+                .ring
+                .log
+                .as_ref()
+        });
+        let asked = old.map(|old| {
+            let from = signed
+                .iter()
+                .filter_map(|each| Some(&each.body.from.as_ref()?.tip));
+            (*old.root(), old.claimed([], from, u32::MAX))
+        });
+        let asked = asked.map(|(old, nodes)| (old, self.node_rows(&nodes)));
         let stored = keyed(&bytes);
         let rows = self.node_rows(&nodes);
+        let first = self.appended + 1;
+        self.claim_ahead(asked);
         let appended = self.append(Some(&root), None, bytes, wraps, Vec::new());
         if !rows.is_empty() {
             self.amend(appended, "claims", value::Value::Array(rows));
@@ -1111,7 +1130,7 @@ impl Keys {
             generation,
             ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
         };
-        self.ordering(at, root, (appended, appended), proposed);
+        self.ordering(at, root, (appended, first), proposed);
         Ok(appended)
     }
 

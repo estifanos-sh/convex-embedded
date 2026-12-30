@@ -476,8 +476,10 @@ Reappended:
     refused, by every verifier and the deployment alike, and so is one that passes over a `Remove`
     the old log holds between them of a member the successor names, so the successor's place in
     the old log never passes a removal it still owes and a removal is never lost
-    (`lean/Embedded/Reappend.lean`, `skipping_loses`, `fixed_keeps`). A witness decides what it
-    drops by the members the successor names, so it walks the old log again from the newest
+    (`lean/Embedded/Reappend.lean`, `skipping_loses`, `fixed_keeps`). A run that carries an `Invite`
+    goes behind the claims that settle that invite's node in the old log, sent and resent with it,
+    so the deployment answers whether the invite it moves is live (Anchored). A witness decides what
+    it drops by the members the successor names, so it walks the old log again from the newest
     re-append whenever the successor moves, and the first entry it carries is always admitted
     (`honest_admitted`, `honest_done`). Until a witness re-appends a `Remove`, the member it names
     holds the successor's generations as a member at its stated length did: a device that did not
