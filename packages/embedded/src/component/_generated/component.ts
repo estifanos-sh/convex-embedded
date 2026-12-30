@@ -192,11 +192,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          claims?: Array<{
-            claim: "mark" | "left";
-            key: string;
-            member: string;
-          }>;
+          claims?: Array<
+            | { claim: "mark" | "left"; key: string; member: string }
+            | { claim: "node"; node: number }
+          >;
           entries: Array<ArrayBuffer>;
           escrows?: Array<{ bytes: ArrayBuffer; invite: string; key: string }>;
           invite?: {
@@ -1110,11 +1109,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replayed?: true;
           retired?: Array<string>;
           roots?: Array<{
-            claims?: Array<{
-              claim: "mark" | "left";
-              key: string;
-              member: string;
-            }>;
+            claims?: Array<
+              | { claim: "mark" | "left"; key: string; member: string }
+              | { claim: "node"; node: number }
+            >;
             entries: Array<ArrayBuffer>;
             escrows?: Array<{
               bytes: ArrayBuffer;
@@ -1436,11 +1434,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             resealed?: Array<string>;
             retired?: Array<string>;
             roots?: Array<{
-              claims?: Array<{
-                claim: "mark" | "left";
-                key: string;
-                member: string;
-              }>;
+              claims?: Array<
+                | { claim: "mark" | "left"; key: string; member: string }
+                | { claim: "node"; node: number }
+              >;
               entries: Array<ArrayBuffer>;
               escrows?: Array<{
                 bytes: ArrayBuffer;

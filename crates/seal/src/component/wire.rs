@@ -408,6 +408,11 @@ impl Answer {
                 out.byte(5);
                 refused.encode(out);
             }
+            Self::Unsettled { node, until } => {
+                out.byte(6);
+                out.u32(*node);
+                out.u32(*until);
+            }
         }
     }
 
@@ -417,7 +422,7 @@ impl Answer {
 }
 
 fn decode_answer(input: &mut Reader<'_>) -> Result<Answer, Unread> {
-    Ok(match input.tag(6)? {
+    Ok(match input.tag(7)? {
         0 => Answer::Asks(input.list(&mut |input| Ref::decode(input))?),
         1 => Answer::Ordered {
             head: {
@@ -442,7 +447,11 @@ fn decode_answer(input: &mut Reader<'_>) -> Result<Answer, Unread> {
         },
         3 => Answer::Live(input.bool()?),
         4 => Answer::Tenures(input.list(&mut |input| Tenure::decode(input))?),
-        _ => Answer::Refused(Refused::decode(input)?),
+        5 => Answer::Refused(Refused::decode(input)?),
+        _ => Answer::Unsettled {
+            node: input.u32()?,
+            until: input.u32()?,
+        },
     })
 }
 

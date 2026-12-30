@@ -95,7 +95,10 @@ export const escrowValidator = () =>
 export const stageValidator = () => v.object({ key: v.string(), device: v.string() });
 /** {@link Staging} */
 export const claimValidator = () =>
-  v.object({ key: v.string(), member: v.string(), claim: unwrappedValidator() });
+  v.union(
+    v.object({ key: v.string(), member: v.string(), claim: unwrappedValidator() }),
+    v.object({ claim: v.literal("node"), node: v.number() }),
+  );
 export const appendedValidator = () =>
   v.object({
     root: v.optional(v.string()),
@@ -320,7 +323,14 @@ export class Keyrings {
       (await this.#refiled(call, head))
     )
       return { filed: true };
-    if (seat === undefined) throw refuse(DENIED);
+    // docs/spec/sync/keys.yaml, Anchored
+    const claiming =
+      entries.length === 0 &&
+      call.wraps.length === 0 &&
+      call.senders.length === 0 &&
+      call.stage === undefined;
+    if (seat === undefined && !(claiming && admitted.fold?.bounded(head) !== undefined))
+      throw refuse(DENIED);
     if (
       call.invite !== undefined &&
       entries.filter(({ entry }) => entry.body.op.op === "invite").length !== 1
@@ -496,19 +506,20 @@ export class Keyrings {
       generation = stage.key;
       stager = await this.#stager(draft, stage);
     }
-    if (generation === undefined && (call.claims?.length ?? 0) > 0)
+    const nodes = (call.claims ?? []).filter((claim) => claim.claim === "node");
+    if (generation === undefined && (call.claims?.length ?? 0) > nodes.length)
       throw refused(`claims beside no staging of ${head.root}`);
     const claims = generation === undefined ? [] : Staged.claims(call, generation);
     let { length, generations, removals } = head;
     let tip = head.head;
-    if (entries.length === 0 && claims.length === 0)
+    if (entries.length === 0 && claims.length === 0 && nodes.length === 0)
       return { tip, length, generations, removals, keyed };
     const staging = generation === undefined ? new Uint8Array(16) : Hex.decode(generation);
     if (staging?.length !== 16) throw refused(`a staging of no generation ${generation}`);
     const judged = await fold.judge({
       entries: entries.map(({ bytes }) => bytes),
       staging,
-      claims,
+      claims: [...nodes, ...claims],
     });
     if (judged.kind === "refused") {
       await this.#refused(draft, fold, entries[0], judged.error);
@@ -1162,7 +1173,9 @@ export class Keyrings {
   /** {@link Succeeded} */
   async #found(principal: string, name: { table: string; row: string }): Promise<Head | undefined> {
     const head = await this.#newest(name.table, name.row);
-    return head !== null && (await this.#seat(principal, head)) !== undefined ? head : undefined;
+    if (head === null) return undefined;
+    const fold = new Audience(this.ctx, head);
+    return (await this.#seat(principal, head, fold)) === undefined ? fold.bounded(head) : head;
   }
 
   /** {@link Rooted} */
@@ -1354,9 +1367,10 @@ export class Keyrings {
       if (head === null) throw refused(DENIED);
       if (head.user !== undefined || (await this.#opens(principal, head, token))) return head;
       const fold = new Audience(this.ctx, head);
-      if ((await this.#seat(principal, head, fold)) === undefined)
-        throw await this.#departed(principal, head, fold, page);
-      return head;
+      if ((await this.#seat(principal, head, fold)) !== undefined) return head;
+      const unsettled = fold.bounded(head);
+      if (unsettled === undefined) throw await this.#departed(principal, head, fold, page);
+      return unsettled;
     }
     const audience = await this.#through(principal, via, token);
     const head = await this.#head(root);
@@ -1382,7 +1396,8 @@ export class Keyrings {
     const fold = new Audience(this.ctx, head);
     if (
       (await this.#seat(principal, head, fold)) === undefined &&
-      (await this.#removal(principal, fold)) === undefined
+      (await this.#removal(principal, fold)) === undefined &&
+      fold.bounded(head) === undefined
     )
       throw refused(DENIED);
     return head;

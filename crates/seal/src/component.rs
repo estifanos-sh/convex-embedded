@@ -550,6 +550,11 @@ pub enum Answer {
         left: Option<u32>,
     },
     Live(bool),
+    /// docs/spec/sync/keys.yaml, Anchored
+    Unsettled {
+        node: u32,
+        until: u32,
+    },
     Tenures(Vec<Tenure>),
     Refused(Refused),
 }
@@ -649,15 +654,23 @@ pub fn healed(
 }
 
 fn live(lent: &Rc<Lent>, head: &Head, invite: &Digest) -> Result<Answer, Refused> {
-    Ok(Answer::Live(
-        Audience::lend(head, lent)?.invite_stands(invite)?,
-    ))
+    let invited = Audience::lend(head, lent)?.invite_at(invite);
+    Ok(Answer::Live(invited.is_some_and(|(_, live)| live)))
 }
 
 fn stands(lent: &Rc<Lent>, head: &Head, account: &Digest) -> Result<Answer, Refused> {
     let audience = Audience::lend(head, lent)?;
+    let now = match audience.standing_of(account) {
+        Err(Refusal::Unsettled { node: at, .. }) => {
+            return Ok(Answer::Unsettled {
+                node: at,
+                until: head.killed,
+            });
+        }
+        now => now?,
+    };
     Ok(Answer::Stands {
-        now: audience.standing_of(account)?,
+        now,
         sealer: audience.kind(account) == Some(Kind::Sealer),
         place: audience.place(account),
         recipient: audience.latest_recipient(account).copied(),

@@ -1762,18 +1762,10 @@ impl Audience {
     /// docs/spec/sync/seal.yaml, Verifier
     #[must_use]
     pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
-        self.invites
-            .get(invite)
-            .map(|held| (u64::from(held.at), self.live(held).unwrap_or_default()))
-    }
-
-    /// docs/spec/sync/keys.yaml, Invited
-    #[cfg(feature = "component")]
-    pub(crate) fn invite_stands(&self, invite: &Digest) -> Result<bool, Refusal> {
         self.reach(Row::Invite(*invite));
         self.invites
             .get(invite)
-            .map_or(Ok(false), |held| self.live(held))
+            .map(|held| (u64::from(held.at), self.live(held).unwrap_or_default()))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted

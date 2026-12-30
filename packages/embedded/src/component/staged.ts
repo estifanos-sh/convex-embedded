@@ -27,6 +27,12 @@ export type Claimed =
       readonly kind: Infer<ReturnType<typeof unwrappedValidator>>;
     };
 
+/** docs/spec/sync/keys.yaml, Anchored */
+export interface Noded {
+  readonly claim: "node";
+  readonly node: number;
+}
+
 /** {@link Rule}, {@link Paged} */
 export class Staged {
   #reaping = false;
@@ -73,11 +79,9 @@ export class Staged {
   /** docs/spec/sync/keys.yaml, Staged */
   static claims(this: void, call: Pick<Append, "wraps" | "claims">, generation: string): Claimed[] {
     const wraps = call.wraps.filter(({ key }) => key === generation).map(ensureWrap);
-    const unwrapped = (call.claims ?? []).map(({ key, member, claim }) => ({
-      key,
-      member,
-      kind: claim,
-    }));
+    const unwrapped = (call.claims ?? [])
+      .filter((claim) => claim.claim !== "node")
+      .map(({ key, member, claim }) => ({ key, member, kind: claim }));
     if (unwrapped.some(({ key }) => key !== generation))
       throw refused(`a claim of a generation beside the staging of ${generation}`);
     return [...wraps, ...unwrapped];

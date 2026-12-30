@@ -274,7 +274,10 @@ impl Store {
     fn answered(&mut self, call: &Call) -> Result<Answer, Failed> {
         loop {
             match self.call(call)? {
-                Answer::Refused(Refused::Unsettled { node, .. }) => self.settle(node)?,
+                Answer::Unsettled { node, .. }
+                | Answer::Refused(Refused::Unsettled { node, .. }) => {
+                    self.settle(node)?;
+                }
                 answer => return Ok(answer),
             }
         }
@@ -420,7 +423,7 @@ impl Store {
         self.asked = asked;
         match answer {
             Answer::Stands { now, .. } => Ok(json!(now == Some(Now::Member))),
-            Answer::Refused(Refused::Unsettled { .. }) => Ok(json!("unsettled")),
+            Answer::Unsettled { .. } => Ok(json!("unsettled")),
             _ => Err("a standing's answer".into()),
         }
     }

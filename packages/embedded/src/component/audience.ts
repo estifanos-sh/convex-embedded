@@ -8,14 +8,16 @@ import { Writer as Bytes } from "../lib/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Op } from "../lib/sealed";
 import { stored } from "./chunked/store";
-import { type Claimed, Staged } from "./staged";
+import { type Claimed, type Noded, Staged } from "./staged";
 import type { Anchored, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
 const CALL = { judge: 0, stands: 1, live: 2, account: 3 } as const;
 const ASKS = 0;
 const REFUSED = 5;
+/** {@link Anchored} */
+const UNSETTLED = 6;
 /** docs/spec/sync/keys.yaml, Staged */
-const TAGS = { account: 0, device: 0, link: 0, recovery: 0, mark: 1, left: 2 } as const;
+const TAGS = { account: 0, device: 0, link: 0, recovery: 0, mark: 1, left: 2, node: 3 } as const;
 /** {@link Anchored} */
 const OPEN = (1n << 64n) - 1n;
 /** {@link Anchored} */
@@ -79,6 +81,7 @@ export class Audience {
   static #kept: WebAssembly.Instance | undefined;
 
   #head: ArrayBuffer | undefined;
+  #until: number | undefined;
   readonly #accounts = new Map<string, Promise<Doc<"keyrings"> | null>>();
   readonly #entries = new Map<string, Promise<Doc<"entries"> | null>>();
   readonly #standings = new Map<string, Doc<"standings"> | null>();
@@ -98,10 +101,15 @@ export class Audience {
   }
 
   /** {@link Anchored} */
+  bounded(head: Doc<"keyrings">): Doc<"keyrings"> | undefined {
+    return this.#until === undefined ? undefined : { ...head, length: this.#until };
+  }
+
+  /** {@link Anchored} */
   async judge(call: {
     readonly entries: readonly ArrayBuffer[];
     readonly staging: Uint8Array;
-    readonly claims: readonly Claimed[];
+    readonly claims: ReadonlyArray<Claimed | Noded>;
   }): Promise<Judged> {
     const head = this.#head;
     const [tag, answer] = await this.#call((out) => {
@@ -133,9 +141,12 @@ export class Audience {
         case "member":
           await this.#member(ctx, put.member, put.fold);
           break;
-        case "node":
-          await ctx.db.insert("nodes", { keyring, ...put.row });
+        case "node": {
+          const node = await this.#node(keyring, put.row.at);
+          if (node === null) await ctx.db.insert("nodes", { keyring, ...put.row });
+          else await ctx.db.patch("nodes", node._id, { fold: put.row.fold });
           break;
+        }
         case "fall":
           await ctx.db.insert("falls", { keyring, ...put.row });
           break;
@@ -201,11 +212,17 @@ export class Audience {
     const head = this.#head;
     const account = Hex.decode(member);
     if (head === undefined || account?.length !== 32) return undefined;
-    const answer = await this.#answered((out) => {
+    const [tag, answer] = await this.#call((out) => {
       out.byte(CALL.stands);
       out.raw(new Uint8Array(head));
       out.raw(account);
     });
+    if (tag === REFUSED) throw Audience.#refusal(answer);
+    if (tag === UNSETTLED) {
+      answer.u32();
+      this.#until = answer.u32();
+      return undefined;
+    }
     const now = NOW[answer.tag(4)];
     const sealer = answer.bool();
     answer.u32();
@@ -295,7 +312,7 @@ export class Audience {
         ),
       );
       opening = undefined;
-      const tag = answer.tag(6);
+      const tag = answer.tag(7);
       if (tag !== ASKS) {
         Audience.#kept = instance;
         return [tag, answer];
@@ -321,7 +338,7 @@ export class Audience {
   }
 
   #read(of: Reader): () => Promise<ArrayBuffer[]> {
-    const tag = of.tag(21);
+    const tag = of.tag(20);
     const hex = (length: number) => Hex.encode(of.take(length));
     const db = this.ctx.db;
     const keyring = this.keyring._id;
@@ -517,14 +534,6 @@ export class Audience {
         return () =>
           within(this.#succeeded(), async (old) => one((await this.#node(old, at))?.fold));
       }
-      case 19: {
-        const account = hex(32);
-        const place = of.u32();
-        return () =>
-          within(this.#succeeded(), async (old) =>
-            one((await this.#fell(old, account, place))?.fold),
-          );
-      }
       default: {
         const length = of.u32();
         return () =>
@@ -689,7 +698,12 @@ export class Audience {
   }
 
   /** docs/spec/sync/keys.yaml, Staged */
-  static #claim(this: void, out: Bytes, claim: Claimed): void {
+  static #claim(this: void, out: Bytes, claim: Claimed | Noded): void {
+    if ("node" in claim) {
+      out.byte(TAGS.node);
+      out.u32(claim.node);
+      return;
+    }
     const member = Hex.decode(claim.member);
     if (member?.length !== 32) throw refused("a claim's member is not 32 bytes");
     out.byte(TAGS[claim.kind]);
@@ -721,7 +735,7 @@ export class Audience {
   }
 
   static #refusal(this: void, answer: Reader): Refusal {
-    switch (answer.tag(4)) {
+    switch (answer.tag(5)) {
       case 0: {
         const account = Hex.encode(answer.take(32));
         return refused(
@@ -732,6 +746,8 @@ export class Audience {
         return unsuited(`an entry of suite ${answer.u32()} this version does not read.`);
       case 2:
         return refused("a key whose staging does not wrap every member");
+      case 4:
+        return refused("a standing no claim has settled since the last cut");
       default:
         return refused(answer.str());
     }
