@@ -8,12 +8,13 @@ use seal::component::{
     Answer, Call, Head, Put, Ref, Refused, Row, Rows, Tenure, healed, request, served, staging,
 };
 use seal::layout::{Entry, Op};
-use seal::{Claim, History, Key, Now, Stage};
+use seal::{Audience, Claim, History, Key, Now, Stage};
 use serde_json::{Value, json};
 use value::{Digest, Reader, Writer};
 
 use super::{Refused as Failed, Room, Step, shown};
 
+#[derive(Clone)]
 struct NodeRow {
     account: Digest,
     device: [u8; 32],
@@ -21,6 +22,7 @@ struct NodeRow {
     row: Vec<u8>,
 }
 
+#[derive(Clone)]
 struct Logged {
     account: Digest,
     member: Option<Digest>,
@@ -28,7 +30,7 @@ struct Logged {
     bytes: Vec<u8>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AccountRows {
     entries: Vec<Entry>,
     tenures: BTreeMap<([u8; 32], u64), Tenure>,
@@ -37,7 +39,7 @@ struct AccountRows {
 /// An account's standing, place and recipient there.
 type Stood = (Option<Now>, u32, Option<[u8; 32]>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Store {
     head: Option<Head>,
     standings: BTreeMap<Digest, Vec<u8>>,
@@ -475,6 +477,25 @@ fn state(room: &Room, store: &mut Store, plain: bool) -> Result<Value, Failed> {
     Ok(Value::Array(state))
 }
 
+/// Every invite the module holds is live where the whole fold says so. The nodes are settled in a
+/// copy, so the entries after are judged on the marks the trace itself left.
+fn invites(whole: &Audience, mut store: Store) -> Result<(), Failed> {
+    let nodes: Vec<u32> = store.nodes.keys().copied().collect();
+    for node in nodes {
+        store.settle(node)?;
+    }
+    let kept: Vec<Digest> = store.invites.keys().copied().collect();
+    for invite in kept {
+        let head = store.head.clone().ok_or("a head")?;
+        let live = whole.invite_at(&invite).is_some_and(|(_, live)| live);
+        let answer = store.call(&Call::Live { head, invite })?;
+        if !matches!(answer, Answer::Live(said) if said == live) {
+            return Err("an invite the module holds live otherwise".into());
+        }
+    }
+    Ok(())
+}
+
 /// As `fold`, through the module: a `Key`'s call carries a claim for every account admitted.
 pub(super) fn fold(
     sequence: &Value,
@@ -512,11 +533,13 @@ pub(super) fn fold(
         }
         match refused {
             None => {
-                room.older = keyed.or_else(|| room.older.take());
-                room.entries.push(entry);
+                if !room.order((entry, keyed), &mut |_| true)? {
+                    return Err("an entry the whole fold refuses".into());
+                }
                 verdicts.push(json!("admitted"));
                 if counts.is_none() {
                     states.push(state(&room, &mut store, plain)?);
+                    invites(room.audience.as_ref().ok_or("a fold")?, store.clone())?;
                 }
             }
             Some(Refused::Unstaged) => return Err("a key its claims did not complete".into()),
