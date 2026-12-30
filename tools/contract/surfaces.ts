@@ -219,9 +219,10 @@ export const surfaces = async (root: string, target: string): Promise<Surfaces> 
   )?.executable;
   if (derive === undefined) throw new Error("Cargo reported no derive binary");
   const run = (what: string): string => read(derive, [what], { cwd: root });
-  // `engine` builds the component's module as it loads, and Vite gives a load 60 seconds: built here,
-  // that build finds nothing to compile.
-  execFileSync(process.execPath, [join(root, "tools/build.ts"), "sequence"], { stdio: "inherit" });
+  // `engine` builds each of the component's modules as it loads, and Vite gives a load 60 seconds:
+  // built here, that build finds nothing to compile.
+  for (const module of ["sequence", "seal"])
+    execFileSync(process.execPath, [join(root, "tools/build.ts"), module], { stdio: "inherit" });
   const { Stored } = (
     await runnerImport<typeof import("./stored.ts")>(join(import.meta.dirname, "stored.ts"), {
       plugins: [engine],

@@ -36,13 +36,13 @@ interface Read {
   readAnswerValidator: () => { json: unknown };
 }
 
-// The endpoints' modules import the component's engine, which `tools/generate.ts` may not have
-// built yet. No validator runs it, so it loads empty.
+// The endpoints' modules import the component's two modules, which `tools/generate.ts` may not have
+// built yet. No validator runs either, so they load empty.
 const unbuilt = {
   name: "unbuilt-engine",
   enforce: "pre" as const,
   resolveId: (source: string): string | undefined =>
-    source.endsWith("/dist/wasm/sequence.js") ? "\0engine" : undefined,
+    /\/dist\/wasm\/(sequence|seal)\.js$/.test(source) ? "\0engine" : undefined,
   load: (id: string): string | undefined => (id === "\0engine" ? 'export default "";' : undefined),
 };
 
