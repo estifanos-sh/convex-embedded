@@ -325,8 +325,18 @@ impl Keys {
                     .map(|(member, published)| Claim::Wrap(*member, *published)),
             )
             .collect();
+        // docs/spec/sync/keys.yaml, Succeeded
+        let unreached = prior.map(|log| {
+            let asked = claims
+                .iter()
+                .filter(|claim| !matches!(claim, Claim::Left(_)))
+                .filter_map(Claim::account);
+            let length = u32::try_from(log.length()).unwrap_or(u32::MAX);
+            (*log.root(), log.claimed(asked, [], length))
+        });
         let rows = ops.iter().skip(heads).map(Item::Entry);
         let adds = seal::pages((None, prior), self.context, rows);
+        let asked = unreached.map(|(old, nodes)| (old, self.node_rows(&nodes)));
         let anchor = self.position(&account)?;
         let mut entries = Vec::new();
         let mut bytes = self.signed(&mut entries, Some(&anchor), ops)?;
@@ -347,6 +357,7 @@ impl Keys {
                 })
                 .collect();
             let first = self.appended + 1;
+            self.claim_ahead(asked);
             let appended = self.cut(&root, bytes, (heads, adds));
             let calls = self.calls_since(first);
             let rooting = |owed| Rooted {
@@ -381,6 +392,7 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an audience with no key"))?
             .digest()?;
         let first = self.appended + 1;
+        self.claim_ahead(asked);
         let key_call: Vec<Vec<u8>> = bytes.pop().into_iter().collect();
         self.cut(&root, bytes, (heads, adds));
         let (appended, _) = self.paged(&root, key.id(), key_call, rows, plan);

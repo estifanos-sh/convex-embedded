@@ -2,14 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use seal::{History as _, Item};
 use storage::StorageError;
 
 use super::{
-    Account, Anchor, Audience, BTreeMap, Claim, Code, Debt, Digest, Entropy, Entry, Failure, Found,
-    Generation, Grantee, Hex, KEY_ID, Key, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member,
-    Name, Object, Op, Ordered, Owed, Resolve, Ring, Rooted, Rooter, Seen, Signed, Successor,
-    Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_name, owing,
-    rescuer, text,
+    Account, Anchor, Audience, BTreeMap, Claim, Code, Debt, Digest, Entropy, Entry, Failure, Fold,
+    Found, Generation, Grantee, Hex, KEY_ID, Key, KeyringUnsent, KeyringWrap, Keys, Kind, Log,
+    Member, Name, Object, Op, Ordered, Owed, Resolve, Ring, Rooted, Rooter, Seen, Signed,
+    Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, float, gone, keyed,
+    kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -126,7 +127,7 @@ impl Keys {
                 }
                 Claim::Mark(member) => Self::claim_row(&id, &member, "mark"),
                 Claim::Left(member) => Self::claim_row(&id, &member, "left"),
-                Claim::Node(_) => continue,
+                Claim::Node(at) => Self::node_row(at),
             };
             rows.push((claim, row));
         }
@@ -169,6 +170,97 @@ impl Keys {
             .get(root)
             .and_then(Log::anchor)
             .ok_or(seal::SealError::Malformed("an account log"))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn placed(&self, log: &Fold, root: &Digest) -> Option<Anchor> {
+        let seen = log.seen(root)?;
+        let account = self.holdings.accounts.get(root)?;
+        account.tenure(&self.device.key(), seen.length)?;
+        Some(Anchor {
+            account: *root,
+            length: seen.length,
+            tip: seen.tip,
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn positioned(&self, log: &Fold, root: &Digest) -> Result<Anchor, seal::SealError> {
+        let latest = self.position(root)?;
+        let placed = self
+            .placed(log, root)
+            .filter(|_| log.kills(&*self.holdings, root, latest.length));
+        Ok(placed.unwrap_or(latest))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn anchors(
+        own: &Digest,
+        moves: Vec<(Anchor, bool)>,
+    ) -> impl Iterator<Item = (Option<Anchor>, Op)> {
+        let own = *own;
+        moves.into_iter().map(move |(each, _)| {
+            let (anchor, seen) = if each.account == own {
+                (Some(each), None)
+            } else {
+                (None, Some(each))
+            };
+            (anchor, Op::Anchor { seen })
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn moves(&self, ring: &Ring, log: &Fold, own: &Digest) -> Vec<(Anchor, bool)> {
+        let mut moves: Vec<(Anchor, bool)> = ring
+            .named
+            .iter()
+            .filter_map(|root| {
+                let account = self.holdings.accounts.get(root)?;
+                let newest = account.anchor()?;
+                let place = log.place(root);
+                if place == 0 || newest.length <= place || log.kind(root) != Some(Kind::Account) {
+                    return None;
+                }
+                let cuts = if root == own {
+                    u64::from(place) < account.dismissal()
+                } else {
+                    log.cuts(&*self.holdings, root, newest.length)
+                };
+                let rotated = log.member(root)
+                    && log.latest_recipient(root) != account.key().map(|(_, named)| named);
+                (cuts || rotated).then_some((newest, cuts))
+            })
+            .collect();
+        moves.sort_by_key(|(each, _)| each.account == *own);
+        moves
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored, Paged
+    pub(super) fn node_rows(&self, nodes: &BTreeSet<u32>) -> Vec<Value> {
+        let claims: Vec<Claim> = nodes.iter().copied().map(Claim::Node).collect();
+        let taken = seal::pages((None, None), self.context, claims.iter().map(Item::Claim));
+        nodes
+            .iter()
+            .take(taken.first().copied().unwrap_or_default())
+            .map(|at| Self::node_row(*at))
+            .collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded
+    pub(super) fn claim_ahead(&mut self, asked: Option<(Digest, Vec<Value>)>) {
+        let Some((old, rows)) = asked.filter(|(_, rows)| !rows.is_empty()) else {
+            return;
+        };
+        let id = self.append(Some(&old), None, Vec::new(), Vec::new(), Vec::new());
+        self.amend(id, "claims", Value::Array(rows));
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn node_row(at: u32) -> Value {
+        let mut row = Object::with_capacity(2);
+        row.insert("claim", text("node"));
+        row.insert("node", float(u64::from(at)));
+        Value::Object(row)
     }
 
     /// docs/spec/sync/keys.yaml, Anchored

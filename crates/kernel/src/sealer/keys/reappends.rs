@@ -119,7 +119,7 @@ impl Keys {
         else {
             return Ok(false);
         };
-        let anchor = self.position(&own)?;
+        let anchor = self.positioned(log, &own)?;
         let root = audience
             .ring
             .root()

@@ -103,7 +103,7 @@ pub(crate) struct Node {
 }
 
 /// docs/spec/sync/keys.yaml, Anchored
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Mark {
     Unsettled,
     Sound(u32),
@@ -345,6 +345,14 @@ pub struct Moves {
     said: Said,
     shakes: bool,
     from: Option<u64>,
+}
+
+impl Moves {
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub const fn kills(&self) -> bool {
+        !self.fallen.is_empty()
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Paged, Staged
@@ -919,9 +927,10 @@ impl Audience {
             .collect();
         // docs/spec/sync/keys.yaml, Anchored
         let killed = self
-            .nodes
-            .iter()
-            .filter(|_| self.whole().is_some())
+            .whole()
+            .filter(|_| !fallen.is_empty())
+            .into_iter()
+            .flat_map(|_| self.nodes.iter())
             .filter(|(_, node)| {
                 fallen.iter().any(|(account, to)| {
                     *account == node.by.account
@@ -993,6 +1002,18 @@ impl Audience {
                 Mark::Unsettled | Mark::Sound(_) => None,
             },
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub fn claim_nodes(
+        &mut self,
+        nodes: impl IntoIterator<Item = u32>,
+        held: &dyn Held,
+    ) -> Result<(), Refusal> {
+        for at in nodes {
+            self.claim_node(at, held)?;
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -1501,17 +1522,46 @@ impl Audience {
 
     /// docs/spec/sync/keys.yaml, Anchored
     #[must_use]
-    pub fn drops(&self, held: &dyn Held, places: &[(Digest, u32)]) -> BTreeSet<Digest> {
-        let (_, own) = self.falls(held, places.iter().copied());
-        let fallen = self.fallen_by(own);
-        self.standings
+    pub fn kills(&self, held: &dyn Held, account: &Digest, to: u32) -> bool {
+        !self
+            .falls(held, std::iter::once((*account, to)))
+            .0
+            .is_empty()
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub fn cuts(&self, held: &dyn Held, account: &Digest, to: u32) -> bool {
+        self.falls(held, std::iter::once((*account, to)))
+            .1
             .iter()
-            .filter(|(_, standing)| {
-                standing
-                    .word
-                    .is_some_and(|word| fallen.contains(&word.rests))
+            .any(|at| self.fell(*at).is_none())
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored, Succeeded
+    pub fn claimed<'a>(
+        &'a self,
+        accounts: impl IntoIterator<Item = &'a Digest>,
+        invites: impl IntoIterator<Item = &'a Digest>,
+        reach: u32,
+    ) -> BTreeSet<u32> {
+        let reached = move |at: &u32| {
+            self.node(*at)
+                .is_none_or(|node| node.mark >= Mark::Sound(reach))
+        };
+        let words = accounts
+            .into_iter()
+            .filter(|account| self.admits(account))
+            .filter_map(|account| self.rests(account));
+        let pending = invites
+            .into_iter()
+            .filter_map(|invite| Some(self.invites.get(invite)?.rests));
+        words
+            .chain(pending)
+            .flat_map(|from| {
+                std::iter::successors(Some(from), |at| Some(self.node(*at)?.rests))
+                    .take_while(|at| !reached(at))
             })
-            .map(|(account, _)| *account)
             .collect()
     }
 

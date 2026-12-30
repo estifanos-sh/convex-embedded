@@ -386,6 +386,14 @@ impl Keys {
         (self.sent(call), pages)
     }
 
+    /// docs/spec/sync/keys.yaml, Paged
+    pub(super) fn amend(&mut self, id: u64, field: &str, value: Value) {
+        let at = self.appends.partition_point(|each| each.id < id);
+        if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == id) {
+            append.args.insert(field, value);
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn sent_call(&self, id: u64) -> Option<&remote::KeyringAppend> {
         let at = self.appends.partition_point(|append| append.id < id);

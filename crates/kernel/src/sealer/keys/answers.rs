@@ -4,10 +4,10 @@ use remote::{KeyringAnswer, KeyringRefusal};
 
 use super::{
     Audience, BTreeSet, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry,
-    KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Record, Resend, Ring, Rooted,
-    Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees, apart,
-    bytes_of, diverged, fixed, number, placed, refused, sender_of, unordered, unrootable, unrun,
-    walk,
+    KeyringUnsent, KeyringWrap, Keys, Name, Object, Ordered, PAGE, Proposed, Record, Resend, Ring,
+    Rooted, Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps, agrees,
+    apart, bytes_of, diverged, fixed, number, placed, refused, sender_of, unordered, unrootable,
+    unrun, walk,
 };
 
 /// docs/spec/sync/keys.yaml, Ordered, Filed
@@ -371,6 +371,23 @@ impl Keys {
         true
     }
 
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn claimed(&mut self, root: &Digest, calls: &[Object], answered: Option<(Digest, u64)>) {
+        let Some(log) = answered.and_then(|(_, length)| {
+            let audience = self.audiences.get_mut(self.roots.get(root)?)?;
+            let log = audience.chained(root)?.ring.log.as_mut()?;
+            (log.length() <= length).then_some(log)
+        }) else {
+            return;
+        };
+        let rows = calls
+            .iter()
+            .filter_map(|call| call.get("claims").and_then(Value::as_array))
+            .flatten();
+        let nodes = rows.filter_map(|row| u32::try_from(number(row.get("node"))?).ok());
+        drop(log.claim_nodes(nodes, &*self.holdings));
+    }
+
     /// docs/spec/sync/keys.yaml, Ordered
     fn decided(
         &mut self,
@@ -378,6 +395,7 @@ impl Keys {
         proposed: Proposed,
         answered: Option<(Digest, u64)>,
     ) -> bool {
+        self.claimed(&root, &proposed.calls, answered);
         let Some(ring) = self.proposing(&root) else {
             return false;
         };
@@ -393,8 +411,9 @@ impl Keys {
         let tip = ring.tip();
         // docs/spec/sync/keys.yaml, Ordered
         let held = tip == Some(signed) || ring.tip_at(length) == Some(signed);
-        let ordered =
-            held || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
+        // docs/spec/sync/keys.yaml, Anchored
+        let ordered = held && !entries.is_empty()
+            || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
         if !ordered {
             // docs/spec/sync/keys.yaml, Ordered
             let length = answered.map_or_default(|(_, length)| length);

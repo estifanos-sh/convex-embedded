@@ -5,9 +5,9 @@ use seal::Now;
 use super::owed::planned;
 use super::run::Run;
 use super::{
-    Account, Anchor, BTreeMap, BTreeSet, Claim, Digest, Draft, Entropy, Entry, Fold, Generation,
-    Grantee, KEY_ID, Key, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Ringed, Seen,
-    Value, keyed, ordinal,
+    Account, BTreeMap, BTreeSet, Claim, Digest, Draft, Entropy, Entry, Fold, Generation, Grantee,
+    KEY_ID, Key, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Ringed, Seen, Value, keyed,
+    ordinal,
 };
 
 /// docs/spec/sync/keys.yaml, Removed
@@ -47,23 +47,32 @@ impl Keys {
             .account
             .as_ref()
             .ok_or(seal::SealError::Malformed("an account log"))?;
-        let anchor = self.position(&own.root)?;
+        let anchor = self.positioned(log, &own.root)?;
+        let seen = self.seen_of(&member.0)?;
+        let cut = log
+            .kills(&*self.holdings, &member.0, seen.length)
+            .then(|| self.position(&member.0))
+            .transpose()?;
         let op = Op::Add {
             member: Member {
                 kind: if sealer { Kind::Sealer } else { Kind::Account },
                 key: member.0,
             },
-            seen: Some(self.seen_of(&member.0)?),
+            seen: Some(seen),
             via,
             public: None,
         };
         let tail = (log, audience.ring.entries.last());
         let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
-        if !run.push(op, None)? {
+        if let Some(seen) = cut {
+            run.push(Op::Anchor { seen: Some(seen) }, None)?;
+        }
+        let added = run.push(op, None)?;
+        if run.is_empty() {
             return Ok(false);
         }
         // docs/spec/sync/keys.yaml, Generation
-        let wrap = match (sealer, id) {
+        let wrap = match (sealer || !added, id) {
             (false, Some(id)) => {
                 let newest = *audience
                     .opened
@@ -89,7 +98,7 @@ impl Keys {
             (&entries, bytes),
             wraps,
             Generation::Kept,
-            owed.into_iter().collect(),
+            owed.filter(|_| added).into_iter().collect(),
             None,
         )?;
         Ok(true)
@@ -221,16 +230,18 @@ impl Keys {
             .as_ref()
             .ok_or(seal::SealError::Malformed("an account log"))?
             .root;
-        let anchor = self.position(&own)?;
+        let Some(anchor) = self.placed(log, &own) else {
+            return self.anchor_only(name, &own);
+        };
         let tail = (log, audience.ring.entries.last());
         let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
         // docs/spec/sync/keys.yaml, Anchored
         let mut removed = removed.to_vec();
         removed.sort_by_key(|key| *key == own);
-        for key in removed {
-            if !run.push(removal(log, key), None)? {
-                return Ok(false);
-            }
+        let count = removed.len();
+        let removals = removed.into_iter().map(|key| (None, removal(log, key)));
+        if run.push_each(removals)? < count {
+            return Ok(false);
         }
         let (entries, bytes) = run.signed();
         self.proposed(
@@ -278,10 +289,13 @@ impl Keys {
             .tip()
             .ok_or(seal::SealError::Malformed("a tip"))?;
         let held = audience.ring.length();
-        let anchor = self.position(&own)?;
+        let Some(anchor) = self.placed(log, &own) else {
+            return self.anchor_only(name, &own);
+        };
+        let moves = self.moves(&audience.ring, log, &own);
+        let rotated: BTreeSet<Digest> = moves.iter().map(|(each, _)| each.account).collect();
         // docs/spec/sync/keys.yaml, Anchored, Generation
         let mut current: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
-        let mut moving: Vec<Anchor> = Vec::new();
         for member in log
             .members()
             .filter(|member| member.kind == Kind::Account && !removed.contains(&member.key))
@@ -295,32 +309,13 @@ impl Keys {
                 return Ok(false);
             }
             let account = self.holdings.accounts.get(&member.key);
-            let (Some(_), Some(newest)) = (
-                account.and_then(|account| account.key()),
-                account.and_then(seal::Log::seen),
-            ) else {
+            let Some((_, newest)) = account.and_then(|account| account.key()) else {
                 return Err(seal::SealError::Malformed("a member account's key"));
             };
-            let placed = *log
+            let placed = log
                 .latest_recipient(&member.key)
-                .ok_or(seal::SealError::Malformed("a member's recipient"))?;
-            current.insert(member.key, placed);
-            if member.key != own && newest.length > log.place(&member.key) {
-                moving.push(Anchor {
-                    account: member.key,
-                    length: newest.length,
-                    tip: newest.tip,
-                });
-            }
-        }
-        // docs/spec/sync/keys.yaml, Anchored
-        let places: Vec<(Digest, u32)> = std::iter::once((own, anchor.length))
-            .chain(moving.iter().map(|each| (each.account, each.length)))
-            .collect();
-        let dropped = log.drops(&*self.holdings, &places);
-        moving.retain(|each| !dropped.contains(&each.account));
-        if !moving.is_empty() || anchor.length > log.place(&own) {
-            return self.anchor_only(name, &own, moving);
+                .filter(|_| !rotated.contains(&member.key));
+            current.insert(member.key, *placed.unwrap_or(newest));
         }
         let older_id = *older.id();
         let kept = audience
@@ -355,13 +350,25 @@ impl Keys {
             (log, audience.ring.entries.last()),
             anchor,
         );
-        for key in removed {
-            if !run.push(removal(log, *key), None)? {
-                return Ok(false);
-            }
+        let removals = removed.iter().map(|key| (None, removal(log, *key)));
+        if run.push_each(removals.chain(Self::anchors(&own, moves)))? < removed.len() {
+            return Ok(false);
         }
         if !run.push(key_op.clone(), from)? {
-            return Ok(false);
+            if run.is_empty() {
+                return Ok(false);
+            }
+            // docs/spec/sync/keys.yaml, Anchored
+            let (entries, bytes) = run.signed();
+            self.proposed(
+                Ringed::Audience(name),
+                (&entries, bytes),
+                Vec::new(),
+                Generation::Kept,
+                owed,
+                None,
+            )?;
+            return Ok(true);
         }
         // docs/spec/sync/keys.yaml, Invited
         let escrowed: Vec<(Digest, Public)> = if removed.is_empty() {
@@ -382,10 +389,15 @@ impl Keys {
         marks.sort_by_key(|member| log.rests(member));
         let mut members: Vec<(Digest, [u8; 32])> = current.into_iter().collect();
         members.sort_by_key(|(member, _)| log.rests(member));
+        let chains = std::iter::once(&own)
+            .chain(&marks)
+            .chain(members.iter().map(|(member, _)| member));
+        let nodes = log.claimed(chains, [], log.killed());
         let filed = kept.map(|kept| &kept.filed);
-        let claims: Vec<Claim> = marks
+        let claims: Vec<Claim> = nodes
             .into_iter()
-            .map(Claim::Mark)
+            .map(Claim::Node)
+            .chain(marks.into_iter().map(Claim::Mark))
             .chain(
                 members
                     .into_iter()
@@ -407,8 +419,8 @@ impl Keys {
         let removals: Vec<&Op> = entries
             .iter()
             .skip(1)
+            .take(entries.len().saturating_sub(2))
             .map(|entry| &entry.body.op)
-            .take(removed.len())
             .collect();
         let plan = planned((Some(log), None), self.context, &removals, &claims, &key_op);
         let kept = self
@@ -437,10 +449,7 @@ impl Keys {
         let (appended, pages) = self.paged(&root, &id, bytes, rows, plan);
         if !escrows.is_empty() {
             self.counted.rooting += 1;
-            let at = self.appends.partition_point(|each| each.id < appended);
-            if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {
-                append.args.insert("escrows", Value::Array(escrows));
-            }
+            self.amend(appended, "escrows", Value::Array(escrows));
         }
         for (page, members) in pages {
             self.pages.insert(page, root);
@@ -522,11 +531,14 @@ impl Keys {
             .accounts
             .get(&own)
             .map_or_default(seal::Log::dismissal);
-        let due: Vec<((String, String), bool)> = self
+        let due: Vec<((String, String), Option<bool>)> = self
             .audiences
             .iter()
             .filter_map(|(name, audience)| {
                 let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
+                if !audience.ring.settled(log.length()) {
+                    return None;
+                }
                 let keyed = matches!(named, Name::Row { keyed: true, .. });
                 // docs/spec/sync/keys.yaml, Anchored
                 let at = if keyed {
@@ -534,19 +546,34 @@ impl Keys {
                 } else {
                     log.place(&own)
                 };
-                (at > 0
-                    && u64::from(at) < dismissal
-                    && audience.ring.settled(log.length())
-                    && log.rooted(named, &own).is_ok())
-                .then(|| (name.clone(), keyed))
+                let owed = log.rooted(named, &own).is_ok()
+                    && (at > 0 && u64::from(at) < dismissal
+                        || self
+                            .moves(&audience.ring, log, &own)
+                            .iter()
+                            .any(|(each, cuts)| *cuts && each.account != own));
+                if owed {
+                    return Some((name.clone(), Some(keyed)));
+                }
+                let open = log.escrows(&*self.holdings).map(|(invite, _)| invite);
+                (!log.claimed([&own], open, log.killed()).is_empty()).then(|| (name.clone(), None))
             })
             .collect();
         let mut moved = false;
         for (name, keyed) in due {
-            moved |= if keyed {
-                self.rekey(entropy, &name, &[], Vec::new(), None)
-            } else {
-                self.anchor_only(&name, &own, Vec::new())
+            moved |= match keyed {
+                Some(true) => self.rekey(entropy, &name, &[], Vec::new(), None),
+                Some(false) => self.anchor_only(&name, &own),
+                None => self
+                    .proposed(
+                        Ringed::Audience(&name),
+                        (&[], Vec::new()),
+                        Vec::new(),
+                        Generation::Kept,
+                        Vec::new(),
+                        None,
+                    )
+                    .map(|_| true),
             }
             .unwrap_or(false);
         }
@@ -558,19 +585,23 @@ impl Keys {
         &mut self,
         name: &(String, String),
         own: &Digest,
-        seen: Vec<Anchor>,
     ) -> Result<bool, seal::SealError> {
-        let anchor = self.position(own)?;
         let Some(audience) = self.audiences.get(name) else {
             return Ok(false);
         };
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(false);
         };
+        let (anchor, moves) = if let Some(anchor) = self.placed(log, own) {
+            (anchor, self.moves(&audience.ring, log, own))
+        } else {
+            let latest = self.position(own)?;
+            (latest.clone(), vec![(latest, true)])
+        };
         let tail = (log, audience.ring.entries.last());
         let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
-        let seen = seen.into_iter().next();
-        if !run.push(Op::Anchor { seen }, None)? {
+        run.push_each(Self::anchors(own, moves))?;
+        if run.is_empty() {
             return Ok(false);
         }
         let (entries, bytes) = run.signed();

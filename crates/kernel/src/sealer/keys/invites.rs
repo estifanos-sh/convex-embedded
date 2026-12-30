@@ -557,13 +557,13 @@ impl Keys {
             .as_ref()
             .ok_or(seal::SealError::Malformed("an account log"))?
             .root;
-        let anchor = self.position(&own)?;
         let Some(audience) = self.audiences.get(name) else {
             return Ok(None);
         };
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(None);
         };
+        let anchor = self.positioned(log, &own)?;
         let recipient = invitation.holder()?.published().clone();
         let tail = (log, audience.ring.entries.last());
         let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
@@ -1194,7 +1194,7 @@ impl Keys {
             .public(&public)
             .cloned()
             .ok_or(seal::SealError::Malformed("an account key"))?;
-        let anchor = self.position(own)?;
+        let anchor = self.positioned(log, own)?;
         let proof = entering.invitation.prove(&invite, own)?;
         let tail = (log, audience.ring.entries.last());
         let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);

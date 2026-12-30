@@ -1070,17 +1070,44 @@ impl Keys {
         let root = root.ok_or(seal::SealError::Malformed("a root"))?;
         let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
         let length = ring.length() + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("an append"))?
-            .digest()?;
+        let tip = match entries.last() {
+            Some(last) => last.digest()?,
+            None => prev,
+        };
+        // docs/spec/sync/keys.yaml, Anchored
+        let signed = &entries[entries.len().saturating_sub(bytes.len())..];
+        let nodes = ring
+            .log
+            .as_ref()
+            .zip(self.account.as_ref())
+            .filter(|_| matches!(at, Ringed::Audience(_)))
+            .map_or_default(|(log, own)| {
+                let added = signed.iter().filter_map(|entry| match &entry.body.op {
+                    Op::Add { member, .. } => Some(&member.key),
+                    _ => None,
+                });
+                let joined = signed.iter().filter_map(|entry| match &entry.body.op {
+                    Op::Invited { invite, .. } => Some(invite),
+                    _ => None,
+                });
+                let open = log
+                    .escrows(&*self.holdings)
+                    .map(|(invite, _)| invite)
+                    .filter(|_| signed.is_empty());
+                log.claimed(
+                    std::iter::once(&own.root).chain(added),
+                    joined.chain(open),
+                    log.killed(),
+                )
+            });
         let stored = keyed(&bytes);
+        let rows = self.node_rows(&nodes);
         let appended = self.append(Some(&root), None, bytes, wraps, Vec::new());
+        if !rows.is_empty() {
+            self.amend(appended, "claims", value::Value::Array(rows));
+        }
         if let Some(invite) = invite {
-            let at = self.appends.partition_point(|each| each.id < appended);
-            if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {
-                append.args.insert("invite", value::Value::Object(invite));
-            }
+            self.amend(appended, "invite", value::Value::Object(invite));
         }
         let proposed = Proposed {
             owed,

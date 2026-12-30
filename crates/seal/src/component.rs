@@ -690,9 +690,7 @@ fn judged(
         )?,
     };
     // docs/spec/sync/keys.yaml, Anchored
-    for at in staged.1.iter().filter_map(Claim::node) {
-        audience.claim_node(at, &books)?;
-    }
+    audience.claim_nodes(staged.1.iter().filter_map(Claim::node), &books)?;
     let mut put = Vec::new();
     let mut keyed = false;
     let mut reappended = audience.reappended();
