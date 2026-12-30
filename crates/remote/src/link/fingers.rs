@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Fingers
+//! docs/spec/sync/peers.yaml, Fingers, Seated
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,14 +53,18 @@ fn behind(place: &Key, bit: usize) -> Key {
     out
 }
 
+/// docs/spec/sync/peers.yaml, Seated
+pub type Node = (Key, Key);
+
+fn ends(nodes: &[(Key, Node)]) -> impl Iterator<Item = Node> + '_ {
+    nodes.iter().map(|(_, node)| *node)
+}
+
 /// docs/spec/sync/peers.yaml, Fingers
 pub struct Ring {
     room: Key,
-    devices: Vec<Key>,
-    /// docs/spec/sync/peers.yaml, Fingers
-    places: Vec<Key>,
-    /// docs/spec/sync/peers.yaml, Fingers
-    of: BTreeMap<Key, Key>,
+    /// docs/spec/sync/peers.yaml, Fingers, Seated
+    nodes: Vec<(Key, Node)>,
     /// docs/spec/sync/peers.yaml, Fingers
     seats: BTreeMap<Key, (Key, Vec<Key>)>,
 }
@@ -68,40 +72,29 @@ pub struct Ring {
 impl Ring {
     #[must_use]
     pub fn new(room: &Key, seats: &[Seat]) -> Self {
-        let mut ring: Vec<(Key, Key)> = Vec::new();
-        let mut of = BTreeMap::new();
+        let mut nodes = Vec::new();
         let mut accounts = BTreeMap::new();
         for seat in seats {
             let place = place(room, seat);
             for device in &seat.devices {
-                ring.push((place, *device));
-                of.insert(*device, place);
+                nodes.push((place, (seat.root, *device)));
             }
             accounts.insert(seat.root, (place, seat.devices.clone()));
         }
-        ring.sort_unstable();
-        let (places, devices) = ring.into_iter().unzip();
+        nodes.sort_unstable();
         Self {
             room: *room,
-            devices,
-            places,
-            of,
+            nodes,
             seats: accounts,
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers
-    fn index(&self, place: &Key, device: &Key) -> usize {
-        let (mut low, mut high) = (0, self.devices.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if (&self.places[middle], &self.devices[middle]) < (place, device) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
+    fn before(&self, place: &Key) -> usize {
+        self.nodes.partition_point(|(held, _)| held < place)
+    }
+
+    fn through(&self, place: &Key) -> usize {
+        self.nodes.partition_point(|(held, _)| held <= place)
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
@@ -111,46 +104,43 @@ impl Ring {
         }
         let place = place(&self.room, seat);
         for device in &seat.devices {
-            let at = self.index(&place, device);
-            self.devices.insert(at, *device);
-            self.places.insert(at, place);
-            self.of.insert(*device, place);
+            let node = (place, (seat.root, *device));
+            let at = self.nodes.partition_point(|held| *held < node);
+            self.nodes.insert(at, node);
         }
         self.seats.insert(seat.root, (place, seat.devices.clone()));
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn remove(&mut self, root: &Key) -> Vec<Key> {
-        let (_, devices) = self.seats.remove(root).unwrap_or_default();
-        for device in &devices {
-            if let Some(place) = self.of.remove(device) {
-                let at = self.index(&place, device);
-                self.devices.remove(at);
-                self.places.remove(at);
-            }
-        }
-        devices
+    /// docs/spec/sync/peers.yaml, Fingers, Seated
+    pub fn remove(&mut self, root: &Key) {
+        let taken = self
+            .seats
+            .remove(root)
+            .map_or(0..0, |(place, _)| self.before(&place)..self.through(&place));
+        self.nodes.drain(taken);
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
     #[must_use]
-    pub fn fingers(&self, end: &Key) -> BTreeSet<Key> {
+    pub fn fingers(&self, end: &Node) -> BTreeSet<Node> {
         let mut fingers = BTreeSet::new();
-        let Some(place) = self.of.get(end) else {
+        let Some((place, at)) = self
+            .seats
+            .get(&end.0)
+            .and_then(|(place, _)| Some((place, self.nodes.binary_search(&(*place, *end)).ok()?)))
+        else {
             return fingers;
         };
-        let length = self.devices.len();
-        let at = self.index(place, end);
-        if let Some(next) = self.devices.get((at + 1) % length)
+        let length = self.nodes.len();
+        if let Some((_, next)) = self.nodes.get((at + 1) % length)
             && next != end
         {
             fingers.insert(*next);
         }
         for bit in 0..BITS {
-            let target = ahead(place, bit);
-            let first = self.places.partition_point(|held| *held < target) % length;
-            if self.places.get(first) != Some(place)
-                && let Some(far) = self.devices.get(first)
+            let first = self.before(&ahead(place, bit)) % length;
+            if let Some((held, far)) = self.nodes.get(first)
+                && held != place
             {
                 fingers.insert(*far);
             }
@@ -159,51 +149,49 @@ impl Ring {
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
-    fn moved(&self, root: &Key) -> BTreeSet<Key> {
-        let mut ends = BTreeSet::new();
+    fn moved(&self, root: &Key) -> BTreeSet<Node> {
+        let mut moved = BTreeSet::new();
         let Some((place, devices)) = self.seats.get(root) else {
-            return ends;
+            return moved;
         };
-        ends.extend(devices);
-        let length = self.devices.len();
-        let first = self.places.partition_point(|held| held < place);
-        if length == 0 || first == length || self.places.get(first) != Some(place) {
-            return ends;
+        moved.extend(devices.iter().map(|device| (*root, *device)));
+        let length = self.nodes.len();
+        let first = self.before(place);
+        if length == 0
+            || first == length
+            || self.nodes.get(first).map(|(held, _)| held) != Some(place)
+        {
+            return moved;
         }
         let before = (first + length - 1) % length;
-        let Some(previous) = self.places.get(before) else {
-            return ends;
+        let Some((previous, node)) = self.nodes.get(before) else {
+            return moved;
         };
         if previous == place {
-            ends.extend(&self.devices);
-            return ends;
+            moved.extend(ends(&self.nodes));
+            return moved;
         }
-        ends.extend(self.devices.get(before));
+        moved.insert(*node);
         for bit in 0..BITS {
             let (low, high) = (behind(previous, bit), behind(place, bit));
-            let from = self.places.partition_point(|held| *held <= low);
-            let to = self.places.partition_point(|held| *held <= high);
+            let from = self.through(&low);
+            let to = self.through(&high);
             if low < high {
-                ends.extend(self.devices.get(from..to).into_iter().flatten());
+                moved.extend(self.nodes.get(from..to).into_iter().flat_map(ends));
             } else {
-                ends.extend(self.devices.get(from..).into_iter().flatten());
-                ends.extend(self.devices.get(..to).into_iter().flatten());
+                moved.extend(self.nodes.get(from..).into_iter().flat_map(ends));
+                moved.extend(self.nodes.get(..to).into_iter().flat_map(ends));
             }
         }
-        ends
-    }
-
-    #[must_use]
-    pub fn devices(&self) -> &[Key] {
-        &self.devices
+        moved
     }
 }
 
-fn join(sides: &mut BTreeMap<Key, BTreeSet<Key>>, a: &Key, b: &Key) -> bool {
+fn join(sides: &mut BTreeMap<Node, BTreeSet<Node>>, a: &Node, b: &Node) -> bool {
     sides.entry(*a).or_default().insert(*b) && sides.entry(*b).or_default().insert(*a)
 }
 
-fn part(sides: &mut BTreeMap<Key, BTreeSet<Key>>, a: &Key, b: &Key) -> bool {
+fn part(sides: &mut BTreeMap<Node, BTreeSet<Node>>, a: &Node, b: &Node) -> bool {
     let mut gone = false;
     for (from, to) in [(a, b), (b, a)] {
         if let Some(near) = sides.get_mut(from) {
@@ -219,16 +207,16 @@ fn part(sides: &mut BTreeMap<Key, BTreeSet<Key>>, a: &Key, b: &Key) -> bool {
 /// docs/spec/sync/peers.yaml, Fingers
 pub struct Overlay {
     ring: Ring,
-    links: BTreeMap<Key, BTreeSet<Key>>,
+    links: BTreeMap<Node, BTreeSet<Node>>,
     /// docs/spec/sync/peers.yaml, Fingers
-    out: BTreeMap<Key, BTreeSet<Key>>,
+    out: BTreeMap<Node, BTreeSet<Node>>,
 }
 
 impl Overlay {
     #[must_use]
     pub fn new(room: Key, seats: &[Seat]) -> Self {
         let ring = Ring::new(&room, seats);
-        let ends: BTreeSet<Key> = ring.devices().iter().copied().collect();
+        let ends: BTreeSet<Node> = ends(&ring.nodes).collect();
         let mut overlay = Self {
             ring,
             links: BTreeMap::new(),
@@ -277,23 +265,23 @@ impl Overlay {
         self.refinger(&ends);
     }
 
-    fn fingered(&self, from: &Key, to: &Key) -> bool {
+    fn fingered(&self, from: &Node, to: &Node) -> bool {
         self.out
             .get(from)
             .is_some_and(|fingers| fingers.contains(to))
     }
 
-    fn linked(&self, a: &Key, b: &Key) -> bool {
+    fn linked(&self, a: &Node, b: &Node) -> bool {
         self.fingered(a, b) || self.fingered(b, a)
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
-    fn refinger(&mut self, ends: &BTreeSet<Key>) {
-        let fresh: Vec<(Key, BTreeSet<Key>)> = ends
+    fn refinger(&mut self, ends: &BTreeSet<Node>) {
+        let fresh: Vec<(Node, BTreeSet<Node>)> = ends
             .iter()
             .map(|end| (*end, self.ring.fingers(end)))
             .collect();
-        let mut touched: BTreeMap<(Key, Key), bool> = BTreeMap::new();
+        let mut touched: BTreeMap<(Node, Node), bool> = BTreeMap::new();
         for (end, fingers) in &fresh {
             let held = self.out.get(end);
             let changed = fingers
@@ -339,7 +327,7 @@ impl Overlay {
 
     /// docs/spec/sync/peers.yaml, Fingers
     #[must_use]
-    pub fn links(&self, end: &Key) -> Vec<Key> {
+    pub fn links(&self, end: &Node) -> Vec<Node> {
         self.links
             .get(end)
             .map_or_else(Vec::new, |near| near.iter().copied().collect())

@@ -6,6 +6,7 @@ use storage::Owed;
 
 use super::{Author, Out, Packet, Route, Stream};
 use crate::link::Key;
+use crate::link::fingers::Node;
 
 /// docs/spec/sync/peers.yaml, Room
 pub(super) type Ahead = (u32, u32, Author, u32);
@@ -72,21 +73,35 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Fingers
     pub fn dial(&mut self) {
-        let convicted: Vec<Author> = self
-            .room(|room| room.convicted().collect())
-            .unwrap_or_default();
-        let skipped: BTreeSet<Key> = self
+        let convicted: BTreeSet<Node> = self
+            .room(|room| room.convicted().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|author| self.node(author))
+            .collect();
+        let linked: BTreeSet<&Key> = self
             .links
             .values()
-            .map(|peer| peer.author)
-            .chain(convicted)
-            .filter_map(|author| self.members.key(author).copied())
+            .filter_map(|peer| self.members.key(peer.author))
+            .chain([&self.key])
             .collect();
-        for key in self.overlay.links(&self.key) {
-            if !skipped.contains(&key) {
-                self.out.push(Out::Dial { key });
+        let nodes = self
+            .me()
+            .and_then(|me| self.node(me))
+            .map_or_else(Vec::new, |own| self.overlay.links(&own));
+        for node in nodes {
+            if !linked.contains(&node.1) && !convicted.contains(&node) {
+                self.out.push(Out::Dial { key: node.1 });
             }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Seated
+    fn node(&self, author: Author) -> Option<Node> {
+        Some((
+            *self.members.root(author.account)?,
+            *self.members.key(author)?,
+        ))
     }
 
     /// docs/spec/sync/peers.yaml, Observed
