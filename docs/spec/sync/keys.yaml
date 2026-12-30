@@ -291,9 +291,11 @@ Anchored:
     `Key` after its own or a drop (Generation; `any_entry_pays`). A device holding a dropped
     account's row, not pending delete, asks the directory for that user, owing it any row's `Add`
     (Added, Unverified; `door_opens`, `named_opens_nothing`, `added_once`); a `Remove` makes it gone
-    (`chosen_stays`). A member's device claims the node of every invite no `Remove` and no `Invited`
-    has ended, a dead one too, so each token's read is answered (Invited). A device signs only what
-    its fold admits, a run ending at the first refused,
+    (`chosen_stays`). A device owes a call of claims alone only where
+    its own log seats its account, since a standing another claim has settled takes none from a
+    caller with no seat: for its own chain, and the node of every invite no `Remove` and no
+    `Invited` has ended, a dead one too, so each token's read is answered (Invited). A device signs
+    only what its fold admits, a run ending at the first refused,
     at an `Anchor` that kills and at its own account's `Remove` (`exploreRuns`).
   from: [Keyring, Generation, principles.Reach, principles.Deterministic]
 

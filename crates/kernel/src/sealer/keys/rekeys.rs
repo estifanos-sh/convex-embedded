@@ -557,8 +557,11 @@ impl Keys {
                     return Some((name.clone(), Some(keyed)));
                 }
                 // docs/spec/sync/keys.yaml, Anchored
-                let open = member.then(|| log.unended_invites()).into_iter().flatten();
-                (!log.claimed([&own], open, log.killed()).is_empty()).then(|| (name.clone(), None))
+                (member
+                    && !log
+                        .claimed([&own], log.unended_invites(), log.killed())
+                        .is_empty())
+                .then(|| (name.clone(), None))
             })
             .collect();
         let mut moved = false;
