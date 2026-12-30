@@ -295,7 +295,7 @@ class Seals {
       approved: { op: "approved", member: a, proof: b, public: recipient },
       invite: { op: "invite", key: a, recipient },
       invited: { op: "invited", invite: c, proof: run(2, 64) },
-      anchor: { op: "anchor", seen: [anchor] },
+      anchor: { op: "anchor", seen: anchor },
       joined: { op: "joined", nonce, sealed: run(4, 112) },
     };
     const every: KeyringOp[] = [

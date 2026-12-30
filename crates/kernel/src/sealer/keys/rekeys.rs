@@ -391,7 +391,13 @@ impl Keys {
                     .into_iter()
                     .map(|(member, recipient)| Claim::Wrap(member, recipient)),
             )
-            .filter(|claim| filed.is_none_or(|filed| !filed.contains(claim.account())))
+            .filter(|claim| {
+                filed.is_none_or(|filed| {
+                    claim
+                        .account()
+                        .is_none_or(|account| !filed.contains(account))
+                })
+            })
             .collect();
         let (entries, bytes) = run.signed();
         let tip = entries
@@ -404,13 +410,7 @@ impl Keys {
             .map(|entry| &entry.body.op)
             .take(removed.len())
             .collect();
-        let plan = planned(
-            (Some(log), None),
-            (&own, self.context),
-            &removals,
-            &claims,
-            &key_op,
-        );
+        let plan = planned((Some(log), None), self.context, &removals, &claims, &key_op);
         let kept = self
             .audiences
             .get_mut(name)
@@ -569,6 +569,7 @@ impl Keys {
         };
         let tail = (log, audience.ring.entries.last());
         let mut run = Run::new(&self.device, &*self.holdings, tail, anchor);
+        let seen = seen.into_iter().next();
         if !run.push(Op::Anchor { seen }, None)? {
             return Ok(false);
         }

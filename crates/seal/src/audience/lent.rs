@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use value::{Reader, Refusal as Unread, Writer};
 
-use super::{Audience, Invite, Kept, Moves, Node, Row, Signer, Stance, Stand, Word};
+use super::{Audience, Invite, Kept, Mark, Node, Row, Signer, Stance, Stand, Word};
 use crate::SealError;
-use crate::component::{Head, Lent, Put, Ref, encoded, row as decoded};
+use crate::component::{Head, Lent, Put, encoded, row as decoded};
 use crate::layout::{Entry, Kind, Seen};
 use crate::log::Chain;
 
@@ -30,6 +30,7 @@ impl Audience {
             invites: BTreeMap::new(),
             count: head.admitted,
             shaken: head.shaken,
+            killed: head.killed,
             removes: head.removed.into_iter().collect(),
             succeeds: head.succeeds,
             reappended: head.reappended,
@@ -53,12 +54,15 @@ impl Audience {
                     let standing = decoded(bytes, decode_standing)?;
                     self.standings.insert(account, standing);
                 }
-                Row::Node(_) | Row::Signed(..) => {
+                Row::Node(_) => {
                     let (at, node) = decoded(bytes, decode_node)?;
-                    let key = (node.by.account, node.by.device, node.rests);
-                    let newest = self.signed.entry(key).or_insert(at);
-                    *newest = (*newest).max(at);
                     self.had.insert(node.by.account);
+                    self.nodes.insert(at, node);
+                }
+                Row::Signed(account, device, rests) => {
+                    let (at, node) = decoded(bytes, decode_node)?;
+                    self.signed.insert((account, device, rests), at);
+                    self.had.insert(account);
                     self.nodes.insert(at, node);
                 }
                 Row::SignedBy(account) => {
@@ -87,6 +91,7 @@ impl Audience {
             suite: self.chain.suite(),
             admitted: self.count,
             shaken: self.shaken,
+            killed: self.killed,
             removed: self.removes.last().copied(),
             succeeds: self.succeeds,
             reappended: self.reappended,
@@ -101,11 +106,13 @@ impl Audience {
 
     /// docs/spec/sync/keys.yaml, Paged
     pub(crate) fn written(&self, lent: &Lent) -> Vec<Put> {
-        let held: BTreeMap<Ref, &[u8]> = lent
+        let held: BTreeMap<Row, &[u8]> = lent.fold().map(|(row, bytes)| (*row, bytes)).collect();
+        let moved = |row: Row, bytes: &[u8]| held.get(&row).copied() != Some(bytes);
+        let nodes: BTreeSet<&[u8]> = lent
             .fold()
-            .map(|(row, bytes)| (Ref::Fold(*row), bytes))
+            .filter(|(row, _)| matches!(row, Row::Node(_) | Row::Signed(..)))
+            .map(|(_, bytes)| bytes)
             .collect();
-        let moved = |row: Row, bytes: &[u8]| held.get(&Ref::Fold(row)).copied() != Some(bytes);
         let mut put = Vec::new();
         for (account, standing) in &self.standings {
             let row = encoded(&mut |out| encode_standing(standing, out));
@@ -122,20 +129,17 @@ impl Audience {
                 put.push(Put::Invite { entry: *entry, row });
             }
         }
+        put.extend(self.nodes.iter().filter_map(|(at, node)| {
+            let row = encoded(&mut |out| encode_node((*at, node), out));
+            (!nodes.contains(row.as_slice())).then_some(Put::Node {
+                at: *at,
+                account: node.by.account,
+                device: node.by.device,
+                rests: node.rests,
+                row,
+            })
+        }));
         put
-    }
-}
-
-impl Moves {
-    /// docs/spec/sync/keys.yaml, Anchored
-    pub(crate) fn written(&self, at: u32) -> Option<Put> {
-        self.node.as_ref().map(|node| Put::Node {
-            at,
-            account: node.by.account,
-            device: node.by.device,
-            rests: node.rests,
-            row: encoded(&mut |out| encode_node((at, node), out)),
-        })
     }
 }
 
@@ -170,25 +174,28 @@ pub(crate) fn samples() -> Vec<(&'static str, Vec<u8>)> {
             )
         })
         .collect();
-    let node = Node {
-        by: Signer {
-            account: [8; 32],
-            device: [9; 32],
-        },
-        anchor: 10,
-        rests: 11,
-        depth: 12,
-    };
+    let marks = [Mark::Unsettled, Mark::Sound(12), Mark::Fallen(18)];
+    samples.extend(marks.into_iter().map(|mark| {
+        let node = Node {
+            by: Signer {
+                account: [8; 32],
+                device: [9; 32],
+            },
+            anchor: 10,
+            rests: 11,
+            mark,
+        };
+        (
+            "nodes.fold",
+            encoded(&mut |out| encode_node((17, &node), out)),
+        )
+    }));
     let invite = Invite {
         key: [13; 32],
         at: 14,
         rests: 15,
         spent: Some(16),
     };
-    samples.push((
-        "nodes.fold",
-        encoded(&mut |out| encode_node((17, &node), out)),
-    ));
     samples.push((
         "invites.fold",
         encoded(&mut |out| encode_invite(&invite, out)),
@@ -248,7 +255,17 @@ fn encode_node((at, node): (u32, &Node), out: &mut Writer) {
     out.raw(&node.by.device);
     out.u32(node.anchor);
     out.u32(node.rests);
-    out.u32(node.depth);
+    match node.mark {
+        Mark::Unsettled => out.byte(0),
+        Mark::Sound(length) => {
+            out.byte(1);
+            out.u32(length);
+        }
+        Mark::Fallen(length) => {
+            out.byte(2);
+            out.u32(length);
+        }
+    }
 }
 
 pub(crate) fn decode_node(input: &mut Reader<'_>) -> Result<(u32, Node), Unread> {
@@ -260,7 +277,11 @@ pub(crate) fn decode_node(input: &mut Reader<'_>) -> Result<(u32, Node), Unread>
         },
         anchor: input.u32()?,
         rests: input.u32()?,
-        depth: input.u32()?,
+        mark: match input.tag(3)? {
+            0 => Mark::Unsettled,
+            1 => Mark::Sound(input.u32()?),
+            _ => Mark::Fallen(input.u32()?),
+        },
     };
     Ok((at, node))
 }

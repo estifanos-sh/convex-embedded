@@ -132,14 +132,19 @@ impl Claim {
                 out.byte(2);
                 out.raw(account);
             }
+            Self::Node(at) => {
+                out.byte(3);
+                out.u32(*at);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        Ok(match input.tag(3)? {
+        Ok(match input.tag(4)? {
             0 => Self::Wrap(input.array()?, input.array()?),
             1 => Self::Mark(input.array()?),
-            _ => Self::Left(input.array()?),
+            2 => Self::Left(input.array()?),
+            _ => Self::Node(input.u32()?),
         })
     }
 }
@@ -187,13 +192,12 @@ impl Ref {
             Self::Word(account, before) => pair(out, 16, &account, before),
             Self::Past(account, from) => pair(out, 17, &account, from),
             Self::Prior(at) => lone(out, 18, at),
-            Self::PriorFell(account, place) => pair(out, 19, &account, place),
-            Self::Prefix(length) => lone(out, 20, length),
+            Self::Prefix(length) => lone(out, 19, length),
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        Ok(match input.tag(21)? {
+        Ok(match input.tag(20)? {
             0 => Self::Fold(Row::Member(input.array()?)),
             1 => Self::Fold(Row::Node(input.u32()?)),
             2 => Self::Fold(Row::Signed(input.array()?, input.array()?, input.u32()?)),
@@ -213,7 +217,6 @@ impl Ref {
             16 => Self::Word(input.array()?, input.u32()?),
             17 => Self::Past(input.array()?, input.u32()?),
             18 => Self::Prior(input.u32()?),
-            19 => Self::PriorFell(input.array()?, input.u32()?),
             _ => Self::Prefix(input.u32()?),
         })
     }
@@ -460,18 +463,27 @@ impl Refused {
                 out.byte(3);
                 out.str(text);
             }
+            Self::Unsettled { log, node } => {
+                out.byte(4);
+                out.raw(log);
+                out.u32(*node);
+            }
         }
     }
 
     fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        Ok(match input.tag(4)? {
+        Ok(match input.tag(5)? {
             0 => Self::Behind {
                 log: input.array()?,
                 length: input.u32()?,
             },
             1 => Self::Unsuited(input.u32()?),
             2 => Self::Unstaged,
-            _ => Self::Invalid(input.str()?),
+            3 => Self::Invalid(input.str()?),
+            _ => Self::Unsettled {
+                log: input.array()?,
+                node: input.u32()?,
+            },
         })
     }
 }

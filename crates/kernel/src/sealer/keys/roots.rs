@@ -126,6 +126,7 @@ impl Keys {
                 }
                 Claim::Mark(member) => Self::claim_row(&id, &member, "mark"),
                 Claim::Left(member) => Self::claim_row(&id, &member, "left"),
+                Claim::Node(_) => continue,
             };
             rows.push((claim, row));
         }

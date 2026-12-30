@@ -37,7 +37,7 @@ export const SEAL_DECLARATION = {
         approved: { member: "b32", proof: "b32", public: "Public" },
         invite: { key: "b32", recipient: "Public" },
         invited: { invite: "b32", proof: "b64" },
-        anchor: { seen: "Anchor[]" },
+        anchor: { seen: "Anchor?" },
         joined: { nonce: "b12", sealed: "b112" },
       },
     },

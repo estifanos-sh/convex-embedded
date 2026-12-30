@@ -374,11 +374,11 @@ impl Keys {
         let mut pages = Vec::with_capacity(staged);
         let mut claims = claims.into_iter();
         for len in claimed.into_iter().take(staged) {
-            let (accounts, page): (Vec<Digest>, Vec<(Claim, Value)>) = claims
-                .by_ref()
-                .take(len)
-                .map(|row| (*row.0.account(), row))
-                .unzip();
+            let page: Vec<(Claim, Value)> = claims.by_ref().take(len).collect();
+            let accounts = page
+                .iter()
+                .filter_map(|(claim, _)| claim.account().copied())
+                .collect();
             let page = staging(root, &stage, page, Vec::new());
             pages.push((self.sent(page), accounts));
         }
@@ -1020,19 +1020,19 @@ pub(super) type Plan = (Vec<usize>, Vec<usize>);
 /// docs/spec/sync/keys.yaml, Paged
 pub(super) fn planned(
     folds: (Option<&Fold>, Option<&Fold>),
-    (own, context): (&Digest, usize),
+    context: usize,
     removes: &[&Op],
     claims: &[Claim],
     key: &Op,
 ) -> Plan {
     let ahead = removes.iter().copied().map(Item::Entry);
     let claimed = claims.iter().map(Item::Claim).chain([Item::Entry(key)]);
-    if seal::pages(folds, own, context, ahead.clone().chain(claimed.clone())).len() == 1 {
+    if seal::pages(folds, context, ahead.clone().chain(claimed.clone())).len() == 1 {
         (Vec::new(), vec![claims.len() + 1])
     } else {
         (
-            seal::pages(folds, own, context, ahead),
-            seal::pages(folds, own, context, claimed),
+            seal::pages(folds, context, ahead),
+            seal::pages(folds, context, claimed),
         )
     }
 }

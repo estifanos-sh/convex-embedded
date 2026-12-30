@@ -2,8 +2,8 @@
 
 use value::Digest;
 
-use crate::Audience;
 use crate::layout::Entry;
+use crate::{Audience, Refusal};
 
 /// docs/spec/sync/keys.yaml, Staged
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,13 +18,26 @@ pub enum Claim {
     Wrap(Digest, [u8; 32]),
     Mark(Digest),
     Left(Digest),
+    /// docs/spec/sync/keys.yaml, Anchored
+    Node(u32),
 }
 
 impl Claim {
+    /// docs/spec/sync/keys.yaml, Staged
     #[must_use]
-    pub const fn account(&self) -> &Digest {
+    pub const fn account(&self) -> Option<&Digest> {
         match self {
-            Self::Wrap(account, _) | Self::Mark(account) | Self::Left(account) => account,
+            Self::Wrap(account, _) | Self::Mark(account) | Self::Left(account) => Some(account),
+            Self::Node(_) => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub const fn node(&self) -> Option<u32> {
+        match self {
+            Self::Wrap(..) | Self::Mark(_) | Self::Left(_) => None,
+            Self::Node(at) => Some(*at),
         }
     }
 }
@@ -32,27 +45,40 @@ impl Claim {
 /// docs/spec/sync/keys.yaml, Succeeded
 pub trait Prior {
     fn named(&self, account: &Digest) -> bool;
-    fn fell(&self, account: &Digest) -> bool;
+    /// docs/spec/sync/keys.yaml, Succeeded
+    fn fell(&self, account: &Digest) -> Result<bool, Refusal>;
     fn signed(&self, account: &Digest) -> bool;
     fn admitted(&self) -> u32;
 
-    fn stood(&self, account: &Digest) -> bool {
-        self.named(account) && !self.fell(account)
+    /// docs/spec/sync/keys.yaml, Succeeded
+    fn stood(&self, account: &Digest) -> Result<bool, Refusal> {
+        Ok(self.named(account) && !self.fell(account)?)
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded
-    fn ordered(&self, carried: &[Digest], left: &[Digest], fell: &[Digest]) -> bool {
+    fn ordered(
+        &self,
+        carried: &[Digest],
+        left: &[Digest],
+        fell: &[Digest],
+    ) -> Result<bool, Refusal> {
         let mut claimed: Vec<&Digest> = carried.iter().chain(left).chain(fell).collect();
         let count = claimed.len();
         claimed.sort_unstable();
         claimed.dedup();
-        carried.iter().all(|account| self.stood(account))
+        let carried = carried.iter().try_fold(true, |all, account| {
+            Ok::<_, Refusal>(self.stood(account)? && all)
+        })?;
+        let fell = fell.iter().try_fold(true, |all, account| {
+            Ok::<_, Refusal>(self.fell(account)? && all)
+        })?;
+        Ok(carried
+            && fell
             && left
                 .iter()
                 .all(|account| self.named(account) && self.signed(account))
-            && fell.iter().all(|account| self.fell(account))
             && claimed.len() == count
-            && u32::try_from(count) == Ok(self.admitted())
+            && u32::try_from(count) == Ok(self.admitted()))
     }
 }
 
@@ -67,8 +93,8 @@ impl Prior for Replayed<'_> {
         self.at.admits(account)
     }
 
-    fn fell(&self, account: &Digest) -> bool {
-        self.at.fallen(account)
+    fn fell(&self, account: &Digest) -> Result<bool, Refusal> {
+        Ok(self.at.fallen(account))
     }
 
     fn signed(&self, account: &Digest) -> bool {
@@ -99,36 +125,38 @@ impl Stage {
     }
 
     /// docs/spec/sync/keys.yaml, Staged, Succeeded
-    #[must_use]
     pub fn claim(
         self,
         audience: &Audience,
         prior: Option<&dyn Prior>,
         claim: &Claim,
         held: Option<&Claim>,
-    ) -> Option<Self> {
-        let account = claim.account();
+    ) -> Result<Option<Self>, Refusal> {
+        let Some(account) = claim.account() else {
+            return Ok(None);
+        };
         let prior = prior.filter(|_| audience.heir());
         let unsaid = audience.kind(account).is_none();
         let true_ = match claim {
             Claim::Wrap(_, recipient) => {
-                audience.stands(account) && audience.latest_recipient(account) == Some(recipient)
+                audience.stands(account)? && audience.latest_recipient(account) == Some(recipient)
             }
             Claim::Mark(_) => {
-                audience.fallen(account) || unsaid && prior.is_some_and(|prior| prior.fell(account))
+                audience.admits(account) && !audience.stood(account)?
+                    || unsaid && prior.map_or(Ok(false), |prior| prior.fell(account))?
             }
-            Claim::Left(_) => {
+            Claim::Left(_) | Claim::Node(_) => {
                 unsaid && prior.is_some_and(|prior| prior.named(account) && prior.signed(account))
             }
         };
-        match held {
+        Ok(match held {
             _ if !true_ || !self.live(audience) => None,
             None => Some(Self {
                 claims: self.claims.saturating_add(1),
                 ..self
             }),
             Some(held) => (held == claim).then_some(self),
-        }
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Staged, Succeeded

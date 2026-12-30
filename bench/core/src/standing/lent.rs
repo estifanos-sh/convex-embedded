@@ -54,6 +54,12 @@ struct Store {
     asked: (usize, usize, usize),
     /// The rows the last ordered call put.
     put: usize,
+    /// The nodes the last ordered call of an entry put.
+    wrote: BTreeSet<u32>,
+    /// The nodes this port's own claims settled.
+    claimed: BTreeSet<u32>,
+    /// The accounts whose last word admits them.
+    admitted: BTreeSet<Digest>,
 }
 
 fn bytes(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
@@ -64,6 +70,16 @@ fn bytes(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
 
 fn encoded(entry: &Entry) -> Vec<u8> {
     bytes(&|out| entry.encode(out))
+}
+
+/// Whether an entry row's word admits.
+fn admits(row: &[u8]) -> Result<bool, Failed> {
+    let mut input = Reader::new(row);
+    input.u32().map_err(|_| "an entry row")?;
+    let word = input
+        .option(&mut |input| Ok((input.bool()?, input.u32()?)))
+        .map_err(|_| "an entry row")?;
+    Ok(word.is_some_and(|(admits, _)| admits))
 }
 
 /// A staging row's base and claims.
@@ -172,7 +188,7 @@ impl Store {
                 .claims
                 .get(&(id, account))
                 .map(|claim| bytes(&|out| claim.encode(out)))),
-            Ref::Fell(root, place) | Ref::PriorFell(root, place) => fell(root, place),
+            Ref::Fell(root, place) => fell(root, place),
             Ref::Word(member, before) => one(prefix(before)
                 .iter()
                 .rev()
@@ -213,15 +229,53 @@ impl Store {
         }
     }
 
-    /// The claims a successor of the first `length` entries would make, read back.
+    /// The claims a successor of the first `length` entries would make, read back, the succeeded
+    /// log's nodes settled first where it asks.
     fn healed(&mut self, length: usize, claims: [&[Digest]; 3]) -> Result<bool, Failed> {
         let length = u32::try_from(length)?;
+        let root = self.head.as_ref().ok_or("a head")?.root;
         let mut rows = Rows::new();
         let mut had = BTreeSet::new();
         loop {
-            match healed(rows.clone(), length, claims) {
-                Ok(ordered) => return Ok(ordered),
+            match healed(rows.clone(), (root, length), claims) {
+                Ok(Ok(ordered)) => return Ok(ordered),
+                Ok(Err(Refused::Unsettled { node, .. })) => {
+                    self.settle(node)?;
+                    (rows, had) = (Rows::new(), BTreeSet::new());
+                }
+                Ok(Err(refused)) => return Err(format!("refused {refused:?}").into()),
                 Err(asks) => rows.extend(self.lend(asks, &mut had)?),
+            }
+        }
+    }
+
+    /// Files the claims of `node`'s chain, parent first, as a device whose call needs it does.
+    fn settle(&mut self, node: u32) -> Result<(), Failed> {
+        let mut chain: Vec<u32> =
+            std::iter::successors(Some(node), |at| self.nodes.get(at).map(|node| node.rests))
+                .filter(|at| *at != 0)
+                .collect();
+        chain.reverse();
+        self.claimed.extend(&chain);
+        let claims = chain.into_iter().map(Claim::Node).collect();
+        let call = Call::Judge {
+            head: self.head.clone(),
+            entries: Vec::new(),
+            staging: [0; 16],
+            claims,
+        };
+        let Answer::Ordered { put, .. } = self.call(&call)? else {
+            return Err("a call of claims".into());
+        };
+        self.write(put, None)
+    }
+
+    /// Makes `call`, settling what it answers unsettled and making it again.
+    fn answered(&mut self, call: &Call) -> Result<Answer, Failed> {
+        loop {
+            match self.call(call)? {
+                Answer::Refused(Refused::Unsettled { node, .. }) => self.settle(node)?,
+                answer => return Ok(answer),
             }
         }
     }
@@ -239,14 +293,23 @@ impl Store {
             staging: id,
             claims: claims.clone(),
         };
-        match self.call(&call)? {
+        match self.answered(&call)? {
             Answer::Ordered { head, put } if write => {
                 self.head = Some(*head);
                 self.put = put.len();
                 for claim in claims {
-                    self.claims.insert((id, *claim.account()), claim);
+                    if let Some(account) = claim.account() {
+                        self.claims.insert((id, *account), claim);
+                    }
                 }
-                self.write(put, entry);
+                self.wrote = put
+                    .iter()
+                    .filter_map(|row| match row {
+                        Put::Node { at, .. } => Some(*at),
+                        _ => None,
+                    })
+                    .collect();
+                self.write(put, entry)?;
                 Ok(None)
             }
             Answer::Ordered { .. } => Ok(None),
@@ -258,7 +321,7 @@ impl Store {
         }
     }
 
-    fn write(&mut self, put: Vec<Put>, entry: Option<&Entry>) {
+    fn write(&mut self, put: Vec<Put>, entry: Option<&Entry>) -> Result<(), Failed> {
         for row in put {
             match row {
                 Put::Member { account, row } => {
@@ -300,6 +363,13 @@ impl Store {
                     ..
                 } => {
                     self.names.extend(name);
+                    if let Some(member) = member {
+                        if admits(&row)? {
+                            self.admitted.insert(member);
+                        } else {
+                            self.admitted.remove(&member);
+                        }
+                    }
                     if let Some(Op::Key { id, .. }) = entry.map(|entry| &entry.body.op) {
                         self.ids.insert(*id);
                     }
@@ -312,12 +382,13 @@ impl Store {
                 }
             }
         }
+        Ok(())
     }
 
     fn standing(&mut self, account: Digest) -> Result<Stood, Failed> {
         let head = self.head.clone().ok_or("a head")?;
         let asked = self.asked;
-        let answer = self.call(&Call::Stands { head, account })?;
+        let answer = self.answered(&Call::Stands { head, account })?;
         self.asked = asked;
         match answer {
             Answer::Stands {
@@ -336,6 +407,22 @@ impl Store {
         let refused = self.judge(None, ([u8::MAX; 16], vec![Claim::Mark(account)]), false)?;
         self.asked = asked;
         Ok(refused.is_none())
+    }
+
+    /// Who stands as the marks alone answer it.
+    fn marked(&mut self, account: Digest) -> Result<Value, Failed> {
+        if !self.admitted.contains(&account) {
+            return Ok(json!(false));
+        }
+        let head = self.head.clone().ok_or("a head")?;
+        let asked = self.asked;
+        let answer = self.call(&Call::Stands { head, account })?;
+        self.asked = asked;
+        match answer {
+            Answer::Stands { now, .. } => Ok(json!(now == Some(Now::Member))),
+            Answer::Refused(Refused::Unsettled { .. }) => Ok(json!("unsettled")),
+            _ => Err("a standing's answer".into()),
+        }
     }
 
     /// The nodes of the longest chain of nodes.
@@ -380,6 +467,7 @@ fn state(room: &Room, store: &mut Store, plain: bool) -> Result<Value, Failed> {
     let head = store.head.as_ref().ok_or("a head")?;
     state.push(json!(head.admitted));
     state.push(json!(head.shaken));
+    state.push(json!(head.killed));
     state.push(json!(fallen));
     Ok(Value::Array(state))
 }
@@ -498,6 +586,12 @@ pub(super) fn stage(
         .ok_or("steps")?
     {
         let mut answer = serde_json::Map::new();
+        let marks: BTreeMap<u32, Vec<u8>> = store
+            .nodes
+            .iter()
+            .map(|(at, node)| (*at, node.row.clone()))
+            .collect();
+        (store.claimed, store.wrote) = Default::default();
         match Step::decode(step).transpose()? {
             Some(Step::Open) => {
                 id = room.ahead()?;
@@ -516,6 +610,13 @@ pub(super) fn stage(
                 let taken = store.judge(None, (id, vec![claim]), true)?.is_none();
                 let moved = taken && store.stagings.get(&id).cloned() != before;
                 answer.insert("filed".to_owned(), json!(moved));
+            }
+            Some(Step::Node(node)) => {
+                let before = store.nodes.get(&node).map(|held| held.row.clone());
+                store.judge(None, (id, vec![Claim::Node(node)]), true)?;
+                let after = store.nodes.get(&node).map(|held| held.row.clone());
+                answer.insert("claimed".to_owned(), json!(before != after));
+                store.wrote.insert(node);
             }
             Some(Step::Key) => {
                 let ordered = if let Some(entry) = room.candidate(&mut store)? {
@@ -562,12 +663,23 @@ pub(super) fn stage(
                 }
             }
         }
+        // The model files no claim a step does not name: what this port filed to judge is undone.
+        for at in store.claimed.difference(&store.wrote) {
+            if let (Some(node), Some(row)) = (store.nodes.get_mut(at), marks.get(at)) {
+                node.row.clone_from(row);
+            }
+        }
         let stage = stage_of(store.stagings.get(&id).ok_or("a staging")?)?;
         let shaken = store.head.as_ref().map_or(0, |head| head.shaken);
         answer.insert(
             "stage".to_owned(),
             shown(shaken <= stage.base, stage.claims),
         );
+        let mut stood = Vec::new();
+        for number in 0..room.accounts.len() {
+            stood.push(store.marked(*room.account(number)?.log.root())?);
+        }
+        answer.insert("stood".to_owned(), Value::Array(stood));
         lines.push(Value::Object(answer));
     }
     Ok(())

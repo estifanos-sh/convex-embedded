@@ -38,7 +38,7 @@ export type Op =
   | { op: "approved"; member: Uint8Array; proof: Uint8Array; public: Public }
   | { op: "invite"; key: Uint8Array; recipient: Public }
   | { op: "invited"; invite: Uint8Array; proof: Uint8Array }
-  | { op: "anchor"; seen: Anchor[] }
+  | { op: "anchor"; seen?: Anchor }
   | { op: "joined"; nonce: Uint8Array; sealed: Uint8Array };
 export interface Anchor {
   account: Uint8Array;
@@ -250,9 +250,10 @@ export function writeOp(out: Writer, value: Op): void {
       return;
     case "anchor":
       out.u32(12);
-      out.count(value.seen.length);
-      for (const v0 of value.seen) {
-        writeAnchor(out, v0);
+      if (value.seen === undefined || value.seen === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeAnchor(out, value.seen);
       }
       return;
     case "joined":
@@ -337,7 +338,9 @@ export function readOp(input: Reader): Op {
       return { op: "invited", invite: input.take(32), proof: input.take(64) };
     }
     case 12: {
-      return { op: "anchor", seen: input.list(() => readAnchor(input)) };
+      const result: Extract<Op, { op: "anchor" }> = { op: "anchor" };
+      if (input.bool()) result.seen = readAnchor(input);
+      return result;
     }
     default: {
       return { op: "joined", nonce: input.take(12), sealed: input.take(112) };

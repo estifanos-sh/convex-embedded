@@ -322,18 +322,20 @@ impl Room {
                 op
             }
             "anchor" => {
-                let mut seen = Vec::new();
-                for each in drawn.get(1).and_then(Value::as_array).ok_or("lengths")? {
-                    let (number, length) = pair(each)?;
-                    let account = self.account(number)?;
-                    let at = account.seen(length)?;
-                    seen.push(Anchor {
-                        account: *account.log.root(),
-                        length: at.length,
-                        tip: at.tip,
-                    });
-                }
-                seen.sort_by_key(|each| each.account);
+                let names = drawn.get(1).and_then(Value::as_array).ok_or("lengths")?;
+                let seen = names
+                    .first()
+                    .map(|each| {
+                        let (number, length) = pair(each)?;
+                        let account = self.account(number)?;
+                        let at = account.seen(length)?;
+                        Ok::<_, Refused>(Anchor {
+                            account: *account.log.root(),
+                            length: at.length,
+                            tip: at.tip,
+                        })
+                    })
+                    .transpose()?;
                 Op::Anchor { seen }
             }
             _ => return Err("an op".into()),
@@ -404,7 +406,7 @@ impl Room {
     }
 
     /// Each account's standing, place and the generation of its recipient there, then the count of
-    /// admitted accounts, `shaken` and the fallen accounts.
+    /// admitted accounts, `shaken`, `killed` and the fallen accounts.
     fn state(&self, plain: bool) -> Result<Value, Refused> {
         let audience = self.audience.as_ref().ok_or("a fold")?;
         let mut state: Vec<Value> = self
@@ -425,6 +427,7 @@ impl Room {
             .collect();
         state.push(json!(audience.count()));
         state.push(json!(audience.shaken()));
+        state.push(json!(audience.killed()));
         let fallen: Vec<usize> = (0..)
             .zip(&self.accounts)
             .filter(|(_, each)| audience.fallen(each.log.root()))
@@ -474,6 +477,7 @@ enum Step {
     Open,
     File(usize, u64),
     Mark(usize),
+    Node(u32),
     Key,
     Heal(usize, [Vec<usize>; 3]),
 }
@@ -500,6 +504,7 @@ impl Step {
                 Some("open") => Self::Open,
                 Some("file") => Self::File(account(1)?, number(2)?),
                 Some("mark") => Self::Mark(account(1)?),
+                Some("claim") => Self::Node(u32::try_from(number(1)?)?),
                 Some("key") => Self::Key,
                 Some("heal") => Self::Heal(account(1)?, [accounts(2)?, accounts(3)?, accounts(4)?]),
                 _ => return Err("a step".into()),
@@ -526,6 +531,17 @@ impl Room {
 
     fn folded(&self) -> Result<&Audience, Refused> {
         Ok(self.audience.as_ref().ok_or("a fold")?)
+    }
+
+    /// Who stands as the marks alone answer it.
+    fn marked(&self) -> Result<Value, Refused> {
+        let audience = self.folded()?;
+        let marked = self.accounts.iter().map(|each| {
+            audience
+                .marked(each.log.root())
+                .map_or_else(|| json!("unsettled"), |stands| json!(stands))
+        });
+        Ok(Value::Array(marked.collect()))
     }
 }
 
@@ -562,15 +578,29 @@ fn stage(sequence: &Value, plain: bool, lines: &mut Vec<Value>) -> Result<(), Re
                     Step::Mark(number) => Claim::Mark(*room.account(number)?.log.root()),
                     _ => return Err("a claim".into()),
                 };
-                let filed = stage.claim(room.folded()?, None, &claim, claims.get(claim.account()));
+                let account = *claim.account().ok_or("a claim of an account")?;
+                let filed = stage
+                    .claim(room.folded()?, None, &claim, claims.get(&account))
+                    .map_err(SealError::from)?;
                 answer.insert(
                     "filed".to_owned(),
                     json!(filed.is_some_and(|next| next != stage)),
                 );
                 if let Some(next) = filed {
                     stage = next;
-                    claims.insert(*claim.account(), claim);
+                    claims.insert(account, claim);
                 }
+            }
+            Some(Step::Node(node)) => {
+                let audience = room.audience.as_mut().ok_or("a fold")?;
+                let claimed = match audience.claim_node(node, &room.held) {
+                    Ok(moved) => moved,
+                    Err(refusal) => match SealError::from(refusal) {
+                        SealError::Unadmitted(_) => false,
+                        error => return Err(error.into()),
+                    },
+                };
+                answer.insert("claimed".to_owned(), json!(claimed));
             }
             Some(Step::Key) => {
                 answer.insert(
@@ -582,11 +612,13 @@ fn stage(sequence: &Value, plain: bool, lines: &mut Vec<Value>) -> Result<(), Re
                 let at =
                     Audience::verify(room.entries.get(..length).ok_or("a prefix")?, &room.held)?;
                 let past = room.entries.get(length..).ok_or("a tail")?;
-                let ordered = Replayed { at: &at, past }.ordered(
-                    &room.roots(&carried)?,
-                    &room.roots(&left)?,
-                    &room.roots(&fell)?,
-                );
+                let ordered = Replayed { at: &at, past }
+                    .ordered(
+                        &room.roots(&carried)?,
+                        &room.roots(&left)?,
+                        &room.roots(&fell)?,
+                    )
+                    .map_err(SealError::from)?;
                 answer.insert("ordered".to_owned(), json!(ordered));
             }
             None => {
@@ -607,6 +639,7 @@ fn stage(sequence: &Value, plain: bool, lines: &mut Vec<Value>) -> Result<(), Re
             .as_ref()
             .is_some_and(|audience| stage.live(audience));
         answer.insert("stage".to_owned(), shown(live, stage.claims));
+        answer.insert("stood".to_owned(), room.marked()?);
         lines.push(Value::Object(answer));
     }
     Ok(())

@@ -227,7 +227,7 @@ pub enum Op {
         proof: [u8; 64],
     },
     Anchor {
-        seen: Vec<Anchor>,
+        seen: Option<Anchor>,
     },
     Joined {
         nonce: [u8; 12],
@@ -433,7 +433,7 @@ impl Op {
             return;
         };
         out.u64(12);
-        out.list(seen, &mut |out, v0| {
+        out.option(seen.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
     }
@@ -574,7 +574,7 @@ impl Op {
     #[inline(never)]
     fn decode_anchor(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Anchor {
-            seen: input.list(&mut |input| Anchor::decode(input))?,
+            seen: input.option(&mut |input| Anchor::decode(input))?,
         })
     }
 
