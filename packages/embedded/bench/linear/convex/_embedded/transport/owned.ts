@@ -10,10 +10,13 @@ export const experimental_reuseContext = true;
 // prettier-ignore
 const $transports = new Transports($app, "owned").register([
   "add",
+  "count",
+  "edit",
   "mine",
+  "minePage",
   "seed",
   "whoami"
 ]);
 
 // prettier-ignore
-export const { add, mine, seed, whoami } = $transports;
+export const { add, count, edit, mine, minePage, seed, whoami } = $transports;

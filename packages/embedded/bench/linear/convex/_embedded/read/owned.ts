@@ -9,9 +9,11 @@ export const experimental_reuseContext = true;
 
 // prettier-ignore
 const $reads = new Transports($app, "owned").reads([
+  "count",
   "mine",
+  "minePage",
   "whoami"
 ]);
 
 // prettier-ignore
-export const { mine, whoami } = $reads;
+export const { count, mine, minePage, whoami } = $reads;

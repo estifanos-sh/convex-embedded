@@ -39,7 +39,7 @@ pub use column::ColValue;
 pub use document_size::DocumentSize;
 pub use id_map::*;
 pub(crate) use ident::*;
-pub use landed::{Answered, CommitSeq, Committed, Released};
+pub use landed::{Answered, CommitSeq, Committed, Released, Unsent};
 pub use lease::Lease;
 pub use lineage::Packed;
 pub use migration::*;

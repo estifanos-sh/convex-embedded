@@ -24,7 +24,10 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
   "owned": {
     "add": "mutation",
+    "count": "query",
+    "edit": "mutation",
     "mine": "query",
+    "minePage": "query",
     "seed": "mutation",
     "whoami": "query"
   }

@@ -14,7 +14,7 @@ use storage::surface::{Changed as _, ChangedRow as _, System};
 
 use binding::{CallRequest, CoreAnswer, WatchChange, WatchedDoc};
 use storage::page::{Answer, Body, Landed, Member, Paged, Request};
-use storage::{Changed, CommitSeq, EmbeddedStore, Released};
+use storage::{Changed, CommitSeq, EmbeddedStore, Released, Unsent};
 use value::{QueryKey, Value};
 
 use crate::broken::Broken;
@@ -194,10 +194,6 @@ pub(crate) struct Watches {
     readers: Readers,
     /// docs/spec/runtime/kernel.yaml, Watched
     filed: Filed,
-    /// docs/spec/queries.yaml, Shown
-    unreleased: BTreeSet<CommitSeq>,
-    /// docs/spec/queries.yaml, Shown
-    parked: BTreeMap<String, BTreeSet<CommitSeq>>,
     /// docs/spec/runtime/kernel.yaml, Admitted
     gated: BTreeSet<u32>,
     /// docs/spec/queries.yaml, Loads
@@ -492,8 +488,6 @@ impl Watches {
             watched: BTreeMap::new(),
             readers: Readers::default(),
             filed: Filed::default(),
-            unreleased: BTreeSet::new(),
-            parked: BTreeMap::new(),
             gated: BTreeSet::new(),
             online: false,
             directory: None,
@@ -578,16 +572,17 @@ impl Watches {
         });
         self.filed.file(watch, &entry);
         self.watched.insert(watch, entry);
+        let unsent = self.unsent();
         match stored {
             Some(copy)
-                if self.unreleased.is_empty()
+                if unsent.first.is_none()
                     && !self.hidden.any()
                     && !copy.stands
                     && !self.store.keeps_own().unwrap_or(false) =>
             {
                 self.show(watch, &copy, (outbox, broken, sealer));
             }
-            Some(_) => self.overlay(watch),
+            Some(_) => self.overlay(watch, unsent),
             None => {}
         }
         Ok(query.map(|query| remote::Command::Watch {
@@ -742,13 +737,17 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched, Reopened
-    pub(crate) fn follow(&mut self, ended: &mut Self, emptied: bool) {
+    pub(crate) fn follow(&mut self, ended: &mut Self) {
         self.version = ended.version;
         self.directory.clone_from(&ended.directory);
-        if !emptied {
-            self.unreleased = std::mem::take(&mut ended.unreleased);
-            self.parked = std::mem::take(&mut ended.parked);
-        }
+    }
+
+    /// docs/spec/queries.yaml, Shown
+    fn unsent(&self) -> Unsent {
+        crate::broken::stepped(&self.store, |step| step.writes().unsent()).unwrap_or(Unsent {
+            first: Some(CommitSeq::MIN),
+            through: CommitSeq::MAX,
+        })
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -767,6 +766,7 @@ impl Watches {
             return;
         }
         let watches: Vec<Watch> = self.filed.under(Key::Provider(provider)).collect();
+        let unsent = self.unsent();
         for watch in watches {
             if !admitted {
                 self.withdraw(watch, (outbox, broken, sealer));
@@ -776,7 +776,7 @@ impl Watches {
             match last {
                 Some((copy, mut run)) => {
                     // docs/spec/queries.yaml, Shown
-                    let stands = stood(&mut run, self.unreleased.first().copied());
+                    let stands = stood(&mut run, unsent.first);
                     let run = run.filter(|_| stands);
                     let shown = run.as_ref().map(|run| run.result.answer.clone());
                     let ahead = copy.stands;
@@ -785,7 +785,7 @@ impl Watches {
                         self.publish(watch, Some(answer), (outbox, broken, sealer));
                     }
                 }
-                None => self.overlay(watch),
+                None => self.overlay(watch, unsent),
             }
         }
     }
@@ -806,20 +806,6 @@ impl Watches {
                 owes: Some(Over::Copy),
             };
         });
-    }
-
-    /// docs/spec/storage/end.md, Failed; docs/spec/sync/auth/switch.yaml, Ends
-    pub(crate) fn emptied(
-        &mut self,
-        (left, entered): (&str, &str),
-        (outbox, broken, sealer): Sinks<'_>,
-    ) {
-        let back = self.parked.remove(entered).unwrap_or_default();
-        let owed = std::mem::replace(&mut self.unreleased, back);
-        if !owed.is_empty() {
-            self.parked.insert(left.to_owned(), owed);
-        }
-        self.cleared((outbox, broken, sealer));
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/patterns.yaml, Subject
@@ -862,8 +848,9 @@ impl Watches {
             || self.watched.keys().copied().collect(),
             |provider| self.filed.under(Key::Provider(provider)).collect(),
         );
+        let unsent = self.unsent();
         for watch in &rereads {
-            self.unshown(*watch);
+            self.unshown(*watch, unsent);
         }
         rereads.len() as u64
     }
@@ -884,11 +871,11 @@ impl Watches {
         if let Some(answer) = held {
             self.publish(watch, Some(answer), sinks);
         }
-        self.unshown(watch);
+        self.unshown(watch, self.unsent());
     }
 
     /// docs/spec/fields/sealed.yaml, Served; docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn unshown(&mut self, watch: Watch) {
+    pub(crate) fn unshown(&mut self, watch: Watch, unsent: Unsent) {
         let marked = self.edit(watch, |entry| {
             let State::Landed { basis, owes, .. } = &mut entry.state else {
                 return false;
@@ -898,7 +885,7 @@ impl Watches {
             true
         });
         if marked != Some(true) {
-            self.overlay(watch);
+            self.overlay(watch, unsent);
         }
     }
 
@@ -951,9 +938,9 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, Holds; docs/spec/queries.yaml, Proved, Shown
-    fn overlay(&mut self, watch: Watch) {
+    fn overlay(&mut self, watch: Watch, unsent: Unsent) {
         let store = Arc::clone(&self.store);
-        let first = self.unreleased.first().copied();
+        let first = unsent.first;
         let hidden = self.hidden.any();
         let online = self.online;
         self.edit(watch, |entry| match &mut entry.state {
@@ -1055,15 +1042,15 @@ impl Watches {
         let mut set = reads.set.clone();
         self.readers.rerun(due.watch, &entry.reads, &mut set);
         entry.reads = set;
+        let unsent = self.unsent();
         if reads.waiting && due.over != Over::Learn {
-            self.unfinished(due.watch, (outbox, broken, sealer));
+            self.unfinished(due.watch, unsent, (outbox, broken, sealer));
             return;
         }
         let result = Arc::new(FunctionResult {
             answer: crate::runs::answer_of(done),
         });
-        let through = self.unreleased.last().copied().unwrap_or_default();
-        let first = self.unreleased.first().copied();
+        let Unsent { first, through } = unsent;
         // docs/spec/mutations/revisions.yaml, Own
         let own = (reads.set.rows())
             .any(|(table, id)| self.store.own_revision(table, id).unwrap_or(false));
@@ -1158,14 +1145,14 @@ impl Watches {
     }
 
     /// docs/spec/queries.yaml, Together
-    fn unfinished(&mut self, watch: Watch, (outbox, broken, sealer): Sinks<'_>) {
+    fn unfinished(&mut self, watch: Watch, unsent: Unsent, (outbox, broken, sealer): Sinks<'_>) {
         let Some(entry) = self.watched.get(&watch) else {
             return;
         };
         if let State::Landed {
             copy, ahead: false, ..
         } = &entry.state
-            && self.unreleased.is_empty()
+            && unsent.first.is_none()
         {
             let copy = Arc::clone(copy);
             self.show(watch, &copy, (outbox, broken, sealer));
@@ -1191,7 +1178,13 @@ impl Watches {
         // docs/spec/queries.yaml, Together
         let replaced: BTreeSet<QueryKey> =
             landed.answers.iter().map(|answer| answer.query).collect();
-        self.released(&landed.released, &replaced, (outbox, broken, sealer));
+        let unsent = self.unsent();
+        self.released(
+            &landed.released,
+            &replaced,
+            unsent,
+            (outbox, broken, sealer),
+        );
         let stalled: BTreeSet<Watch> = landed
             .late
             .iter()
@@ -1225,7 +1218,13 @@ impl Watches {
                     });
                     continue;
                 }
-                self.land(watch, answer, answer.stands, (outbox, broken, sealer));
+                self.land(
+                    watch,
+                    answer,
+                    answer.stands,
+                    unsent,
+                    (outbox, broken, sealer),
+                );
             }
         }
         for watch in stalled {
@@ -1255,10 +1254,11 @@ impl Watches {
         watch: Watch,
         copy: &Arc<Answer>,
         ahead: bool,
+        unsent: Unsent,
         (outbox, broken, sealer): Sinks<'_>,
     ) {
         let store = Arc::clone(&self.store);
-        let released = self.unreleased.is_empty();
+        let released = unsent.first.is_none();
         let hidden = self.hidden.any();
         let Some(now) = self.edit(watch, |entry| {
             // docs/spec/sync/peers.yaml, Released
@@ -1287,7 +1287,7 @@ impl Watches {
         if now {
             self.show(watch, copy, (outbox, broken, sealer));
         } else {
-            self.overlay(watch);
+            self.overlay(watch, unsent);
         }
     }
 
@@ -1352,6 +1352,7 @@ impl Watches {
             self.examined += hit.len() as u64;
         }
         self.version += 1;
+        let unsent = self.unsent();
         for watch in hit {
             // docs/spec/queries/watches.yaml, Holds
             if beyond {
@@ -1363,7 +1364,7 @@ impl Watches {
                     }
                 });
             }
-            self.overlay(watch);
+            self.overlay(watch, unsent);
         }
         self.version
     }
@@ -1508,19 +1509,15 @@ impl Watches {
             .flatten()
             .copied()
             .collect();
+        let unsent = self.unsent();
         for watch in watches {
             self.edit(watch, |entry| {
                 if let State::Landed { basis, .. } = &mut entry.state {
                     *basis = Basis::Awaited;
                 }
             });
-            self.overlay(watch);
+            self.overlay(watch, unsent);
         }
-    }
-
-    /// docs/spec/queries.yaml, Shown
-    pub(crate) fn committed(&mut self, commit: CommitSeq) {
-        self.unreleased.insert(commit);
     }
 
     /// docs/spec/queries.yaml, Shown
@@ -1528,15 +1525,13 @@ impl Watches {
         &mut self,
         released: &Released,
         replaced: &BTreeSet<QueryKey>,
+        unsent: Unsent,
         (outbox, broken, sealer): Sinks<'_>,
     ) {
         if released.writes.is_empty() {
             return;
         }
-        for write in &released.writes {
-            self.unreleased.remove(write);
-        }
-        let first = self.unreleased.first().copied();
+        let first = unsent.first;
         let ran: Vec<Watch> = self.filed.under(Key::Ran).collect();
         for watch in ran {
             let shown = self.edit(watch, |entry| {
@@ -1663,12 +1658,13 @@ impl Watches {
     /// docs/spec/files/reads.yaml, Uninstalled
     pub(crate) fn fetch(&mut self, (outbox, broken, sealer): Sinks<'_>) {
         let stored: Vec<Watch> = self.filed.under(Key::Stored).collect();
+        let unsent = self.unsent();
         for watch in stored {
             if let Some(entry) = self.watched.get(&watch)
                 && let State::Uninstalled { copy, ahead, .. } = &entry.state
             {
                 let (copy, ahead) = (Arc::clone(copy), *ahead);
-                self.land(watch, &copy, ahead, (outbox, broken, sealer));
+                self.land(watch, &copy, ahead, unsent, (outbox, broken, sealer));
             }
         }
     }

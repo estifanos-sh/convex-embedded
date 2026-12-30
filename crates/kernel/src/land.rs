@@ -243,13 +243,10 @@ impl Open {
         self.recover(turn);
         while let Some(Tail { settles, commit }) = self.calls.landings.pop_front() {
             let commit = commit.into_input();
-            let (queued, pushed) = match commit.wrote {
-                Wrote::Run { queued, pushed, .. } => (queued, pushed),
-                Wrote::Effect => (None, None),
+            let pushed = match commit.wrote {
+                Wrote::Run { pushed, .. } => pushed,
+                Wrote::Effect => None,
             };
-            if let Some(seq) = queued {
-                self.watches.committed(seq);
-            }
             let at = self.watches.moved(&commit.change);
             let Some((call, answer)) = settles else {
                 continue;
@@ -276,14 +273,14 @@ impl Open {
         mut commit: Commit,
         read: Read,
     ) {
-        let (pushed, queued, removed, moved, mut rendered) = match commit.wrote {
+        let (pushed, removed, moved, mut rendered) = match commit.wrote {
             Wrote::Run {
                 pushed,
-                queued,
                 removed,
                 moved,
                 rendered,
-            } => (pushed, queued, removed, moved, rendered),
+                ..
+            } => (pushed, removed, moved, rendered),
             Wrote::Effect => Default::default(),
         };
         let ranked = std::mem::take(&mut rendered.rows);
@@ -295,9 +292,6 @@ impl Open {
             self.schedule.stale();
         }
         self.replication.owe();
-        if let Some(seq) = queued {
-            self.watches.committed(seq);
-        }
         let at = self.watches.moved(&commit.change);
         let Some((call, answer)) = settles else {
             return;

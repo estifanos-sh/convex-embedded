@@ -387,7 +387,10 @@ export const { replicated, revisions } = new Module<typeof schema>({
   },
   "owned": {
     "add": "mutation",
+    "count": "query",
+    "edit": "mutation",
     "mine": "query",
+    "minePage": "query",
     "seed": "mutation",
     "whoami": "query"
   },

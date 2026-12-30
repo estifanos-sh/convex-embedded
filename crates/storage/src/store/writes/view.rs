@@ -12,7 +12,9 @@ use crate::push::Push;
 use crate::store::held::RemoteVerdicts;
 use crate::store::{EmbeddedStore, Written};
 use crate::types::write::Uncommitted;
-use crate::types::{Answered, CommitSeq, Facts, Queued, Record, Settled, Unreleased, WriteOutcome};
+use crate::types::{
+    Answered, CommitSeq, Facts, Queued, Record, Settled, Unreleased, Unsent, WriteOutcome,
+};
 
 #[derive(Clone, Copy)]
 pub struct Writes<'a> {
@@ -116,6 +118,16 @@ impl Writes<'_> {
 
     pub fn names(self, doc: DocId) -> Result<(String, String), StorageError> {
         self.store.read(|txn| txn.writes().names(doc))
+    }
+
+    /// docs/spec/queries.yaml, Shown
+    pub fn unsent(self) -> Result<Unsent, StorageError> {
+        self.store.read(|txn| {
+            Ok(Unsent {
+                first: txn.writes().first()?,
+                through: txn.commit_seq_high()?.cast_unsigned(),
+            })
+        })
     }
 
     /// docs/spec/sync/status.yaml, Idle

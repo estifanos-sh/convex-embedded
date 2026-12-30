@@ -10,8 +10,9 @@ export const experimental_reuseContext = true;
 // prettier-ignore
 const $writes = new Transports($app, "owned").writes([
   "add",
+  "edit",
   "seed"
 ]);
 
 // prettier-ignore
-export const { add, seed } = $writes;
+export const { add, edit, seed } = $writes;

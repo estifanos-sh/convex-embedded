@@ -233,8 +233,8 @@ pub use types::{
     RunRow, RunStart, RunStarted, RunWrite, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind,
     ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec,
     ServedFile, Settled, StoreContract, StoreSchema, TableDef, TablePlacement, Unreleased,
-    Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit,
-    VectorIndexDef, VectorSpec, Walk, WriteBatch, WriteOutcome, Writes,
+    Unreturned, Unsent, UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt,
+    VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch, WriteOutcome, Writes,
 };
 pub use types::{landing, page};
 pub use value::Value;

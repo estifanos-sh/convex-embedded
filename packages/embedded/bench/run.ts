@@ -48,6 +48,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               created     a device's watches under the id its own mutation
                                           returned, before and after the deployment answers it
                                           (bench-core scale created)
+                              unsent      a device's lists through its restart over
+                                          writes it has not sent (bench-core scale unsent)
                               unheld      a block split and moved before its split's push
                                           settles (bench-core scale unheld)
                               streams     a write in each of 101 rooms two members share,
@@ -78,6 +80,7 @@ const GROUPS = [
   "switching",
   "created",
   "unheld",
+  "unsent",
   "streams",
   "unreturned",
   "enterprise",
@@ -324,6 +327,7 @@ const coreRace = async (
     | "switching"
     | "created"
     | "unheld"
+    | "unsent"
     | "streams",
   packs: (stores: string) => Promise<string[]>,
 ): Promise<Ran> => {
@@ -387,6 +391,9 @@ const createdRace = (): Promise<Ran> =>
 const unheldRace = (): Promise<Ran> =>
   coreRace("unheld", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
 
+/** The `unsent` gate (`bench-core scale unsent`) over {@link linearDeployed}. */
+const unsentRace = (): Promise<Ran> => coreRace("unsent", linearDeployed);
+
 /** The `streams` gate (`bench-core scale streams`): the notes demo's pack and the deployment's
  * socket it runs against. */
 const streamsRace = (): Promise<Ran> =>
@@ -415,6 +422,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("switching")) ran.push(await switchingRace());
   if (groups.has("created")) ran.push(await createdRace());
   if (groups.has("unheld")) ran.push(await unheldRace());
+  if (groups.has("unsent")) ran.push(await unsentRace());
   if (groups.has("streams")) ran.push(await streamsRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));

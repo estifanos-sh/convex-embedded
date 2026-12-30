@@ -770,10 +770,9 @@ impl Identity {
             stage.watches.placed(&filed);
         }
         if standing.key != key {
-            stage.watches.emptied(
-                (&standing.key, &key),
-                (&mut *stage.outbox, &mut *stage.broken, &mut *stage.sealer),
-            );
+            stage
+                .watches
+                .cleared((&mut *stage.outbox, &mut *stage.broken, &mut *stage.sealer));
         }
         let moved = stage.calls.stood(
             Tenure {

@@ -118,7 +118,7 @@ impl Open {
         self.sealer.unload();
         out.refenced(self.store.fences());
         self.peers.follow(&mut ended.peers, out);
-        self.watches.follow(&mut ended.watches, emptied);
+        self.watches.follow(&mut ended.watches);
         self.replication.follow(&mut ended.replication);
         self.schedule.follow(&ended.schedule);
         std::mem::swap(&mut self.client, &mut ended.client);

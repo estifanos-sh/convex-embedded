@@ -76,6 +76,9 @@ import * as joined from "../linear/convex/joined";
 import * as kinds from "../linear/convex/kinds";
 import * as nests from "../linear/convex/nests";
 import * as notes from "../linear/convex/notes";
+import * as owned from "../linear/convex/owned";
+import * as ownedRead from "../linear/convex/_embedded/read/owned";
+import * as ownedTransport from "../linear/convex/_embedded/transport/owned";
 import * as papers from "../linear/convex/papers";
 import * as parts from "../linear/convex/parts";
 import * as raw from "../linear/convex/raw";
@@ -263,6 +266,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["joined", joined, joinedTransport],
       ["kinds", kinds, kindsTransport],
       ["nests", nests, nestsTransport],
+      ["owned", owned, ownedTransport],
       ["papers", papers, papersTransport],
       ["parts", parts, partsTransport],
       ["guarded", guarded, guardedTransport],
@@ -290,6 +294,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["_embedded/read/kinds", kindsRead],
       ["_embedded/read/nests", nestsRead],
       ["_embedded/read/notes", notesRead],
+      ["_embedded/read/owned", ownedRead],
       ["_embedded/read/papers", papersRead],
       ["_embedded/read/parts", partsRead],
       ["_embedded/read/reads", readsRead],

@@ -15,6 +15,13 @@ pub struct Committed {
 
 pub type CommitSeq = u64;
 
+/// docs/spec/queries.yaml, Shown
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsent {
+    pub first: Option<CommitSeq>,
+    pub through: CommitSeq,
+}
+
 pub struct Answered<'a> {
     pub through: value::Version,
     pub live: &'a dyn Fn(value::QueryKey) -> bool,

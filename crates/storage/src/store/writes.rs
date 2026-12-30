@@ -766,13 +766,18 @@ impl Writes<'_, '_> {
 
     /// docs/spec/queries/watches.yaml, Holds
     pub(crate) fn outstanding(&self) -> Result<bool, StorageError> {
+        Ok(self.first()?.is_some())
+    }
+
+    /// docs/spec/queries.yaml, Shown
+    pub(crate) fn first(&self) -> Result<Option<CommitSeq>, StorageError> {
         self.keys(&mut |keys, partition| {
-            let mut held = false;
-            keys.each::<PendingWrites, CommitSeq>(&|key| partition.put(key), &mut |_, _| {
-                held = true;
+            let mut first = None;
+            keys.each::<PendingWrites, CommitSeq>(&|key| partition.put(key), &mut |seq, _| {
+                first = Some(seq);
                 Ok(ControlFlow::Break(()))
             })?;
-            Ok(held)
+            Ok(first)
         })
     }
 

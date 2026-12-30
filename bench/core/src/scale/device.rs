@@ -291,6 +291,15 @@ impl Driven {
         Ok(())
     }
 
+    /// Answers the slot reads a relaunch kept, and from here on each as it comes.
+    pub(super) fn keychain(&mut self) -> Result<(), String> {
+        let mut owed = Vec::new();
+        for effect in self.peered.take().unwrap_or_default() {
+            answer(effect, &mut self.host.slots, &mut owed);
+        }
+        self.drive(owed)
+    }
+
     /// The store's layout made unreadable before a close, as a format its next open cannot read
     /// (docs/spec/storage/outbox.md, Recovery).
     pub(super) fn unlaid(&self) -> Result<(), String> {
